@@ -1,71 +1,70 @@
-<p align="center">
-  <img src="../assets/logo.zh-CN.svg" alt="herdr-feishu：在飞书里遥控 herdr 的 agent" width="480">
-</p>
+# praxis-feishu
 
-[English](../../README.md) | **简体中文**
+一个飞书或 Lark 私聊，对着一个 Praxis Daemon。本进程保持飞书长连接，用 JSON-RPC 2.0 和 Daemon 说话。它不轮询，不在本地排队，也不自己判断回合何时结束。
 
-# herdr-feishu
+需要 Node.js 22 或更高版本。许可证是 [MIT](../../LICENSE)。英文说明在仓库根目录的 [README.md](../../README.md)。
 
-herdr-feishu 是一个独立的 Node 进程。它和 [herdr](https://herdr.dev) server 跑在同一台机器上，让一个飞书或 Lark 用户在私聊里遥控 herdr 里的 agent。herdr 是给编码 agent 用的终端复用器。在聊天里可以选 workspace 和终端，发提示词，看终端画面，用按键回答 agent 的提示，在一轮结束时收到提醒，并在宿主机上执行 shell 命令。
+## Daemon 配置
 
-它面向这样的用法：workspace 和 agent 跑在一台你能用手机连上的机器的 herdr server 里，herdr-feishu 是手机上的遥控器。
+`[[bridge]]` 和 `[[remote]]` 只从 Daemon 自己的配置读取：`--config`、`PRAXIS_CONFIG`，或默认路径。Daemon 启动时读一次。改完要重启。
 
-> **状态：** 实验性。已对真实的 herdr 0.9.5 server 和 codex 端到端跑通，飞书/Lark 一侧的连接用的是替身。真实应用、真实消息和卡片按钮还没有完整跑过。
+```toml
+[[bridge]]
+name = "feishu"
+command = "praxis-feishu"
+args = ["--env-file", "<环境文件路径>"]
 
-**第一次使用？** 按[快速入门](./quickstart.md)走一遍，从零开始到在手机上发出第一条提示词，包括怎么创建飞书应用和查到自己的 open_id。
+[[remote]]
+channel = "feishu"
+user = "<owner 的 open_id>"
+allow = ["read", "message", "control", "decide"]
+workspaces = ["<工作区的绝对路径>"]
+```
 
-## 终端和 agent
+`command` 要在 Daemon 的 `PATH` 里，或者写成绝对路径。Daemon 随自己启动这个进程，停止时发 SIGTERM，日志写在 `state/bridge-feishu.log`。进程退出后不会自动再拉起。也可以自己运行 `praxis-feishu`，聊天行为相同。
 
-你绑定的单位是 herdr 的一个终端（一个 herdr pane）。它要么是 agent（claude、codex 等），要么是普通 shell。选择卡把它们列在各自的 workspace 下，用法相同。和结构化的对话客户端相比，终端有这些限制：
+本进程发出的 `origin.channel` 固定是 `feishu`，所以 `channel` 写 `feishu`。`user` 与 `PRAXIS_FEISHU_OWNER_OPEN_ID` 是同一个 open_id。`workspaces` 里可以写 `~` 和环境变量；展开之后必须是绝对路径。目录必须存在，并且已经被信任。在该目录执行 `praxis trust allow`。带 `origin` 的请求不能修改信任。
 
-- herdr 不提供对话记录、最后一条助手消息和工具名。回复卡在 agent 工作时显示终端画面；一轮结束时，最终卡显示画面最后 20 行，其中包含 CLI 自己的界面元素。
-- `/history` 显示画面的尾部（40 行），不能往前翻。
-- agent 需要你处理时，机器人显示画面和按键按钮，herdr 不暴露请求本身。
-- 没有取消按钮，用 `interrupt` 设置或 **Esc** 按键按钮代替。
+`allow` 决定这个来源能调用什么：
 
-完整清单见[已知限制](./reference.md#已知限制)。
+| 权限 | 本 bridge 用它做的事 |
+| --- | --- |
+| `read` | `events/watch`、`session/subscribe` |
+| `message` | 普通文字回合、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel` |
+| `control` | `/refine`（`turn/start` 的非消息回合） |
+| `decide` | `decision/answer` |
 
-## 前提条件
+## 环境变量
 
-- 一台装了 herdr 且 server 正在运行的机器：`herdr server`（无界面），或者一个 detach 之后仍在运行的普通 `herdr` 会话。已用 herdr 0.9.5 测试。
-- Node.js 22 或更高版本，以及 npm。
-- 一个能创建企业自建应用的飞书或 Lark 账号。
+必填：
 
-herdr-feishu 使用 herdr 的默认会话。要用别的会话，在 herdr-feishu 的环境里设 herdr 自己的 `HERDR_SESSION=<名字>`，herdr CLI 会继承它。
+| 变量 | 含义 |
+| --- | --- |
+| `PRAXIS_FEISHU_APP_ID` | 飞书或 Lark 应用的 App ID |
+| `PRAXIS_FEISHU_APP_SECRET` | App Secret |
+| `PRAXIS_FEISHU_OWNER_OPEN_ID` | 唯一会得到回复的 `ou_…` open_id |
+| `PRAXIS_FEISHU_WORKSPACE` | 工作区绝对路径。Daemon 用规范化后的路径和 `[[remote]].workspaces` 比较。 |
 
-## 最短安装路径
+连接方式三选一。设置了 `PRAXIS_FEISHU_REMOTE` 时用它，socket 变量被忽略。
 
-1. 在飞书/Lark 开发者后台创建企业自建应用，添加机器人能力，开通权限，取得 App ID、App Secret 和你自己的 open_id。步骤见[安装与部署](./setup.md#1-创建应用)。
-2. 在运行 herdr 的机器上全局安装：
+| 变量 | 连接 |
+| --- | --- |
+| `PRAXIS_FEISHU_STATE_DIR` | Unix socket，路径是 `<目录>/daemon.sock`。NDJSON，每行一条 JSON-RPC。第一条调用是 `initialize`。 |
+| `PRAXIS_FEISHU_SOCKET` | socket 路径，覆盖 `PRAXIS_FEISHU_STATE_DIR`。协议相同。 |
+| `PRAXIS_FEISHU_REMOTE` | `ssh -T <主机> praxis daemon proxy`。不对端打开 shell。子进程的标准输入和标准输出就是同一份 NDJSON。 |
 
-   ```bash
-   npm install -g https://github.com/nerdneilsfield/herdr-feishu/releases/latest/download/herdr-feishu.tgz
-   ```
+可选：`PRAXIS_FEISHU_DOMAIN`（`lark`，或完整 URL；不设置则连接飞书）、`PRAXIS_FEISHU_STATE_FILE`（默认 `~/.praxis-feishu/state.json`）、`PRAXIS_FEISHU_MODEL_BASE_URL`、`PRAXIS_FEISHU_MODEL_CONFIG`。两个模型变量只有在设置了的时候才传给 `turn/start`。
 
-3. 设置环境变量并启动。使用 Lark（国际版）时再设 `HERDR_FEISHU_DOMAIN=lark`。也可以把变量写进文件，用 `herdr-feishu --env-file <文件路径>` 读入。
+`praxis-feishu --help` 会打印这份清单。`--env-file <路径>` 在启动前读入 `KEY=value` 行。
 
-   ```bash
-   export HERDR_FEISHU_APP_ID=<App ID>
-   export HERDR_FEISHU_APP_SECRET=<App Secret>
-   export HERDR_FEISHU_OWNER_OPEN_ID=<你的 open_id>
-   herdr-feishu
-   ```
+飞书应用需要机器人能力，并用长连接接收事件。连接由本进程主动建立，机器不需要公网地址。它只接受 `PRAXIS_FEISHU_OWNER_OPEN_ID` 的私聊。
 
-4. 进程运行后，在开发者后台订阅长连接事件和卡片回调，并发布应用版本。步骤见[安装与部署](./setup.md#5-打开长连接并订阅)。
-5. 在飞书/Lark 里和机器人私聊，发任意文字。机器人回复标题为“herdr · 选择 workspace”的卡片。
+## 聊天
 
-## 文档
+空闲时，普通文字开始一个回合；已有回合时调用 `inbox/queue`。`/steer` 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。这个聊天没有进行中的回合时，`/redirect` 在本地被拒绝。`/cancel` 调用 `turn/cancel`。`/refine` 让 Daemon 整理项目记忆，写入前先发确认卡。`/help` 列出这些命令。
 
-- [快速入门](./quickstart.md)：第一次使用，从零走到在手机上收到回复。
-- [安装与部署](./setup.md)：创建飞书/Lark 应用、安装、配置、第一次对话、systemd、升级。
-- [使用指南](./usage.md)：按任务说明怎么选终端、发消息、回答提示、看画面、管理终端、跑 shell 命令。
-- [参考](./reference.md)：环境变量、命令、卡片与按钮、队列规则、回复文案、状态文件、已知限制。
-- [排错](./troubleshooting.md)：按症状查原因和处理办法。
+`client_msg_id` 是飞书的 `message_id`。`origin` 是 `{"channel":"feishu","user":"<owner open_id>"}`。写入确认先到的回答生效。之后再点，卡片改成已经有人回答。
 
-## 衍生说明
+回复卡在文字到来时最多每秒更新一次，回合结束时再立即更新一次，并另发一条完成文字。卡片回调在 3 秒内返回；更慢的工作随后再更新卡片。
 
-herdr-feishu 衍生自 [paseo-feishu](https://github.com/nerdneilsfield/paseo-feishu)，中间经过它的 Orca 版本 orca-feishu。它保留了聊天一侧的交互，把下层换成了 herdr。仓库地址暂时仍是 <https://github.com/nerdneilsfield/herdr-feishu>。
-
-## 许可证
-
-MIT。见 [LICENSE](../../LICENSE)。
+状态文件是版本 4，保存 watch 游标和 `chat_id` 到 session id 的对应。更旧的文件会被拒绝，不迁移。

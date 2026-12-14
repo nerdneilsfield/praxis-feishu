@@ -1,33 +1,72 @@
 # praxis-feishu
 
-A private Feishu/Lark chat in front of a Praxis daemon. One configured owner sends text; this process calls the daemon over JSON-RPC and posts the reply back as a card.
+A private Feishu or Lark chat for one Praxis daemon. The process keeps the Feishu long connection and speaks JSON-RPC 2.0 to the daemon. It does not poll, queue messages, or decide when a turn ended.
 
-The chat stays on a Feishu long connection. The daemon connection is NDJSON on `state/daemon.sock`, or the stdio of `ssh -T HOST praxis daemon proxy`. The first call is `initialize`. Turns, inbox messages, and write confirmations are daemon methods. This process does not poll and does not keep its own message queue.
+Node.js 22 or later. License: [MIT](LICENSE).
 
-Permissions for `{channel:"feishu", user:<open_id>}` are the daemon's `[[remote]]` table. Messages from anyone else are dropped here as well.
+中文说明见 [docs/zh-CN/README.md](docs/zh-CN/README.md).
 
-## Requirements
+## Daemon configuration
 
-- Node.js 22 or later.
-- A running `praxis daemon`, and a Feishu or Lark app with the bot capability.
+`[[bridge]]` and `[[remote]]` are read from the daemon's own configuration (`--config`, `PRAXIS_CONFIG`, or the default path). The daemon reads them once at start. Restart it after a change.
 
-## Run
+```toml
+[[bridge]]
+name = "feishu"
+command = "praxis-feishu"
+args = ["--env-file", "<path to the env file>"]
 
-```bash
-npm install
-npm run build
+[[remote]]
+channel = "feishu"
+user = "<owner open_id>"
+allow = ["read", "message", "control", "decide"]
+workspaces = ["<absolute path of the workspace>"]
 ```
 
-Set `PRAXIS_FEISHU_APP_ID`, `PRAXIS_FEISHU_APP_SECRET`, `PRAXIS_FEISHU_OWNER_OPEN_ID`, and `PRAXIS_FEISHU_WORKSPACE`. Also set one of `PRAXIS_FEISHU_STATE_DIR`, `PRAXIS_FEISHU_SOCKET`, or `PRAXIS_FEISHU_REMOTE`. `praxis-feishu --help` lists the rest.
+`command` must be on the daemon's `PATH`, or be an absolute path. The daemon starts this process with itself, stops it with SIGTERM, and writes `state/bridge-feishu.log`. It does not restart a bridge that exits. You can also start `praxis-feishu` yourself; the chat behavior is the same.
 
-Text starts a turn when the session is idle and queues when it is busy. `/steer` inserts into the current turn, or stays in the inbox without starting one. `/redirect` only works while a turn is open. `/cancel` cancels. `/refine` asks the daemon to tidy project memory and posts a confirm card before anything is written. The first answer wins; a later click updates the card to say so.
+`channel` is `feishu` because every request from this process uses that origin channel. `user` is the same open_id as `PRAXIS_FEISHU_OWNER_OPEN_ID`. `workspaces` may contain `~` and environment variables; after expansion each path must be absolute. The directory must exist and be trusted. From that directory, run `praxis trust allow`. A request that carries `origin` cannot change trust.
 
-Reply cards update at most once a second while text is streaming, then once more when the turn ends, plus a separate completion message.
+`allow` is what that origin may call:
 
-`server/rpc-types.ts` is generated from `praxis daemon schema`:
+| Permission | What this bridge uses it for |
+| --- | --- |
+| `read` | `events/watch`, `session/subscribe` |
+| `message` | a text turn, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
+| `control` | `/refine` (`turn/start` with a non-message turn) |
+| `decide` | `decision/answer` |
 
-```bash
-PRAXIS=/path/to/praxis npm run generate:types
-```
+## Environment
 
-The pages under `docs/` describe an older herdr remote and are not the current behavior.
+Required:
+
+| Variable | Meaning |
+| --- | --- |
+| `PRAXIS_FEISHU_APP_ID` | Feishu or Lark app id |
+| `PRAXIS_FEISHU_APP_SECRET` | App secret |
+| `PRAXIS_FEISHU_OWNER_OPEN_ID` | The one `ou_…` open_id this bot answers |
+| `PRAXIS_FEISHU_WORKSPACE` | Absolute path of the workspace. The daemon compares the canonical path with `[[remote]].workspaces`. |
+
+Set one connection. If `PRAXIS_FEISHU_REMOTE` is set, it is used and the socket variables are ignored.
+
+| Variable | Connection |
+| --- | --- |
+| `PRAXIS_FEISHU_STATE_DIR` | Unix socket `<dir>/daemon.sock`. NDJSON, one JSON-RPC message per line. The first call is `initialize`. |
+| `PRAXIS_FEISHU_SOCKET` | Socket path. Overrides `PRAXIS_FEISHU_STATE_DIR`. Same NDJSON protocol. |
+| `PRAXIS_FEISHU_REMOTE` | `ssh -T <host> praxis daemon proxy`. No remote shell. The same NDJSON protocol is the child's stdin and stdout. |
+
+Optional: `PRAXIS_FEISHU_DOMAIN` (`lark`, or a full URL; omitted means Feishu), `PRAXIS_FEISHU_STATE_FILE` (default `~/.praxis-feishu/state.json`), `PRAXIS_FEISHU_MODEL_BASE_URL`, and `PRAXIS_FEISHU_MODEL_CONFIG`. The model variables are sent on `turn/start` only when set.
+
+`praxis-feishu --help` prints this list. `--env-file <path>` reads `KEY=value` lines before start.
+
+The Feishu app needs the bot capability and a long connection. This process opens that connection, so the machine does not need a public address. It accepts only a private chat from `PRAXIS_FEISHU_OWNER_OPEN_ID`.
+
+## Chat
+
+Plain text starts a turn when the chat is idle, and calls `inbox/queue` when a turn is open. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/help` shows these commands.
+
+`client_msg_id` is the Feishu `message_id`. `origin` is `{"channel":"feishu","user":"<owner open_id>"}`. The first decision answer wins. A later click updates the card.
+
+Reply cards update at most once a second while text arrives, then once more when the turn ends, plus a separate completion message. A card callback is answered within 3 seconds; slower work updates the card afterwards.
+
+The state file stores version 4: the watch cursor and `chat_id` to session id. An older file is refused and is not migrated.

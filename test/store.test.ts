@@ -25,7 +25,7 @@ describe("createFileStore", () => {
     expect(await store.load()).toEqual(state);
   });
 
-  it("throws StoreCorruptError on invalid JSON and on an older herdr state", async () => {
+  it("throws StoreCorruptError on invalid JSON and on an older state file", async () => {
     const bad = await tmpFile("bad.json");
     await fs.writeFile(bad, "{not json", "utf8");
     await expect(createFileStore(bad).load()).rejects.toBeInstanceOf(StoreCorruptError);

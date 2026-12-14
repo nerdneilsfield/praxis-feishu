@@ -13,14 +13,6 @@
   "files": [
     "dist"
   ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/nerdneilsfield/herdr-feishu.git"
-  },
-  "homepage": "https://github.com/nerdneilsfield/herdr-feishu#readme",
-  "bugs": {
-    "url": "https://github.com/nerdneilsfield/herdr-feishu/issues"
-  },
   "keywords": [
     "feishu",
     "lark",

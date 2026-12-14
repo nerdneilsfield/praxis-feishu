@@ -104,39 +104,3 @@ export interface BridgeConfig {
   modelBaseUrl?: string;
   modelConfig?: string;
 }
-
-export interface ShellJob {
-  id: string;
-  command: string;
-  cwd: string;
-  chatId: string;
-  startedAt: number;
-  endedAt: number | null;
-  exitCode: number | null;
-  pid: number | null;
-  logPath: string;
-  notified: boolean;
-}
-
-export interface PendingShellCommand {
-  id: string;
-  command: string;
-  cwd: string;
-  chatId: string;
-  risk: string;
-  at: number;
-}
-
-export const SHELL_JOB_LIMIT = 20;
-
-export interface ShellPort {
-  start(input: { id: string; command: string; cwd: string; chatId: string }): Promise<ShellJob>;
-  poll(job: ShellJob): Promise<ShellJob>;
-  readTail(job: ShellJob, maxChars: number): Promise<string>;
-  kill(job: ShellJob): Promise<void>;
-}
-
-export interface ShellConfig {
-  shell: string;
-  jobsDir: string;
-}

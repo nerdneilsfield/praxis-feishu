@@ -8,7 +8,7 @@ praxis-feishu is a Feishu/Lark client for a [Praxis](https://github.com/nerdneil
 
 It does not poll, diff snapshots, queue messages locally, or decide when a turn ended. The daemon's `events/watch` and `session/subscribe` do that. `client_msg_id` is the Feishu `message_id`. `origin` is `{channel:"feishu", user:<owner open_id>}`. What that origin may do is the daemon's `[[remote]]` table. This process still rejects anyone who is not the configured owner, and it still only serves that owner's private chat.
 
-`docs/plans/` and `docs/en` / `docs/zh-CN` still describe the old herdr remote. The wire format is `docs/design/rpc.md` in the praxis repo. `docs/design/bridge.md` there is the product flow; where it names `watch` / `attach` / `decide`, the methods are `events/watch`, `session/subscribe`, and `decision/answer`.
+User-facing setup is `README.md` and `docs/zh-CN/README.md`. The wire format is `docs/design/rpc.md` in the praxis repo. `docs/design/bridge.md` there is the product flow; where it names `watch` / `attach` / `decide`, the methods are `events/watch`, `session/subscribe`, and `decision/answer`.
 
 ## Commands
 
@@ -27,12 +27,11 @@ There is no linter. `npm test` skips `test/daemon-bridge.test.ts` when `PRAXIS_B
 
 - `index.server.ts` reads `PRAXIS_FEISHU_*`, connects, and shuts down on SIGINT/SIGTERM.
 - `server/channel.ts` is the Feishu long connection: owner allowlist, private chat, card value check, 3-second callback deadline. It does not know about Praxis.
-- `server/rpc.ts` is the NDJSON client. `server/herdr.ts` only opens the socket or the ssh stdio. The old herdr CLI adapter is gone.
+- `server/rpc.ts` is the NDJSON client. `server/herdr.ts` opens the socket or the ssh stdio.
 - `server/session.ts` routes text and card actions. Idle text calls `turn/start`. Busy text calls `inbox/queue`. `/steer` calls `inbox/steer` and does not start a turn when the daemon says it was retained. `/redirect` is refused locally when this chat has no open turn. `/refine` starts `turn: {refine:{global:false}}`. `/cancel` calls `turn/cancel`.
 - `server/live-replies.ts` keeps one reply card per turn. Deltas update it at most once a second. `turn_finished` / `turn_failed` / `turn_cancelled` rewrite the card immediately, then `server/notifications.ts` sends a separate text.
 - `server/cards.ts` builds Card JSON 2.0. Button values live in `behaviors`.
-- `server/store.ts` persists version 4: the watch cursor and `chat_id → session_id`. Older herdr files are refused, not migrated.
-- `server/shell.ts` can still run a host command. The chat session does not call it.
+- `server/store.ts` persists version 4: the watch cursor and `chat_id → session_id`. An older file is refused, not migrated.
 - `server/rpc-types.ts` is generated. Do not edit it.
 
 ## Gotchas

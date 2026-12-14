@@ -1,5 +1,4 @@
 // 连到本机 state/daemon.sock，或连到 `ssh -T HOST praxis daemon proxy` 的 stdio。
-// 这里以前是 herdr CLI 的轮询适配层，那条路径已经去掉。
 import { spawn } from "node:child_process";
 import net from "node:net";
 import { Duplex } from "node:stream";
