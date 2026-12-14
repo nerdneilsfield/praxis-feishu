@@ -4,80 +4,45 @@ Guidance for coding agents working in this repository. `CLAUDE.md` points here; 
 
 ## What this project is
 
-herdr-feishu lets one Feishu/Lark user drive the coding agents running in [herdr](https://herdr.dev) (a terminal multiplexer for coding agents) from a private chat: pick a workspace and a terminal, send prompts, watch the reply, answer permission prompts by key presses, get told when a turn ends, and run shell commands on the host.
+praxis-feishu is a Feishu/Lark client for a [Praxis](https://github.com/nerdneilsfield/praxis) daemon. One owner talks to it in a private chat. The process keeps the Feishu long connection and speaks JSON-RPC 2.0 to the daemon: NDJSON on `state/daemon.sock`, or the stdio of `ssh -T HOST praxis daemon proxy`.
 
-It is a standalone Node process that runs on the same machine as a herdr server (`herdr server`, or a TUI session that keeps running after detach) and controls it through the `herdr` CLI. Only terminals exist; herdr has no hosted Chat sessions, so the Orca Chat mode was removed.
+It does not poll, diff snapshots, queue messages locally, or decide when a turn ended. The daemon's `events/watch` and `session/subscribe` do that. `client_msg_id` is the Feishu `message_id`. `origin` is `{channel:"feishu", user:<owner open_id>}`. What that origin may do is the daemon's `[[remote]]` table. This process still rejects anyone who is not the configured owner, and it still only serves that owner's private chat.
 
-It was ported from paseo-feishu to Orca, then from Orca to herdr. The herdr design and the verified facts about the herdr CLI are in `docs/plans/2026-12-03-herdr-port.md`; the Orca plans in `docs/plans/` are history.
-
-## Requirements from the owner
-
-- Keep the existing architecture and the chat interaction (commands, cards, two-level picker, message queue, live reply card, notifications, `/shell`). Do not redesign the Feishu side.
-- Managing several workspaces and several terminals from chat must be convenient.
-- herdr can do less than Orca in places (no transcript, no tool info, no Chat), and the owner accepts that. Say what is missing in user-facing text and docs; do not fake it.
-- Use a mature, maintained library for anything one exists for. Check its current API (context7 or its source) before using it. Hand-write only when no library fits, and say why. Dependencies may be added or removed freely.
-- Reach herdr through the `herdr` CLI. Replies and `/history` come from the terminal screen only (owner's decision, 2026-12-03).
+`docs/plans/` and `docs/en` / `docs/zh-CN` still describe the old herdr remote. The wire format is `docs/design/rpc.md` in the praxis repo. `docs/design/bridge.md` there is the product flow; where it names `watch` / `attach` / `decide`, the methods are `events/watch`, `session/subscribe`, and `decision/answer`.
 
 ## Commands
 
 ```bash
 npm install
-npm run typecheck                         # tsc --noEmit
-npm test                                  # vitest run
-npm run build                             # tsup: bundle the CLI into dist/cli.js (the published bin)
-npm run dev                               # tsx cli.ts, run from source
-npx vitest run test/session.test.ts       # one file
-npx vitest run test/session.test.ts -t "queue"   # one test by name
+npm run typecheck
+npm test
+npm run build
+npm run dev
+PRAXIS=/path/to/praxis npm run generate:types   # rewrite server/rpc-types.ts from `praxis daemon schema`
 ```
 
-There is no linter.
-
-herdr is on PATH (`herdr --version`). It picks the session from `HERDR_SESSION`. Do experiments in a named session, never in the owner's default one: a `--session <name> server` started for the test, stopped with `herdr --session <name> server stop` afterwards. Useful when working on the adapter:
-
-```bash
-herdr --session <name> api snapshot           # workspaces, tabs, panes and agents in one call
-herdr api schema --json                        # the API schema of the installed version
-herdr --skill                                  # the CLI guide for the installed version
-```
+There is no linter. `npm test` skips `test/daemon-bridge.test.ts` when `PRAXIS_BIN` (default `/tmp/praxis-feishu-daemon/target/debug/praxis`) is missing. That test starts a real daemon.
 
 ## Architecture
 
-One Node process holds a long-lived Feishu WebSocket and translates between chat and herdr's terminals. The layers, outermost first:
-
-- `index.server.ts` is the entry point. It reads configuration from the environment, builds every component, and shuts them down on SIGINT/SIGTERM.
-- `server/channel.ts` owns Feishu: the `@larksuite/channel` connection, owner allowlist, private-chat-only check, card action validation, and the 3-second card callback deadline. It knows nothing about the host.
-- `server/session.ts` is the orchestrator. It routes text and card actions, owns the binding (which target the chat is talking to), the picker, the message queue, `/shell`, and every command. It is plain async code with no serial executor: each handler runs on its own, and old picker, navigation and history cards keep working. The only card guards are the owner/chat check, the `/shell` confirmation, and the key-press "prompt changed" check. The binding follows its terminal across workspaces. It talks to the host only through the port type in `server/contracts.ts`.
-- `server/cards.ts` builds Feishu card JSON (schema 2.0). Pure functions; no I/O.
-- `server/live-replies.ts` decides busy/idle and turn start/end for the bound terminal and keeps one reply card per turn updated, at most once a second. The final text is the screen tail. A starting agent (`launch_pending`) opens no card, its messages queue, and becoming ready is not a turn end.
-- `server/notifications.ts` subscribes to the port's `onChange` (a row changed) and `onPoll` (a successful poll): bound-terminal changes go to live-replies, other terminals get a short card; each poll runs `startup`, live-replies' poll and the queue pump.
-- `server/history.ts` serves `/history`.
-- `server/store.ts` persists state (binding, dedup table, queue, shell jobs) with a temp-file-plus-rename write. `server/shell.ts` runs detached host shell commands and guards dangerous ones behind a confirmation card. `server/log.ts` redacts secrets.
-- The herdr adapter (`server/herdr.ts`) is the only file that runs the CLI or knows its JSON.
-
-`server/contracts.ts` is the seam: the port interface, persisted state shape, card action union and card builder signatures. A change to the port or to `PersistedState` touches several files; change the contract first.
-
-How herdr shapes the port:
-
-- The chat binds to a terminal. Its key (`paneKey`) and its `handle` are both herdr's `terminal_id`, which survives moving the pane to another workspace. Never store a `pane_id`: the adapter looks the current one up in the snapshot by `terminal_id` for every operation (send, key and close take a side-effect-free `peek()` first: one `api snapshot` that does not touch the poll state or fire `onChange`/`onPoll`, so the session's "sent, not yet observed" record and its poll count are not disturbed). After a full herdr restart the old `terminal_id` is gone and the binding is dropped; `pane_id`s are reused then.
-- The adapter polls `herdr api snapshot` and turns differences between snapshots into status events. Events (`events.subscribe`) are not used: they carry no `completion_seq`.
-- Agent state is `idle`, `working`, `blocked`, `done` or `unknown`, with no timestamps. The adapter maps idle/done to done and unknown to working, and sets `stateStartedAt` to local time whenever the mapped state or `completion_seq` changes (for blocked/working: `state_change_seq`). Viewing a finished agent turns `done` into `idle` without a new `completion_seq`, which must not count as a turn end.
-- `lastAssistantMessage` and `tool` are always null; there is no transcript API.
-- `send(ref, text, as)`: the caller decides from intent. `"agent"` gets `agent prompt` (refuses with `agent_blocked` before typing when a prompt is up); `"shell"` gets `pane run`. If the peek no longer matches the intent (agent exited: `not_found`; an agent appeared: `rejected`), the message is not sent. Answers to prompts are key presses with `pane send-keys`; the caller passes the `stateStartedAt` its click verified, and they are sent only while the adapter's recorded prompt still has that start time and the peek still shows that `blocked` prompt (otherwise `rejected`, "prompt changed"). The Esc used to interrupt a working agent passes `{ kind: "interrupt" }` and skips that check.
-- herdr's guide tells agents never to drive another agent's pane. That rule is for agents. This project relays the owner's own input from their phone, which is the case the guide leaves to a person.
-
-## Tests
-
-Tests are vitest, in `test/`, one file per server module, against hand-written fakes of the channel and the host port. `test/fake-shell.ts` is a helper, not a test. No test touches Feishu or a real host.
+- `index.server.ts` reads `PRAXIS_FEISHU_*`, connects, and shuts down on SIGINT/SIGTERM.
+- `server/channel.ts` is the Feishu long connection: owner allowlist, private chat, card value check, 3-second callback deadline. It does not know about Praxis.
+- `server/rpc.ts` is the NDJSON client. `server/herdr.ts` only opens the socket or the ssh stdio. The old herdr CLI adapter is gone.
+- `server/session.ts` routes text and card actions. Idle text calls `turn/start`. Busy text calls `inbox/queue`. `/steer` calls `inbox/steer` and does not start a turn when the daemon says it was retained. `/redirect` is refused locally when this chat has no open turn. `/refine` starts `turn: {refine:{global:false}}`. `/cancel` calls `turn/cancel`.
+- `server/live-replies.ts` keeps one reply card per turn. Deltas update it at most once a second. `turn_finished` / `turn_failed` / `turn_cancelled` rewrite the card immediately, then `server/notifications.ts` sends a separate text.
+- `server/cards.ts` builds Card JSON 2.0. Button values live in `behaviors`.
+- `server/store.ts` persists version 4: the watch cursor and `chat_id → session_id`. Older herdr files are refused, not migrated.
+- `server/shell.ts` can still run a host command. The chat session does not call it.
+- `server/rpc-types.ts` is generated. Do not edit it.
 
 ## Gotchas
 
-- Feishu card callbacks must be answered within 3 seconds. Anything slow runs after the callback returns and updates the card afterwards.
-- Only the configured owner's private chat is served. Do not loosen `channel.ts` checks to make something work.
-- `/shell` runs arbitrary commands as the user. The dangerous-command confirmation in `server/shell.ts` is a real guard, not ceremony.
+- Feishu card callbacks must be answered within 3 seconds. Slow work updates the card afterwards.
+- Do not loosen the owner and private-chat checks in `channel.ts`.
+- A second answer to the same decision gets `already_resolved`. Update the card anyway. The first answer wins.
+- `workspace/trust` rejects a remote origin. Trust the workspace from a local connection that does not send `origin`, before the first turn.
+- Pass `base_url` only when `PRAXIS_FEISHU_MODEL_BASE_URL` is set. Otherwise the daemon uses its own model.
 - `.cw/` and `package-lock.json` are git-ignored on purpose.
-- `herdr pane run` and `pane send-keys` print nothing on success (exit 0); `agent *`, `pane close` and most others print `{"id","result"}`. Errors are JSON on stderr with exit 1; usage errors exit 2. `pane read` prints plain text.
-- `herdr worktree create --workspace <id>` on a workspace without git info resolves the repo from a pane's current directory and can create a worktree and branch in an unrelated repository. The adapter only calls it for workspaces whose snapshot has `worktree`.
-- While `agent start` waits, the agent row is `unknown` with `launch_pending`. The adapter lists it as busy and reports its first ready state as a new row, or the first `idle` would look like a finished turn.
 
 ## Counterweight
 

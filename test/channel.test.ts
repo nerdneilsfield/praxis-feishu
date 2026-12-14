@@ -9,7 +9,7 @@ vi.mock("@larksuite/channel", () => ({
 }));
 
 import { createFeishuChannel } from "../server/channel.js";
-import type { BindingScope, LiveReplies, SessionController } from "../server/contracts.js";
+import type { SessionController } from "../server/contracts.js";
 
 const OWNER = "ou_owner";
 const OTHER = "ou_stranger";
@@ -66,17 +66,10 @@ function makeFakeSdk(): FakeSdk {
 }
 
 function makeSession(over: Partial<SessionController> = {}): SessionController {
-  const liveReplies: LiveReplies = { bind() {}, isBusy: () => false, markSent() {}, unmarkSent() {}, apply() {}, poll: async () => {}, rotateKeys() {}, refreshAttention: async () => {}, close() {} };
   return {
-    liveReplies,
     handleText: vi.fn().mockResolvedValue(undefined),
     handleCardAction: vi.fn().mockResolvedValue({ toast: { type: "success", content: "ok" } }),
     startup: vi.fn().mockResolvedValue(undefined),
-    pumpQueue() {},
-    currentScope: (): BindingScope | null => null,
-    boundTargetKey: () => null,
-    boundChatId: () => null,
-    markNotified: vi.fn().mockResolvedValue(true),
     close: vi.fn().mockResolvedValue(undefined),
     ...over,
   };
@@ -104,15 +97,8 @@ function cardEvt(value: unknown, operatorOpenId = OWNER): Record<string, unknown
   };
 }
 
-const VALID_SELECT = { action: "select_terminal", worktreeId: "r1::/tmp/proj", paneKey: "tab:leaf", pickerRevision: 3 };
-const VALID_KEY = { action: "send_key", paneKey: "tab:leaf", stateStartedAt: 1795501795667, key: "down" };
-/** 多终端管理的四个动作。 */
-const MANAGE_ACTIONS = [
-  { action: "new_terminal", worktreeId: "r1::/tmp/proj", pickerRevision: 3 },
-  { action: "launch_agent", worktreeId: "r1::/tmp/proj", pickerRevision: 3 },
-  { action: "pick_agent_kind", worktreeId: "r1::/tmp/proj", agent: "codex", pickerRevision: 3 },
-  { action: "switch_terminal", worktreeId: "r1::/tmp/proj", paneKey: "tab:leaf" },
-];
+const VALID_DECIDE = { action: "decide", sessionId: "sess-1", decisionId: "dec-1", accepted: true };
+const VALID_CANCEL = { action: "cancel", sessionId: "sess-1", turnId: "turn-1" };
 
 beforeEach(() => {
   mocks.createLarkChannel.mockReset();
@@ -270,37 +256,32 @@ describe("message 监听", () => {
 });
 
 describe("cardAction 监听", () => {
-  test.each([
-    { action: "navigate", destination: "history" },
-    { action: "history_page", latest: false },
-    { action: "history_page", latest: true },
-    // 键名在白名单里就放行；value 里多出来的 seq（每次点击后都会变）被丢掉，不进契约。
-    VALID_KEY,
-    { ...VALID_KEY, seq: 3 },
-    ...MANAGE_ACTIONS,
-  ])("parses local navigation values: %j", async (action) => {
-    const { feishu, fake } = setup();
-    const session = makeSession();
-    await feishu.start(session);
-    await fake.handlers["cardAction"]?.(cardEvt(action));
-    const { seq: _dropped, ...contract } = action as { seq?: number };
-    expect(session.handleCardAction).toHaveBeenCalledWith(expect.objectContaining({ action: contract }));
-    expect(session.handleText).not.toHaveBeenCalled();
-    await feishu.stop();
-  });
+  test.each([VALID_DECIDE, VALID_CANCEL, { ...VALID_DECIDE, seq: 3 }])(
+    "parses decide and cancel: %j",
+    async (action) => {
+      const { feishu, fake } = setup();
+      const session = makeSession();
+      await feishu.start(session);
+      await fake.handlers["cardAction"]?.(cardEvt(action));
+      const { seq: _dropped, ...contract } = action as { seq?: number };
+      expect(session.handleCardAction).toHaveBeenCalledWith(expect.objectContaining({ action: contract }));
+      expect(session.handleText).not.toHaveBeenCalled();
+      await feishu.stop();
+    },
+  );
 
   test("合法点击返回 session 的 toast", async () => {
     const { feishu, fake } = setup();
     const session = makeSession({
       handleCardAction: vi
         .fn()
-        .mockResolvedValue({ toast: { type: "success", content: "已绑定" } }),
+        .mockResolvedValue({ toast: { type: "success", content: "已允许" } }),
     });
     await feishu.start(session);
-    const res = await fake.handlers["cardAction"]?.(cardEvt(VALID_SELECT));
-    expect(res).toEqual({ toast: { type: "success", content: "已绑定" } });
+    const res = await fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE));
+    expect(res).toEqual({ toast: { type: "success", content: "已允许" } });
     expect(session.handleCardAction).toHaveBeenCalledWith(
-      expect.objectContaining({ action: VALID_SELECT }),
+      expect.objectContaining({ action: VALID_DECIDE }),
     );
     await feishu.stop();
   });
@@ -314,22 +295,11 @@ describe("cardAction 监听", () => {
       42,
       null,
       { action: "select_terminal" },
-      { action: "select_agent", agentId: "a1", pickerRevision: 3 },
-      { action: "approve_permission", agentId: "a", requestId: "" },
-      { action: "nope", pickerRevision: 1 },
-      { action: "page_agents", page: "x", pickerRevision: 1 },
-      // 键名是信任边界：白名单外的键名、任意字节都不放行。
-      { ...VALID_KEY, key: "q" },
-      { ...VALID_KEY, key: "ctrl_c" },
-      { ...VALID_KEY, key: "\x03" },
-      { ...VALID_KEY, key: " " },
-      { ...VALID_KEY, key: "DOWN" },
-      { ...VALID_KEY, stateStartedAt: "1795501795667" },
-      { ...VALID_KEY, paneKey: "" },
-      { action: "new_terminal" },
-      { action: "pick_agent_kind", worktreeId: "r1::/tmp/proj", agent: "", pickerRevision: 1 },
-      { action: "switch_terminal", worktreeId: "r1::/tmp/proj", paneKey: "" },
-      { action: "launch_agent", worktreeId: "r1::/tmp/proj", pickerRevision: 1.5 },
+      { action: "decide" },
+      { action: "decide", sessionId: "", decisionId: "d", accepted: true },
+      { action: "cancel", sessionId: "s" },
+      { action: "navigate", destination: "history" },
+      { action: "send_key", paneKey: "p", stateStartedAt: 1, key: "down" },
     ]) {
       const res = (await fake.handlers["cardAction"]?.(cardEvt(bad))) as {
         toast: { type: string; content: string };
@@ -345,7 +315,7 @@ describe("cardAction 监听", () => {
     const { feishu, fake } = setup();
     const session = makeSession();
     await feishu.start(session);
-    const res = (await fake.handlers["cardAction"]?.(cardEvt(VALID_SELECT, OTHER))) as {
+    const res = (await fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE, OTHER))) as {
       toast: { content: string };
     };
     expect(session.handleCardAction).not.toHaveBeenCalled();
@@ -363,7 +333,7 @@ describe("cardAction 监听", () => {
       });
       const session = makeSession({ handleCardAction: vi.fn().mockReturnValue(pending) });
       await feishu.start(session);
-      const promise = fake.handlers["cardAction"]?.(cardEvt(VALID_SELECT)) as Promise<unknown>;
+      const promise = fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE)) as Promise<unknown>;
       const settled: Array<unknown> = [];
       void promise.then((v) => settled.push(v));
       await vi.advanceTimersByTimeAsync(2600);
@@ -384,7 +354,7 @@ describe("cardAction 监听", () => {
       handleCardAction: vi.fn().mockRejectedValue(new Error("boom")),
     });
     await feishu.start(session);
-    const res = (await fake.handlers["cardAction"]?.(cardEvt(VALID_SELECT))) as {
+    const res = (await fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE))) as {
       toast: { type: string };
     };
     expect(res.toast.type).toBe("error");

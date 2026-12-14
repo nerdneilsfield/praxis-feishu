@@ -1,4 +1,4 @@
-# Release herdr-feishu as GitHub Release assets when a v* tag is pushed.
+# Release praxis-feishu as GitHub Release assets when a v* tag is pushed.
 #
 # To release: set "version" in package.json, commit, then push a tag "v<version>".
 # The tag must match the package version, or this workflow fails. A prerelease
@@ -45,11 +45,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tarball="herdr-feishu-$(node -p "require('./package.json').version").tgz"
-          # A fixed name next to the versioned one, so
-          # https://github.com/nerdneilsfield/herdr-feishu/releases/latest/download/herdr-feishu.tgz
-          # always serves the newest stable release.
-          cp "$tarball" herdr-feishu.tgz
+          tarball="praxis-feishu-$(node -p "require('./package.json').version").tgz"
+          # A fixed name next to the versioned one, so the latest release's
+          # praxis-feishu.tgz always serves the newest stable release.
+          cp "$tarball" praxis-feishu.tgz
           prerelease="$(node -p "require('./package.json').version.includes('-') ? '--prerelease' : ''")"
-          gh release create "$GITHUB_REF_NAME" "$tarball" herdr-feishu.tgz \
+          gh release create "$GITHUB_REF_NAME" "$tarball" praxis-feishu.tgz \
             --title "$GITHUB_REF_NAME" --generate-notes $prerelease

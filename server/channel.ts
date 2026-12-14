@@ -5,7 +5,6 @@ import type {
 } from "@larksuite/channel";
 import { z } from "zod";
 import { idHint, logError, logInfo, withMessageLog } from "./log.js";
-import { TERMINAL_KEYS } from "./contracts.js";
 import type {
   BridgeConfig,
   CardResponse,
@@ -29,59 +28,18 @@ const FAILED_RESPONSE: CardResponse = {
 };
 
 // value 里的 seq 等多余字段会被 zod 默认 strip，只留下契约字段。
+// 卡片 value 只接受这两种动作。别的字段一律按无效动作拒绝。
 const cardActionSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("navigate"), destination: z.enum(["sessions", "status", "overview", "history", "help", "commands"]) }),
-  z.object({ action: z.literal("history_page"), latest: z.boolean() }),
   z.object({
-    action: z.literal("select_workspace"),
-    workspaceId: z.string().min(1),
-    pickerRevision: z.number().int(),
+    action: z.literal("decide"),
+    sessionId: z.string().min(1),
+    decisionId: z.string().min(1),
+    accepted: z.boolean(),
   }),
   z.object({
-    action: z.literal("back_workspaces"),
-    pickerRevision: z.number().int(),
-  }),
-  z.object({
-    action: z.literal("select_terminal"),
-    worktreeId: z.string().min(1),
-    paneKey: z.string().min(1),
-    pickerRevision: z.number().int(),
-  }),
-  z.object({ action: z.literal("refresh_agents"), pickerRevision: z.number().int(), workspaceId: z.string().min(1).optional() }),
-  z.object({
-    action: z.literal("page_agents"),
-    page: z.number().int(),
-    pickerRevision: z.number().int(),
-  }),
-  z.object({ action: z.literal("shell_confirm"), id: z.string().min(1) }),
-  z.object({ action: z.literal("shell_cancel"), id: z.string().min(1) }),
-  // 键名是信任边界：卡片 value 里只能带白名单里的键，别的字节一律按无效动作拒绝。
-  z.object({
-    action: z.literal("send_key"),
-    paneKey: z.string().min(1),
-    stateStartedAt: z.number().int(),
-    key: z.enum(TERMINAL_KEYS),
-  }),
-  z.object({
-    action: z.literal("new_terminal"),
-    worktreeId: z.string().min(1),
-    pickerRevision: z.number().int(),
-  }),
-  z.object({
-    action: z.literal("launch_agent"),
-    worktreeId: z.string().min(1),
-    pickerRevision: z.number().int(),
-  }),
-  z.object({
-    action: z.literal("pick_agent_kind"),
-    worktreeId: z.string().min(1),
-    agent: z.string().min(1),
-    pickerRevision: z.number().int(),
-  }),
-  z.object({
-    action: z.literal("switch_terminal"),
-    worktreeId: z.string().min(1),
-    paneKey: z.string().min(1),
+    action: z.literal("cancel"),
+    sessionId: z.string().min(1),
+    turnId: z.string().min(1),
   }),
 ]);
 

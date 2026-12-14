@@ -1,14 +1,14 @@
 {
-  "name": "herdr-feishu",
+  "name": "praxis-feishu",
   "version": "0.2.0",
-  "description": "Drive herdr agents from a private Feishu/Lark chat.",
+  "description": "Drive a Praxis daemon from a private Feishu/Lark chat.",
   "type": "module",
   "license": "MIT",
   "engines": {
     "node": ">=22"
   },
   "bin": {
-    "herdr-feishu": "dist/cli.js"
+    "praxis-feishu": "dist/cli.js"
   },
   "files": [
     "dist"
@@ -24,7 +24,7 @@
   "keywords": [
     "feishu",
     "lark",
-    "herdr",
+    "praxis",
     "agent",
     "claude",
     "codex",
@@ -37,6 +37,7 @@
     "start": "node dist/cli.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "generate:types": "tsx scripts/generate-rpc-types.ts",
     "prepack": "npm run build"
   },
   "dependencies": {
@@ -45,6 +46,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "json-schema-to-typescript": "^16.0.0",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",

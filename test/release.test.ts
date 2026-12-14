@@ -40,7 +40,7 @@ describe("release workflow", () => {
     const expression = /node -p "([^"]*includes\('-'\)[^"]*)"/.exec(releaseStep())?.[1];
     expect(expression).toBeDefined();
     // 在一个临时目录里原样执行这条表达式，只换 package.json 的版本号。
-    const dir = mkdtempSync(join(tmpdir(), "herdr-release-"));
+    const dir = mkdtempSync(join(tmpdir(), "praxis-feishu-release-"));
     try {
       const flagFor = (version: string): string => {
         writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", version }));
@@ -56,14 +56,11 @@ describe("release workflow", () => {
     expect(releaseStep()).toContain("--prerelease");
   });
 
-  test("上传两个附件：带版本号的产物和固定名 herdr-feishu.tgz", () => {
+  test("上传两个附件：带版本号的产物和固定名 praxis-feishu.tgz", () => {
     const step = releaseStep();
-    // 带版本号的产物来自 `npm pack`：herdr-feishu-<version>.tgz。
-    expect(step).toMatch(/tarball="herdr-feishu-\$\(node -p/);
-    // 同一文件的副本，固定名指向 latest。
-    expect(step).toContain("herdr-feishu.tgz");
-    // 两个都作为附件传给 gh release create。
-    expect(step).toMatch(/gh release create "\$GITHUB_REF_NAME" "\$tarball" herdr-feishu\.tgz/);
+    expect(step).toMatch(/tarball="praxis-feishu-\$\(node -p/);
+    expect(step).toContain("praxis-feishu.tgz");
+    expect(step).toMatch(/gh release create "\$GITHUB_REF_NAME" "\$tarball" praxis-feishu\.tgz/);
   });
 
   test("只用内置 GITHUB_TOKEN：没有 NPM_TOKEN、id-token、provenance 或 npm publish", () => {
