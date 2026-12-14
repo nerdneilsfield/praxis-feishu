@@ -1,0 +1,217 @@
+// 用真实的 praxis daemon 和假的飞书端口跑一轮消息和一次写入确认。
+// 二进制默认是本机为联调检出的 6ce526e。没有这份二进制时跳过，发布工作流不依赖它。
+import { execFile } from "node:child_process";
+import { createServer, type Server, type Socket } from "node:net";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, test } from "vitest";
+import { daemonSocketPath, startBridge } from "../index.server.js";
+import type { BridgeConfig, FeishuChannel, FeishuPort, SessionController } from "../server/contracts.js";
+import { createFileStore } from "../server/store.js";
+import { openPraxisLink } from "../server/herdr.js";
+import { initializeRpc } from "../server/rpc.js";
+
+const exec = promisify(execFile);
+const PRAXIS = process.env.PRAXIS_BIN ?? "/tmp/praxis-feishu-daemon/target/debug/praxis";
+
+function event(data: unknown): string {
+  const body = JSON.stringify(data);
+  const kind = (data as { type: string }).type;
+  return `event: ${kind}\r\ndata: ${body}\r\n\r\n`;
+}
+
+function sse(text: string): string {
+  const output = [{
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text }],
+  }];
+  let body = "";
+  if (text) {
+    body += event({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta: text });
+  }
+  body += event({
+    type: "response.completed",
+    response: { id: "resp-test", model: "rpc-test", status: "completed", output },
+  });
+  return body;
+}
+
+function startStub(responses: string[]): Promise<{ url: string; close: () => Promise<void> }> {
+  const queue = [...responses];
+  const server: Server = createServer((socket: Socket) => {
+    let buf = Buffer.alloc(0);
+    const consume = (): void => {
+      const headerEnd = buf.indexOf("\r\n\r\n");
+      if (headerEnd < 0) return;
+      const header = buf.subarray(0, headerEnd).toString("utf8");
+      const match = /content-length:\s*(\d+)/i.exec(header);
+      const length = match ? Number(match[1]) : 0;
+      if (buf.length < headerEnd + 4 + length) return;
+      buf = buf.subarray(headerEnd + 4 + length);
+      const text = queue.shift() ?? "ok";
+      const payload = sse(text);
+      socket.write(
+        `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${Buffer.byteLength(payload)}\r\nConnection: close\r\n\r\n${payload}`,
+      );
+      socket.end();
+    };
+    socket.on("data", (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      consume();
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("stub listen failed");
+      resolve({
+        url: `http://127.0.0.1:${address.port}`,
+        close: () => new Promise((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+function cleanEnv(home: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PRAXIS_API_KEY: "rpc-test-key" };
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"]) {
+    delete env[key];
+  }
+  return env;
+}
+
+async function waitFor(label: string, pred: () => boolean | Promise<boolean>): Promise<void> {
+  const start = Date.now();
+  while (!(await pred())) {
+    if (Date.now() - start > 25_000) throw new Error(`timeout waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
+  const stops: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    await Promise.allSettled(stops.splice(0).map((stop) => stop()));
+  });
+
+  test("message finishes into a card, and a decision answer writes the file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "px-feishu-"));
+    const home = join(root, "home");
+    const workspace = await realpath(await mkdtemp(join(root, "ws-")));
+    const state = join(root, "state");
+    await mkdir(home, { recursive: true });
+    await mkdir(state, { recursive: true });
+    const bridgeState = join(root, "bridge.json");
+    const stub = await startStub([
+      "stub answer",
+      JSON.stringify({ files: [{ path: "MEMORY.md", content: "rpc decided\n" }] }),
+    ]);
+    const configPath = join(root, "config.toml");
+    await writeFile(configPath, [
+      "[model]",
+      'name = "rpc-test"',
+      `base_url = "${stub.url}"`,
+      "[execution]",
+      "env_exclude = ['CARGO_PKG_*']",
+      "result_bytes = 1024",
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_owner"',
+      'allow = ["read", "message", "control", "decide"]',
+      "workspaces = [",
+      `  "${workspace}",`,
+      "]",
+      "",
+    ].join("\n"));
+    const env = cleanEnv(home);
+    await exec(PRAXIS, ["--state-dir", state, "--config", configPath, "daemon", "start"], { env });
+    stops.push(async () => {
+      await exec(PRAXIS, ["--state-dir", state, "daemon", "stop"], { env }).catch(() => undefined);
+      await stub.close();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+    try {
+      await initializeRpc(trust, "0");
+      await trust.call("workspace/trust", { workspace, set: true });
+    } finally {
+      trust.close();
+    }
+
+    const sent: Array<{ text?: string; card?: unknown }> = [];
+    const updated: Array<{ messageId: string; card: unknown }> = [];
+    let session!: SessionController;
+    let cardN = 0;
+    const port: FeishuPort = {
+      async sendText(_chat, text) {
+        sent.push({ text });
+      },
+      async sendCard(_chat, card) {
+        cardN += 1;
+        sent.push({ card });
+        return `om_card_${cardN}`;
+      },
+      async updateCard(messageId, card) {
+        updated.push({ messageId, card });
+      },
+    };
+    const channel: FeishuChannel = {
+      port,
+      async start(created) {
+        session = created;
+      },
+      async stop() {},
+    };
+    const config: BridgeConfig = {
+      feishuAppId: "app",
+      feishuAppSecret: "secret",
+      ownerOpenId: "ou_owner",
+      workspace,
+      socketPath: daemonSocketPath(state),
+      stateFile: bridgeState,
+      modelBaseUrl: stub.url,
+    };
+    const stopBridge = await startBridge(config, { channel, store: createFileStore(bridgeState) });
+    stops.push(stopBridge);
+
+    await session.handleText({ messageId: "om_1", chatId: "oc_dm", text: "hello" });
+    await waitFor("finished card", () => [...sent, ...updated].some((item) => JSON.stringify(item).includes("stub answer")));
+
+    await session.handleText({ messageId: "om_2", chatId: "oc_dm", text: "/refine" });
+    await waitFor("decision card", () => sent.some((item) => JSON.stringify(item.card ?? "").includes('"action":"decide"')));
+    const decision = sent.map((item) => item.card).find((card) => card !== undefined && JSON.stringify(card).includes('"action":"decide"'));
+    const value = JSON.parse(JSON.stringify(decision)).body.elements
+      .flatMap((element: { behaviors?: Array<{ value?: { decisionId?: string } }> }) => element.behaviors ?? [])
+      .map((behavior: { value?: { decisionId?: string; sessionId?: string; accepted?: boolean } }) => behavior.value)
+      .find((item: { decisionId?: string } | undefined) => item?.decisionId);
+    expect(value.decisionId).toBeTruthy();
+
+    const first = await session.handleCardAction({
+      messageId: "om_decide",
+      chatId: "oc_dm",
+      action: { action: "decide", sessionId: value.sessionId, decisionId: value.decisionId, accepted: true },
+    });
+    expect(first.toast.type).toBe("success");
+    await waitFor("memory file", async () => {
+      try {
+        return (await readFile(join(workspace, ".praxis/memories/MEMORY.md"), "utf8")) === "rpc decided\n";
+      } catch {
+        return false;
+      }
+    });
+
+    const second = await session.handleCardAction({
+      messageId: "om_decide",
+      chatId: "oc_dm",
+      action: { action: "decide", sessionId: value.sessionId, decisionId: value.decisionId, accepted: false },
+    });
+    expect(second.toast.content).toBe("已经有人回答了");
+    expect(JSON.stringify(updated.at(-1)?.card)).toContain("已经有人回答了");
+  }, 60_000);
+});
