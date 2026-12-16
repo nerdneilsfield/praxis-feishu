@@ -14,9 +14,11 @@ import type {
   IncomingText,
   SessionController,
 } from "./contracts.js";
+import type { ImageInput } from "./rpc-types.js";
 
 // 飞书 3 秒卡片回调硬限制：2.5 秒内 session 未返回则先回 loading，后台继续。
 const CARD_ACTION_TIMEOUT_MS = 2500;
+const IMAGE_ONLY_TEXT = "请看这张图片。";
 
 const LOADING_RESPONSE: CardResponse = { toast: { type: "loading", content: "正在处理…" } };
 const INVALID_RESPONSE: CardResponse = {
@@ -103,21 +105,35 @@ export function createFeishuChannel(
 
   let unsubs: Array<() => void> = [];
 
-  function toIncomingText(msg: NormalizedMessage): IncomingText | null {
+  async function toIncomingText(msg: NormalizedMessage): Promise<IncomingText | null> {
     // 应用层二次校验：SDK 的 dmAllowlist 只是第一层。
     const reason = msg.chatType !== "p2p" ? "not_p2p"
       : msg.senderId !== ownerOpenId ? "sender_not_allowed"
-      : !["text", "post"].includes(msg.rawContentType) ? "unsupported_content_type"
+      : !["text", "post", "image"].includes(msg.rawContentType) ? "unsupported_content_type"
       : msg.senderIsBot === true ? "bot_sender"
       : null;
     if (reason !== null) {
       logInfo("feishu.message.rejected", { messageId: msg.messageId, reason, senderId: idHint(msg.senderId), ownerId: idHint(ownerOpenId) });
       return null;
     }
+    const images: ImageInput[] = [];
+    for (const resource of msg.resources) {
+      if (resource.type !== "image") continue;
+      const downloaded = await channel.downloadResourceWithMeta(msg.messageId, resource.fileKey, "image");
+      images.push({
+        mime: downloaded.contentType ?? "image/png",
+        data: downloaded.buffer.toString("base64"),
+        ...(resource.fileName ? { name: resource.fileName } : {}),
+      });
+    }
+    const text = images.length > 0 && msg.content.replace(/!\[[^\]]*\]\([^)]+\)/g, "").trim() === ""
+      ? IMAGE_ONLY_TEXT
+      : msg.content;
     return {
       messageId: msg.messageId,
       chatId: msg.chatId,
-      text: msg.content,
+      text,
+      ...(images.length > 0 ? { images } : {}),
     };
   }
 
@@ -187,13 +203,14 @@ export function createFeishuChannel(
       unsubs.push(
         channel.on("message", (msg) => {
           logInfo("feishu.message.received", { messageId: msg.messageId, chatId: idHint(msg.chatId), senderId: idHint(msg.senderId), chatType: msg.chatType, contentType: msg.rawContentType });
-          const incoming = toIncomingText(msg);
-          if (incoming === null) return;
-          logInfo("feishu.message.accepted", { messageId: msg.messageId });
           // 只等 session 的快速受理，不等 Agent 执行，更不等后续点击。
-          void withMessageLog(msg.messageId, () => session.handleText(incoming))
-            .then(() => logInfo("feishu.message.handled", { messageId: msg.messageId }))
-            .catch((err: unknown) => logError("feishu.message.failed", err, { messageId: msg.messageId }, [msg.content, config.feishuAppSecret]));
+          void withMessageLog(msg.messageId, async () => {
+            const incoming = await toIncomingText(msg);
+            if (incoming === null) return;
+            logInfo("feishu.message.accepted", { messageId: msg.messageId });
+            await session.handleText(incoming);
+            logInfo("feishu.message.handled", { messageId: msg.messageId });
+          }).catch((err: unknown) => logError("feishu.message.failed", err, { messageId: msg.messageId }, [msg.content, config.feishuAppSecret]));
         }),
       );
       unsubs.push(

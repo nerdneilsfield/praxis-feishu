@@ -1,5 +1,6 @@
 // 飞书 bridge 和 Praxis Daemon 之间的边界。
 // 回合是否在进行由 events/watch 决定，这里不保存本地消息队列。
+import type { DaemonStatusResult, ImageInput } from "./rpc-types.js";
 
 export interface FeishuChannel {
   port: FeishuPort;
@@ -83,6 +84,7 @@ export interface CardBuilders {
   }): FeishuCard;
   workspaceSwitched(workspace: string): FeishuCard;
   help(): FeishuCard;
+  status(input: DaemonStatusResult): FeishuCard;
 }
 
 /** 一道 `question` 决定里的题。没有 options 时是多行文本。 */
@@ -104,6 +106,7 @@ export interface IncomingText {
   messageId: string;
   chatId: string;
   text: string;
+  images?: ImageInput[];
 }
 
 export interface IncomingCardAction {

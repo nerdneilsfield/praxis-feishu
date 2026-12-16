@@ -17,8 +17,11 @@ import { createTurnCards, type TurnCards } from "./live-replies.js";
 import type { RpcClient, RpcSubscription } from "./rpc.js";
 import { initializeRpc, RpcCallError } from "./rpc.js";
 import type {
+  DaemonStatusParams,
+  DaemonStatusResult,
   DecisionAnswerParams,
   DecisionAnswerResult,
+  ImageInput,
   InboxQueueParams,
   InboxQueueResult,
   InboxRedirectParams,
@@ -254,6 +257,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     workspace: string,
     turn: TurnStartParams["turn"],
     sessionId: string | null,
+    images?: ImageInput[],
   ): Promise<void> => {
     pendingStarts += 1;
     try {
@@ -263,6 +267,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         session_id: sessionId,
         origin,
         client_msg_id: messageId,
+        ...(images && images.length > 0 ? { images } : {}),
       };
       const result = await deps.rpc.call<TurnStartResult>("turn/start", params);
       void setBinding(chatId, workspace, result.session_id);
@@ -286,9 +291,16 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const command = parseCommand(incoming.text);
     const binding = state.sessions[incoming.chatId] ?? null;
     const sessionId = binding?.session_id ?? null;
+    const images = incoming.images ?? [];
     try {
       if (command.kind === "help") {
         await deps.feishu.sendCard(incoming.chatId, deps.cards.help());
+        return;
+      }
+      if (command.kind === "status") {
+        const params: DaemonStatusParams = { origin };
+        const status = await deps.rpc.call<DaemonStatusResult>("daemon/status", params);
+        await deps.feishu.sendCard(incoming.chatId, deps.cards.status(status));
         return;
       }
       if (command.kind === "workspace") {
@@ -328,6 +340,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           turn_id: busy.get(sessionId) ?? null,
           origin,
           client_msg_id: incoming.messageId,
+          ...(images.length > 0 ? { images } : {}),
         };
         const result = await deps.rpc.call<InboxSteerResult>("inbox/steer", params);
         await tell(incoming.chatId, result.retained ? "已留下。当前没有进行中的回合，不会因此开始新回合。" : "已插入当前回合。");
@@ -348,6 +361,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           turn_id: busy.get(sessionId) ?? null,
           origin,
           client_msg_id: incoming.messageId,
+          ...(images.length > 0 ? { images } : {}),
         };
         await deps.rpc.call("inbox/redirect", params);
         await tell(incoming.chatId, "已改道。");
@@ -366,13 +380,14 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           origin,
           client_msg_id: incoming.messageId,
           workspace: target.workspace,
+          ...(images.length > 0 ? { images } : {}),
         };
         const queued = await deps.rpc.call<InboxQueueResult>("inbox/queue", params);
         if (queued.turn_id) await openTurn(incoming.chatId, target.session_id, queued.turn_id);
         else await tell(incoming.chatId, "已进入收件箱，当前回合结束后开始。");
         return;
       }
-      await startTurn(incoming.chatId, incoming.messageId, target.workspace, { message: command.text }, target.session_id);
+      await startTurn(incoming.chatId, incoming.messageId, target.workspace, { message: command.text }, target.session_id, images);
     } catch (err) {
       logError("session.text.failed", err, { messageId: incoming.messageId });
       await tell(incoming.chatId, err instanceof Error ? err.message : String(err));
@@ -457,6 +472,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
 type Command =
   | { kind: "help" }
+  | { kind: "status" }
   | { kind: "workspace" }
   | { kind: "cancel" }
   | { kind: "steer"; text: string }
@@ -467,6 +483,7 @@ type Command =
 function parseCommand(raw: string): Command {
   const text = raw.trim();
   if (text === "/help") return { kind: "help" };
+  if (text === "/status") return { kind: "status" };
   if (text === "/workspace") return { kind: "workspace" };
   if (text === "/cancel") return { kind: "cancel" };
   if (text === "/refine" || text.startsWith("/refine ")) return { kind: "refine" };

@@ -151,6 +151,9 @@ type: "reasoning_delta"
 turn_id?: (string | null)
 delta: string
 } | {
+type: "tool_call_started"
+turn_id?: (string | null)
+} | {
 type: "state"
 caught_up: boolean
 busy: boolean
@@ -259,6 +262,27 @@ build_match: boolean
 pid: number
 }
 /**
+ * Parameters for `daemon/status`. With an `origin` (a remote bridge) the
+ * request needs `read`, and sessions, counts and usage cover only the
+ * projects the origin is admitted to.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonStatusParams".
+ */
+export interface DaemonStatusParams {
+origin?: (Origin | null)
+}
+/**
+ * Origin of a request from an external bridge or timeout.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "Origin".
+ */
+export interface Origin {
+channel: string
+user: string
+}
+/**
  * Result for `daemon/status`.
  * 
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -269,7 +293,95 @@ pid: number
 version: string
 build: string
 build_match: boolean
+/**
+ * Unix milliseconds.
+ */
+started_at: number
+uptime_ms: number
+/**
+ * Wall time summed over every turn since the daemon started.
+ */
+busy_ms: number
+/**
+ * Unix milliseconds of the latest turn start or end; null before any.
+ */
+last_activity_at?: (number | null)
+process: DaemonProcess
+counts: DaemonCounts
+usage: UsageWindow[]
 sessions: ActiveSessionInfo[]
+}
+/**
+ * The daemon process, and the descendants it owns: interpreters, background
+ * processes, bridges and MCP servers.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonProcess".
+ */
+export interface DaemonProcess {
+resident_bytes: number
+virtual_bytes: number
+cpu_time_ms: number
+/**
+ * CPU time over uptime, in percent of one core, averaged since start.
+ */
+cpu_percent: number
+children: ProcessStats
+}
+/**
+ * Memory and CPU time of a set of processes.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ProcessStats".
+ */
+export interface ProcessStats {
+count: number
+resident_bytes: number
+virtual_bytes: number
+cpu_time_ms: number
+}
+/**
+ * What the daemon holds right now. For a remote origin the counts cover
+ * only the projects it is admitted to.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonCounts".
+ */
+export interface DaemonCounts {
+/**
+ * Distinct projects of the sessions loaded in the daemon.
+ */
+workspaces: number
+/**
+ * Projects trusted on this machine.
+ */
+trusted_projects: number
+sessions_loaded: number
+sessions_running: number
+sessions_auto: number
+/**
+ * Sessions waiting on a user decision or question.
+ */
+sessions_waiting: number
+schedules_pending: number
+subscribers: number
+}
+/**
+ * Model usage over one time window. `window` is `1h`, `2h`, `5h`, `24h`,
+ * `7d`, `31d` or `all`. Events written before `at` existed count only in
+ * `all`. `cost_usd` is null when any counted request has no price.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "UsageWindow".
+ */
+export interface UsageWindow {
+window: string
+requests: number
+input_tokens: number
+cached_input_tokens: number
+cache_creation_tokens: number
+output_tokens: number
+cost_usd?: (number | null)
 }
 /**
  * An active or subscribed session entry reported by `daemon/status`.
@@ -310,16 +422,28 @@ base_url?: (string | null)
 config?: (string | null)
 origin?: (Origin | null)
 client_msg_id?: (string | null)
+/**
+ * Images of a `message` turn.
+ */
+images?: ImageInput[]
 }
 /**
- * Origin of a request from an external bridge or timeout.
+ * An image sent with a message: `png`, `jpeg`, `gif` or `webp` bytes in
+ * base64. The daemon stores it once by content hash.
  * 
  * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "Origin".
+ * via the `definition` "ImageInput".
  */
-export interface Origin {
-channel: string
-user: string
+export interface ImageInput {
+/**
+ * `image/png`, `image/jpeg`, `image/gif` or `image/webp`.
+ */
+mime: string
+data: string
+/**
+ * The file name the image came from, shown next to it.
+ */
+name?: (string | null)
 }
 /**
  * Result for `turn/start`.
@@ -375,6 +499,10 @@ base_url?: (string | null)
 config?: (string | null)
 origin?: (Origin | null)
 client_msg_id?: (string | null)
+/**
+ * Images of the message.
+ */
+images?: ImageInput[]
 }
 /**
  * Result for `inbox/queue`.
@@ -401,6 +529,10 @@ turn_id?: (string | null)
 replaces?: (number | null)
 origin?: (Origin | null)
 client_msg_id?: (string | null)
+/**
+ * Images of the message.
+ */
+images?: ImageInput[]
 }
 /**
  * Result for `inbox/steer`.
@@ -427,6 +559,10 @@ text: string
 turn_id?: (string | null)
 origin?: (Origin | null)
 client_msg_id?: (string | null)
+/**
+ * Images of the message.
+ */
+images?: ImageInput[]
 }
 /**
  * Result for `inbox/redirect`.
@@ -579,6 +715,28 @@ export interface SessionForkResult {
 session_id: string
 }
 /**
+ * Parameters for `session/btw`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionBtwParams".
+ */
+export interface SessionBtwParams {
+session_id: string
+question: string
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/btw`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionBtwResult".
+ */
+export interface SessionBtwResult {
+text: string
+}
+/**
  * Parameters for `sessions/list`.
  * 
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -665,6 +823,21 @@ seq: number
 kind: string
 text: string
 target_turn?: (string | null)
+images?: ImageRef[]
+}
+/**
+ * An image a `user_message` event refers to. The bytes are in
+ * `<state_dir>/blobs/<sha256>.<ext>`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ImageRef".
+ */
+export interface ImageRef {
+sha256: string
+mime: string
+width: number
+height: number
+name?: (string | null)
 }
 /**
  * Parameters for `session/history`.
@@ -699,6 +872,30 @@ cursor: number
 turn_id: string
 kind: string
 payload: unknown
+}
+/**
+ * Parameters for `session/blob`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionBlobParams".
+ */
+export interface SessionBlobParams {
+session_id: string
+/**
+ * The `sha256` of an image a `user_message` of the session refers to.
+ */
+sha256: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/blob`: the image as it was stored.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionBlobResult".
+ */
+export interface SessionBlobResult {
+mime: string
+data: string
 }
 /**
  * Parameters for `models/list`.

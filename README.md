@@ -20,7 +20,7 @@ One version, with the same number in the tag and the file name:
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
 ```
 
-0.3.2 needs Praxis 0.3.2 or later, which adds `workspace/list`. When upgrading from 0.3.1, delete the old state file (default `~/.praxis-feishu/state.json`); this version stores a different format and refuses the old one.
+0.3.2 needs Praxis 0.3.2 or later, which adds `workspace/list`. Receiving images and `/status` need a Praxis daemon that supports `images` and the detailed `daemon/status` result (Praxis 0.4.0). When upgrading from 0.3.1, delete the old state file (default `~/.praxis-feishu/state.json`); this version stores a different format and refuses the old one.
 
 ## Daemon configuration
 
@@ -46,8 +46,8 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list` |
-| `message` | a text turn, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `daemon/status` |
+| `message` | a message turn, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
 | `control` | `/refine` (`turn/start` with a non-message turn) |
 | `decide` | `decision/answer` |
 
@@ -77,7 +77,7 @@ The Feishu app needs the bot capability and a long connection. This process open
 
 ## Chat
 
-Plain text starts a turn when the chat is idle, and calls `inbox/queue` when a turn is open. `/workspace` sends a card of trusted workspaces so you can choose or switch the workspace for this chat (resetting its active session). When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/help` shows these commands.
+Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message. `/workspace` sends a card of trusted workspaces so you can choose or switch the workspace for this chat (resetting its active session). When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/status` calls `daemon/status` with the bridge origin and replies with a card showing process uptime, memory and CPU, counts, and the usage table by window. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/help` shows these commands.
 
 `client_msg_id` is the Feishu `message_id`. `origin` is `{"channel":"feishu","user":"<owner open_id>"}`. The first decision answer wins. A later click updates the card.
 

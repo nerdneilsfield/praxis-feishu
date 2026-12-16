@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import type { CardBuilders, DecisionQuestion, FeishuCard, ReplyStatus } from "./contracts.js";
 import { excerpt } from "./history.js";
+import type { DaemonStatusResult } from "./rpc-types.js";
 
 export function workspaceName(workspace: string): string {
   return path.basename(workspace) || workspace;
@@ -150,6 +151,54 @@ function reasoningPanel(reasoning: string): Record<string, unknown> {
   };
 }
 
+function statusDuration(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const secs = seconds % 60;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${secs}s`;
+  return `${secs}s`;
+}
+
+function statusBytes(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+function statusTokens(tokens: number): string {
+  return tokens.toLocaleString("en-US");
+}
+
+function statusCard(input: DaemonStatusResult): FeishuCard {
+  const { process: proc, counts } = input;
+  const lines = [
+    `进程：运行 ${statusDuration(input.uptime_ms)} · 内存 ${statusBytes(proc.resident_bytes)} · CPU ${proc.cpu_percent.toFixed(1)}% · 子进程 ${proc.children.count} 个`,
+    "",
+    `工作区 ${counts.workspaces} · 已信任项目 ${counts.trusted_projects}`,
+    `会话：已加载 ${counts.sessions_loaded} · 运行 ${counts.sessions_running} · 自动 ${counts.sessions_auto} · 等待 ${counts.sessions_waiting}`,
+    `计划任务 ${counts.schedules_pending} · 订阅 ${counts.subscribers}`,
+    "",
+    "**用量**",
+    "| 窗口 | 请求 | Token | 费用 |",
+    "| --- | ---: | ---: | ---: |",
+    ...input.usage.map((row) => {
+      const tokens = row.input_tokens + row.output_tokens;
+      const cost = row.cost_usd == null ? "—" : `$${row.cost_usd.toFixed(4)}`;
+      return `| ${row.window} | ${row.requests} | ${statusTokens(tokens)} | ${cost} |`;
+    }),
+  ];
+  return card("praxis · 状态", "blue", [md(lines.join("\n"))]);
+}
+
 export function createCardBuilders(): CardBuilders {
   return {
     reply(text, status, running, reasoning) {
@@ -212,14 +261,19 @@ export function createCardBuilders(): CardBuilders {
       ]);
     },
 
+    status(input) {
+      return statusCard(input);
+    },
+
     help() {
       return card("praxis · 帮助", "grey", [
         md([
-          "直接发文本：空闲时开始回合，忙时进入 Daemon 收件箱。",
+          "直接发文本或图片：空闲时开始回合，忙时进入 Daemon 收件箱。",
           "`/workspace`：选择或切换工作区。",
           "`/steer 内容`：插入当前回合；没有进行中的回合时只留下，不开始新回合。",
           "`/redirect 内容`：改道当前回合。空闲时无效。",
           "`/cancel`：取消当前回合。",
+          "`/status`：查看 Daemon 运行状态与用量。",
           "`/refine`：整理项目记忆。写入前会发确认卡片。",
           "`/help`：这条说明。",
         ].join("\n")),

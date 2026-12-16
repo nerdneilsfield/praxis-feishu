@@ -19,6 +19,7 @@ interface FakeSdk {
   unsubs: Array<() => void>;
   sent: Array<{ to: string; input: unknown }>;
   updated: Array<{ messageId: string; card: unknown }>;
+  downloads: Array<{ messageId: string; fileKey: string; type: string }>;
   connectCalls: number;
   disconnectCalls: number;
   botIdentity?: { openId: string };
@@ -27,6 +28,11 @@ interface FakeSdk {
   onRawEvent: (name: string, handler: (...args: Array<any>) => unknown) => () => void;
   send: (to: string, input: unknown) => Promise<{ messageId: string }>;
   updateCard: (messageId: string, card: unknown) => Promise<void>;
+  downloadResourceWithMeta: (
+    messageId: string,
+    fileKey: string,
+    type: "image" | "file",
+  ) => Promise<{ buffer: Buffer; contentType?: string }>;
   connect: () => Promise<void>;
   disconnect: () => Promise<void>;
 }
@@ -37,6 +43,7 @@ function makeFakeSdk(): FakeSdk {
     unsubs: [],
     sent: [],
     updated: [],
+    downloads: [],
     connectCalls: 0,
     disconnectCalls: 0,
     botIdentity: { openId: "ou_bot" },
@@ -54,6 +61,10 @@ function makeFakeSdk(): FakeSdk {
     },
     updateCard: async (messageId: string, card: unknown) => {
       fake.updated.push({ messageId, card });
+    },
+    downloadResourceWithMeta: async (messageId, fileKey, type) => {
+      fake.downloads.push({ messageId, fileKey, type });
+      return { buffer: Buffer.from(`image:${fileKey}`), contentType: "image/png" };
     },
     connect: async () => {
       fake.connectCalls += 1;
@@ -83,6 +94,7 @@ function textMsg(over: Record<string, unknown> = {}): Record<string, unknown> {
     senderId: OWNER,
     content: "hello",
     rawContentType: "text",
+    resources: [],
     senderIsBot: false,
     ...over,
   };
@@ -238,11 +250,80 @@ describe("message 监听", () => {
     await feishu.stop();
   });
 
+  test("图片消息下载资源并连同默认文字转交 session", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    await fake.handlers["message"]?.(textMsg({
+      rawContentType: "image",
+      content: "![image](img_key_1)",
+      resources: [{ type: "image", fileKey: "img_key_1" }],
+    }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fake.downloads).toEqual([{ messageId: "om_1", fileKey: "img_key_1", type: "image" }]);
+    expect(session.handleText).toHaveBeenCalledWith({
+      messageId: "om_1",
+      chatId: "oc_dm",
+      text: "请看这张图片。",
+      images: [{ mime: "image/png", data: Buffer.from("image:img_key_1").toString("base64") }],
+    });
+    await feishu.stop();
+  });
+
+  test("带图富文本保留文字并只下载图片资源", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    fake.downloadResourceWithMeta = async (messageId, fileKey, type) => {
+      fake.downloads.push({ messageId, fileKey, type });
+      return { buffer: Buffer.from(`image:${fileKey}`), contentType: "image/jpeg" };
+    };
+    await fake.handlers["message"]?.(textMsg({
+      rawContentType: "post",
+      content: "看这两张 ![image](img_key_2) ![image](img_key_3)",
+      resources: [
+        { type: "image", fileKey: "img_key_2" },
+        { type: "file", fileKey: "file_key" },
+        { type: "image", fileKey: "img_key_3" },
+      ],
+    }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fake.downloads).toEqual([
+      { messageId: "om_1", fileKey: "img_key_2", type: "image" },
+      { messageId: "om_1", fileKey: "img_key_3", type: "image" },
+    ]);
+    expect(session.handleText).toHaveBeenCalledWith(expect.objectContaining({
+      text: "看这两张 ![image](img_key_2) ![image](img_key_3)",
+      images: [
+        { mime: "image/jpeg", data: Buffer.from("image:img_key_2").toString("base64") },
+        { mime: "image/jpeg", data: Buffer.from("image:img_key_3").toString("base64") },
+      ],
+    }));
+    await feishu.stop();
+  });
+
+  test("纯图片富文本没有其他文字时使用默认文字", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    await fake.handlers["message"]?.(textMsg({
+      rawContentType: "post",
+      content: "![image](img_key_4)",
+      resources: [{ type: "image", fileKey: "img_key_4" }],
+    }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(session.handleText).toHaveBeenCalledWith(expect.objectContaining({
+      text: "请看这张图片。",
+      images: [{ mime: "image/png", data: Buffer.from("image:img_key_4").toString("base64") }],
+    }));
+    await feishu.stop();
+  });
+
   test.each([
     ["富文本 post", textMsg({ rawContentType: "post", content: "富文本内容" })],
     ["非授权用户", textMsg({ senderId: OTHER })],
     ["非 p2p", textMsg({ chatType: "group" })],
-    ["非 text/post", textMsg({ rawContentType: "image" })],
+    ["非 text/post/image", textMsg({ rawContentType: "file" })],
     ["机器人自身", textMsg({ senderIsBot: true })],
     ["senderId 等于 bot 自身", textMsg({ senderId: "ou_bot" })],
   ])("%s 消息处理行为", async (label, msg) => {

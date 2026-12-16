@@ -5,7 +5,7 @@ import { emptyState } from "../server/contracts.js";
 import type { RpcClient } from "../server/rpc.js";
 import { RpcCallError } from "../server/rpc.js";
 import { createSession } from "../server/session.js";
-import type { WatchNotification } from "../server/rpc-types.js";
+import type { DaemonStatusResult, WatchNotification } from "../server/rpc-types.js";
 
 function memoryStore(): Store & { state: ReturnType<typeof emptyState> } {
   const state = emptyState();
@@ -333,6 +333,90 @@ describe("session", () => {
       client_msg_id: "om_9",
       origin,
     });
+  });
+
+  test("image inputs ride along with idle, queued, steered and redirected messages", async () => {
+    const { rpc, session } = await setup();
+    const image = { mime: "image/png", data: "aGVsbG8=", name: "shot.png" };
+    const second = { mime: "image/jpeg", data: "d29ybGQ=" };
+    await session.handleText({ messageId: "om_1", chatId: "oc", text: "look", images: [image] });
+    expect(rpc.calls.find((call) => call.method === "turn/start")?.params).toMatchObject({
+      turn: { message: "look" },
+      images: [image],
+    });
+    rpc.emit({
+      type: "event",
+      session_id: "sess-1",
+      workspace: "/tmp/ws",
+      project: "/tmp/ws",
+      seq: 1,
+      cursor: 1,
+      turn_id: "turn-1",
+      kind: "turn_started",
+      payload: { kind: "message" },
+    });
+    await session.handleText({ messageId: "om_2", chatId: "oc", text: "queued", images: [second] });
+    const queued = rpc.calls.find(
+      (call) => call.method === "inbox/queue" && (call.params as { client_msg_id?: string }).client_msg_id === "om_2",
+    );
+    expect(queued?.params).toMatchObject({ text: "queued", images: [second] });
+    await session.handleText({ messageId: "om_3", chatId: "oc", text: "/steer more", images: [image] });
+    const steered = rpc.calls.find(
+      (call) => call.method === "inbox/steer" && (call.params as { client_msg_id?: string }).client_msg_id === "om_3",
+    );
+    expect(steered?.params).toMatchObject({ text: "more", images: [image] });
+    await session.handleText({ messageId: "om_4", chatId: "oc", text: "/redirect now", images: [second] });
+    const redirected = rpc.calls.find(
+      (call) => call.method === "inbox/redirect" && (call.params as { client_msg_id?: string }).client_msg_id === "om_4",
+    );
+    expect(redirected?.params).toMatchObject({ text: "now", images: [second] });
+  });
+
+  test("/status calls daemon/status with the bridge origin and sends a card", async () => {
+    const status: DaemonStatusResult = {
+      pid: 42,
+      version: "0.4.0",
+      build: "b",
+      build_match: true,
+      started_at: 1,
+      uptime_ms: 3_725_000,
+      busy_ms: 1000,
+      last_activity_at: null,
+      process: {
+        resident_bytes: 134_217_728,
+        virtual_bytes: 268_435_456,
+        cpu_time_ms: 1000,
+        cpu_percent: 12.5,
+        children: { count: 2, resident_bytes: 1024, virtual_bytes: 2048, cpu_time_ms: 50 },
+      },
+      counts: {
+        workspaces: 3,
+        trusted_projects: 4,
+        sessions_loaded: 5,
+        sessions_running: 2,
+        sessions_auto: 1,
+        sessions_waiting: 1,
+        schedules_pending: 2,
+        subscribers: 3,
+      },
+      usage: [
+        {
+          window: "1h",
+          requests: 2,
+          input_tokens: 1000,
+          cached_input_tokens: 0,
+          cache_creation_tokens: 0,
+          output_tokens: 500,
+          cost_usd: 0.1234,
+        },
+      ],
+      sessions: [],
+    };
+    const { rpc, feishu, session } = await setup({ "daemon/status": () => status });
+    await session.handleText({ messageId: "om_s", chatId: "oc", text: "/status" });
+    expect(rpc.calls.find((call) => call.method === "daemon/status")?.params).toEqual({ origin });
+    expect(feishu.cards).toHaveLength(1);
+    expect(JSON.stringify(feishu.cards[0])).toContain("praxis · 状态");
   });
 
   test("/workspace picks and switches workspace, resetting session_id for the next turn", async () => {

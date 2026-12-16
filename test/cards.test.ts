@@ -1,11 +1,61 @@
 import { describe, expect, test } from "vitest";
 import { createCardBuilders } from "../server/cards.js";
+import type { DaemonStatusResult } from "../server/rpc-types.js";
 
 const cards = createCardBuilders();
 
 function json(card: unknown): string {
   return JSON.stringify(card);
 }
+
+const status: DaemonStatusResult = {
+  pid: 42,
+  version: "0.4.0",
+  build: "b",
+  build_match: true,
+  started_at: 1,
+  uptime_ms: 3_725_000,
+  busy_ms: 1000,
+  last_activity_at: null,
+  process: {
+    resident_bytes: 134_217_728,
+    virtual_bytes: 268_435_456,
+    cpu_time_ms: 1000,
+    cpu_percent: 12.5,
+    children: { count: 2, resident_bytes: 1024, virtual_bytes: 2048, cpu_time_ms: 50 },
+  },
+  counts: {
+    workspaces: 3,
+    trusted_projects: 4,
+    sessions_loaded: 5,
+    sessions_running: 2,
+    sessions_auto: 1,
+    sessions_waiting: 1,
+    schedules_pending: 2,
+    subscribers: 3,
+  },
+  usage: [
+    {
+      window: "1h",
+      requests: 2,
+      input_tokens: 1000,
+      cached_input_tokens: 0,
+      cache_creation_tokens: 0,
+      output_tokens: 500,
+      cost_usd: 0.1234,
+    },
+    {
+      window: "all",
+      requests: 3,
+      input_tokens: 1500,
+      cached_input_tokens: 0,
+      cache_creation_tokens: 0,
+      output_tokens: 500,
+      cost_usd: null,
+    },
+  ],
+  sessions: [],
+};
 
 describe("cards", () => {
   test("reply card is schema 2.0 and puts cancel in behaviors", () => {
@@ -46,6 +96,29 @@ describe("cards", () => {
     expect(text).toContain('"action":"select_workspace"');
     expect(json(cards.workspaceSwitched("/work/alpha"))).toContain("已切换到 alpha");
     expect(json(cards.help())).toContain("/workspace");
+    expect(json(cards.help())).toContain("/status");
+  });
+
+  test("status card shows process line, counts and usage table", () => {
+    const result = cards.status(status);
+    const text = json(result);
+    expect(result["schema"]).toBe("2.0");
+    expect(text).toContain("praxis · 状态");
+    expect(text).toContain("运行 1h 2m");
+    expect(text).toContain("内存 128.0 MB");
+    expect(text).toContain("CPU 12.5%");
+    expect(text).toContain("子进程 2 个");
+    expect(text).toContain("工作区 3");
+    expect(text).toContain("已信任项目 4");
+    expect(text).toContain("已加载 5");
+    expect(text).toContain("运行 2");
+    expect(text).toContain("自动 1");
+    expect(text).toContain("等待 1");
+    expect(text).toContain("计划任务 2");
+    expect(text).toContain("订阅 3");
+    expect(text).toContain("| 窗口 | 请求 | Token | 费用 |");
+    expect(text).toContain("| 1h | 2 | 1,500 | $0.1234 |");
+    expect(text).toContain("| all | 3 | 2,000 | — |");
   });
 
   test("reply card adds a collapsed collapsible_panel before body only when reasoning is present", () => {
