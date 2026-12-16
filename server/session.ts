@@ -136,8 +136,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           if (note.caught_up) live = true;
           return;
         }
-        if (!live || note.type !== "delta" || !note.turn_id) return;
-        turns.onDelta(note.turn_id, note.delta);
+        if (!live || !note.turn_id) return;
+        if (note.type === "delta") turns.onDelta(note.turn_id, note.delta);
+        else if (note.type === "reasoning_delta") turns.onReasoningDelta(note.turn_id, note.delta);
       },
     );
     } catch (err) {

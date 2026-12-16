@@ -147,6 +147,10 @@ type: "delta"
 turn_id?: (string | null)
 delta: string
 } | {
+type: "reasoning_delta"
+turn_id?: (string | null)
+delta: string
+} | {
 type: "state"
 caught_up: boolean
 busy: boolean

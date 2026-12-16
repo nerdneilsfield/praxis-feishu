@@ -134,12 +134,28 @@ function questionCard(input: {
   ]);
 }
 
+function reasoningPanel(reasoning: string): Record<string, unknown> {
+  return {
+    tag: "collapsible_panel",
+    expanded: false,
+    background_color: "grey",
+    border: { color: "grey", corner_radius: "6px" },
+    header: {
+      title: plain(`思考 · ${reasoning.length} 字`),
+      icon: { tag: "standard_icon", token: "down-row_outlined", color: "grey", size: "14px 14px" },
+      icon_position: "right",
+      icon_expanded_angle: -180,
+    },
+    elements: [md(excerpt(reasoning, CARD_TEXT_LIMIT))],
+  };
+}
+
 export function createCardBuilders(): CardBuilders {
   return {
-    reply(text, status, running) {
-      const elements: Array<Record<string, unknown>> = [
-        md(excerpt(text || "…", CARD_TEXT_LIMIT)),
-      ];
+    reply(text, status, running, reasoning) {
+      const elements: Array<Record<string, unknown>> = [];
+      if (reasoning) elements.push(reasoningPanel(reasoning));
+      elements.push(md(excerpt(text || "…", CARD_TEXT_LIMIT)));
       if (status === "running" && running) {
         // at 随每次写卡变化：SDK 按 value 去重，不变的话“刷新”在同一张卡上只能点一次。
         const { at } = running;

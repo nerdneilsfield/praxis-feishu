@@ -72,4 +72,33 @@ describe("turn cards", () => {
     expect(await turns.refresh("t")).toBe(false);
     turns.close();
   });
+
+  test("accumulates reasoning_delta into the card and preserves it on finish", async () => {
+    vi.useFakeTimers();
+    const updated: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard() {
+        return "om_card";
+      },
+      async updateCard(_id, card) {
+        updated.push(JSON.stringify(card));
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders() });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
+    turns.onReasoningDelta("t", "think ");
+    turns.onReasoningDelta("t", "more");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(updated).toHaveLength(1);
+    expect(updated[0]).toContain("collapsible_panel");
+    expect(updated[0]).toContain("思考 · 10 字");
+    expect(updated[0]).toContain("think more");
+
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: "final answer", ok: true });
+    expect(updated.at(-1)).toContain("collapsible_panel");
+    expect(updated.at(-1)).toContain("think more");
+    expect(updated.at(-1)).toContain("final answer");
+    turns.close();
+  });
 });

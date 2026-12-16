@@ -47,4 +47,20 @@ describe("cards", () => {
     expect(json(cards.workspaceSwitched("/work/alpha"))).toContain("已切换到 alpha");
     expect(json(cards.help())).toContain("/workspace");
   });
+
+  test("reply card adds a collapsed collapsible_panel before body only when reasoning is present", () => {
+    const plain = cards.reply("hello", "done");
+    expect(json(plain)).not.toContain("collapsible_panel");
+
+    const withReasoning = cards.reply("hello", "done", undefined, "step 1") as {
+      body: { elements: Array<Record<string, unknown>> };
+    };
+    expect(withReasoning.body.elements[0]).toMatchObject({
+      tag: "collapsible_panel",
+      expanded: false,
+      header: { title: { tag: "plain_text", content: "思考 · 6 字" } },
+      elements: [{ tag: "markdown", content: "step 1" }],
+    });
+    expect(withReasoning.body.elements[1]).toMatchObject({ tag: "markdown", content: "hello" });
+  });
 });

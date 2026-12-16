@@ -64,6 +64,7 @@ export interface CardBuilders {
     text: string,
     status: ReplyStatus,
     running?: { sessionId: string; turnId: string; live: boolean; at: number },
+    reasoning?: string,
   ): FeishuCard;
   decision(input: {
     sessionId: string;
