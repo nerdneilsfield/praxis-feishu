@@ -4,6 +4,20 @@
 
 需要 Node.js 22 或更高版本。许可证是 [MIT](../../LICENSE)。英文说明在仓库根目录的 [README.md](../../README.md)。
 
+## 安装
+
+当前发布：
+
+```bash
+npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/download/praxis-feishu.tgz
+```
+
+指定版本时，标签和文件名用同一个版本号：
+
+```bash
+npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<版本>/praxis-feishu-<版本>.tgz
+```
+
 ## Daemon 配置
 
 `[[bridge]]` 和 `[[remote]]` 只从 Daemon 自己的配置读取：`--config`、`PRAXIS_CONFIG`，或默认路径。Daemon 启动时读一次。改完要重启。
@@ -53,7 +67,7 @@ workspaces = ["<工作区的绝对路径>"]
 | `PRAXIS_FEISHU_SOCKET` | socket 路径，覆盖 `PRAXIS_FEISHU_STATE_DIR`。协议相同。 |
 | `PRAXIS_FEISHU_REMOTE` | `ssh -T <主机> praxis daemon proxy`。不对端打开 shell。子进程的标准输入和标准输出就是同一份 NDJSON。 |
 
-可选：`PRAXIS_FEISHU_DOMAIN`（`lark`，或完整 URL；不设置则连接飞书）、`PRAXIS_FEISHU_STATE_FILE`（默认 `~/.praxis-feishu/state.json`）、`PRAXIS_FEISHU_MODEL_BASE_URL`、`PRAXIS_FEISHU_MODEL_CONFIG`。两个模型变量只有在设置了的时候才传给 `turn/start`。
+可选：`PRAXIS_FEISHU_DOMAIN`（`lark`，或完整 URL；不设置则连接飞书）、`PRAXIS_FEISHU_STATE_FILE`（默认 `~/.praxis-feishu/state.json`）。模型用 Daemon 自己的配置。本进程不发送 `base_url` 或 `config`。
 
 `praxis-feishu --help` 会打印这份清单。`--env-file <路径>` 在启动前读入 `KEY=value` 行。
 

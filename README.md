@@ -6,6 +6,20 @@ Node.js 22 or later. License: [MIT](LICENSE).
 
 中文说明见 [docs/zh-CN/README.md](docs/zh-CN/README.md).
 
+## Install
+
+The current release:
+
+```bash
+npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/download/praxis-feishu.tgz
+```
+
+One version, with the same number in the tag and the file name:
+
+```bash
+npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
+```
+
 ## Daemon configuration
 
 `[[bridge]]` and `[[remote]]` are read from the daemon's own configuration (`--config`, `PRAXIS_CONFIG`, or the default path). The daemon reads them once at start. Restart it after a change.
@@ -55,7 +69,7 @@ Set one connection. If `PRAXIS_FEISHU_REMOTE` is set, it is used and the socket 
 | `PRAXIS_FEISHU_SOCKET` | Socket path. Overrides `PRAXIS_FEISHU_STATE_DIR`. Same NDJSON protocol. |
 | `PRAXIS_FEISHU_REMOTE` | `ssh -T <host> praxis daemon proxy`. No remote shell. The same NDJSON protocol is the child's stdin and stdout. |
 
-Optional: `PRAXIS_FEISHU_DOMAIN` (`lark`, or a full URL; omitted means Feishu), `PRAXIS_FEISHU_STATE_FILE` (default `~/.praxis-feishu/state.json`), `PRAXIS_FEISHU_MODEL_BASE_URL`, and `PRAXIS_FEISHU_MODEL_CONFIG`. The model variables are sent on `turn/start` only when set.
+Optional: `PRAXIS_FEISHU_DOMAIN` (`lark`, or a full URL; omitted means Feishu) and `PRAXIS_FEISHU_STATE_FILE` (default `~/.praxis-feishu/state.json`). The daemon uses the model from its own config. This process does not send `base_url` or `config`.
 
 `praxis-feishu --help` prints this list. `--env-file <path>` reads `KEY=value` lines before start.
 
