@@ -61,12 +61,22 @@ export interface CardBuilders {
   decision(input: {
     sessionId: string;
     decisionId: string;
+    kind: string;
     summary: string;
     paths: string[];
     diff: string;
+    questions?: DecisionQuestion[];
   }): FeishuCard;
-  decisionDone(text: string): FeishuCard;
+  decisionDone(title: string, text: string): FeishuCard;
   help(): FeishuCard;
+}
+
+/** 一道 `question` 决定里的题。没有 options 时是多行文本。 */
+export interface DecisionQuestion {
+  question: string;
+  header?: string;
+  options?: Array<{ label: string; description?: string }>;
+  multi: boolean;
 }
 
 export type CardAction =
@@ -83,6 +93,8 @@ export interface IncomingCardAction {
   messageId: string;
   chatId: string;
   action: CardAction;
+  /** 表单提交的 `form_value`。普通按钮没有这一项。 */
+  formValue?: Record<string, unknown>;
 }
 
 export type ToastType = "success" | "info" | "error" | "warning" | "loading";
@@ -100,7 +112,4 @@ export interface BridgeConfig {
   /** 设置后用 `ssh -T HOST praxis daemon proxy`，不用本机 socket。 */
   remote?: string;
   stateFile: string;
-  /** 只有测试或显式配置时才传给 turn/start。平时省略，用 Daemon 自己的模型。 */
-  modelBaseUrl?: string;
-  modelConfig?: string;
 }

@@ -46,8 +46,6 @@ export function readConfig(env: NodeJS.ProcessEnv): BridgeConfig {
     throw new Error("praxis-feishu: set PRAXIS_FEISHU_STATE_DIR, PRAXIS_FEISHU_SOCKET, or PRAXIS_FEISHU_REMOTE");
   }
   const feishuDomain = resolveDomain(env.PRAXIS_FEISHU_DOMAIN);
-  const modelBaseUrl = env.PRAXIS_FEISHU_MODEL_BASE_URL?.trim() || undefined;
-  const modelConfig = env.PRAXIS_FEISHU_MODEL_CONFIG?.trim() || undefined;
   return {
     feishuAppId: env.PRAXIS_FEISHU_APP_ID!,
     feishuAppSecret: env.PRAXIS_FEISHU_APP_SECRET!,
@@ -57,8 +55,6 @@ export function readConfig(env: NodeJS.ProcessEnv): BridgeConfig {
     ...(socketPath ? { socketPath } : {}),
     ...(remote ? { remote } : {}),
     stateFile: env.PRAXIS_FEISHU_STATE_FILE || defaultStateFile(),
-    ...(modelBaseUrl ? { modelBaseUrl } : {}),
-    ...(modelConfig ? { modelConfig } : {}),
   };
 }
 
@@ -84,8 +80,6 @@ export async function startBridge(config: BridgeConfig, parts: BridgeParts): Pro
     feishu: parts.channel.port,
     cards,
     version: CLI_VERSION,
-    ...(config.modelBaseUrl ? { modelBaseUrl: config.modelBaseUrl } : {}),
-    ...(config.modelConfig ? { modelConfig: config.modelConfig } : {}),
   });
   await parts.channel.start(session);
   await session.startup();
@@ -158,8 +152,6 @@ export function cliUsage(): string {
     "  PRAXIS_FEISHU_REMOTE           one of     ssh host. Uses `ssh -T HOST praxis daemon proxy`.",
     '  PRAXIS_FEISHU_DOMAIN           optional   Default: Feishu (China). "lark" for Lark; any other value is a URL.',
     `  PRAXIS_FEISHU_STATE_FILE       optional   Default: ${defaultStateFile()}`,
-    "  PRAXIS_FEISHU_MODEL_BASE_URL   optional   Passed to turn/start only when set.",
-    "  PRAXIS_FEISHU_MODEL_CONFIG     optional   Passed to turn/start only when set.",
     "",
     "Set one of STATE_DIR, SOCKET, or REMOTE. Permissions come from the daemon's [[remote]] table.",
     "",

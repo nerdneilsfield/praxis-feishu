@@ -1,4 +1,4 @@
-import type { CardBuilders, FeishuCard, ReplyStatus } from "./contracts.js";
+import type { CardBuilders, DecisionQuestion, FeishuCard, ReplyStatus } from "./contracts.js";
 import { excerpt } from "./history.js";
 
 // 飞书 Card JSON 2.0。按钮值放在 behaviors，不放顶层 value。
@@ -10,13 +10,26 @@ function md(content: string): Record<string, unknown> {
   return { tag: "markdown", content };
 }
 
+function plain(content: string): Record<string, unknown> {
+  return { tag: "plain_text", content };
+}
+
 function button(content: string, value: Record<string, unknown>, type = "default"): Record<string, unknown> {
   return {
     tag: "button",
-    text: { tag: "plain_text", content },
+    text: plain(content),
     type,
     width: "fill",
     behaviors: [{ type: "callback", value }],
+  };
+}
+
+function decideValue(input: { sessionId: string; decisionId: string }, accepted: boolean): Record<string, unknown> {
+  return {
+    action: "decide",
+    sessionId: input.sessionId,
+    decisionId: input.decisionId,
+    accepted,
   };
 }
 
@@ -40,6 +53,82 @@ const STATUS_TEMPLATE: Record<ReplyStatus, string> = {
   failed: "red",
 };
 
+function escalateCard(input: {
+  sessionId: string;
+  decisionId: string;
+  summary: string;
+  diff: string;
+}): FeishuCard {
+  const elements: Array<Record<string, unknown>> = [
+    md(excerpt(input.summary || "模型请求在 sandbox 外运行一段程序", 500)),
+  ];
+  if (input.diff) elements.push(md(`\`\`\`\n${excerpt(input.diff, 1200)}\n\`\`\``));
+  elements.push(button("允许运行", decideValue(input, true), "primary"));
+  elements.push(button("拒绝", decideValue(input, false), "danger"));
+  return card("praxis · 在 sandbox 外运行", "orange", elements);
+}
+
+function questionCard(input: {
+  sessionId: string;
+  decisionId: string;
+  summary: string;
+  questions?: DecisionQuestion[];
+}): FeishuCard {
+  const questions = input.questions ?? [];
+  const fields: Array<Record<string, unknown>> = [];
+  if (questions.length === 0 && input.summary) fields.push(md(excerpt(input.summary, 500)));
+  questions.forEach((item, index) => {
+    const heading = item.header ? `**${item.header}**\n${item.question}` : item.question;
+    const lines = [excerpt(heading, 500)];
+    const options = item.options ?? [];
+    for (const option of options) {
+      lines.push(option.description ? `- ${option.label} — ${option.description}` : `- ${option.label}`);
+    }
+    fields.push(md(lines.join("\n")));
+    if (options.length > 0) {
+      fields.push({
+        tag: item.multi ? "multi_select_static" : "select_static",
+        name: `q${index}`,
+        placeholder: plain("请选择"),
+        width: "fill",
+        options: options.map((option) => ({
+          text: plain(option.label),
+          value: option.label,
+        })),
+      });
+      fields.push({
+        tag: "input",
+        name: `q${index}t`,
+        label: plain("其他"),
+        placeholder: plain("其他"),
+        width: "fill",
+      });
+    } else {
+      fields.push({
+        tag: "input",
+        name: `q${index}t`,
+        input_type: "multiline_text",
+        rows: 4,
+        placeholder: plain("请输入"),
+        width: "fill",
+      });
+    }
+  });
+  fields.push({
+    tag: "button",
+    name: "submit",
+    text: plain("提交"),
+    type: "primary",
+    width: "fill",
+    form_action_type: "submit",
+    behaviors: [{ type: "callback", value: decideValue(input, true) }],
+  });
+  return card("praxis · 回答问题", "orange", [
+    { tag: "form", name: "ask", elements: fields },
+    button("拒绝回答", decideValue(input, false), "danger"),
+  ]);
+}
+
 export function createCardBuilders(): CardBuilders {
   return {
     reply(text, status, cancel) {
@@ -53,28 +142,20 @@ export function createCardBuilders(): CardBuilders {
     },
 
     decision(input) {
+      if (input.kind === "question") return questionCard(input);
+      if (input.kind === "escalate") return escalateCard(input);
       const paths = input.paths.length > 0 ? input.paths.join("\n") : "（无路径）";
       const diff = input.diff ? `\n\`\`\`\n${excerpt(input.diff, 1200)}\n\`\`\`` : "";
       return card("praxis · 确认写入", "orange", [
         md(excerpt(input.summary || "需要确认一次写入", 500)),
         md(paths + diff),
-        button("允许", {
-          action: "decide",
-          sessionId: input.sessionId,
-          decisionId: input.decisionId,
-          accepted: true,
-        }, "primary"),
-        button("拒绝", {
-          action: "decide",
-          sessionId: input.sessionId,
-          decisionId: input.decisionId,
-          accepted: false,
-        }, "danger"),
+        button("允许", decideValue(input, true), "primary"),
+        button("拒绝", decideValue(input, false), "danger"),
       ]);
     },
 
-    decisionDone(text) {
-      return card("praxis · 确认写入", "grey", [md(text)]);
+    decisionDone(title, text) {
+      return card(title, "grey", [md(text)]);
     },
 
     help() {

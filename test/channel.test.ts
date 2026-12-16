@@ -88,12 +88,16 @@ function textMsg(over: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
-function cardEvt(value: unknown, operatorOpenId = OWNER): Record<string, unknown> {
+function cardEvt(
+  value: unknown,
+  operatorOpenId = OWNER,
+  formValue?: Record<string, unknown>,
+): Record<string, unknown> {
   return {
     messageId: "om_card",
     chatId: "oc_dm",
     operator: { openId: operatorOpenId },
-    action: { value, tag: "button" },
+    action: { value, tag: "button", ...(formValue ? { formValue } : {}) },
   };
 }
 
@@ -308,6 +312,24 @@ describe("cardAction 监听", () => {
       expect(JSON.stringify(res)).not.toContain("a1");
     }
     expect(session.handleCardAction).not.toHaveBeenCalled();
+    await feishu.stop();
+  });
+
+  test("表单值随已校验的按钮交给 session，未授权的提交仍然拒绝", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    await fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE, OWNER, { q0: "B", q0t: "note" }));
+    expect(session.handleCardAction).toHaveBeenCalledTimes(1);
+    expect(session.handleCardAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: VALID_DECIDE,
+      formValue: { q0: "B", q0t: "note" },
+    }));
+    const rejected = (await fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE, OTHER, { q0: "B" }))) as {
+      toast: { type: string };
+    };
+    expect(rejected.toast.type).toBe("error");
+    expect(session.handleCardAction).toHaveBeenCalledTimes(1);
     await feishu.stop();
   });
 

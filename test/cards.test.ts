@@ -21,6 +21,7 @@ describe("cards", () => {
     const text = json(cards.decision({
       sessionId: "s",
       decisionId: "d",
+      kind: "write",
       summary: "write MEMORY.md",
       paths: ["MEMORY.md"],
       diff: "+ decided",

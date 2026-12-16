@@ -2,6 +2,7 @@ import type {
   CardAction,
   CardBuilders,
   CardResponse,
+  DecisionQuestion,
   FeishuPort,
   IncomingCardAction,
   IncomingText,
@@ -22,6 +23,7 @@ import type {
   InboxSteerParams,
   InboxSteerResult,
   Origin,
+  QuestionAnswer,
   SessionNotification,
   TurnCancelParams,
   TurnStartParams,
@@ -39,13 +41,13 @@ export interface SessionDeps {
   feishu: FeishuPort;
   cards: CardBuilders;
   version: string;
-  modelBaseUrl?: string;
-  modelConfig?: string;
   turns?: TurnCards;
 }
 
 interface DecisionCard {
   messageId: string;
+  kind: string;
+  questions: DecisionQuestion[];
 }
 
 export async function createSession(deps: SessionDeps): Promise<SessionController> {
@@ -79,13 +81,6 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     state.sessions[chatId] = sessionId;
     bySession.set(sessionId, chatId);
     void persist();
-  };
-
-  const modelFields = (): { base_url?: string; config?: string } => {
-    const extra: { base_url?: string; config?: string } = {};
-    if (deps.modelBaseUrl) extra.base_url = deps.modelBaseUrl;
-    if (deps.modelConfig) extra.config = deps.modelConfig;
-    return extra;
   };
 
   const follow = async (sessionId: string): Promise<void> => {
@@ -138,23 +133,29 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     if (note.kind === "decision_opened") {
       const decisionId = payloadString(note.payload, "decision_id");
       if (!decisionId || decisions.has(decisionId)) return;
-      const paths = payloadStrings(note.payload, "paths");
+      const kind = payloadString(note.payload, "kind") || "write";
+      const questions = kind === "question" ? payloadQuestions(note.payload) : [];
       const messageId = await deps.feishu.sendCard(chatId, deps.cards.decision({
         sessionId,
         decisionId,
+        kind,
         summary: payloadString(note.payload, "summary"),
-        paths,
+        paths: payloadStrings(note.payload, "paths"),
         diff: payloadString(note.payload, "diff"),
+        questions,
       }));
-      decisions.set(decisionId, { messageId });
+      decisions.set(decisionId, { messageId, kind, questions });
       return;
     }
     if (note.kind === "decision_resolved") {
       const decisionId = payloadString(note.payload, "decision_id");
-      const card = decisionId ? decisions.get(decisionId) : undefined;
-      if (!card) return;
+      const open = decisionId ? decisions.get(decisionId) : undefined;
+      if (!open) return;
       const accepted = payloadBool(note.payload, "accepted");
-      await deps.feishu.updateCard(card.messageId, deps.cards.decisionDone(accepted ? "已允许写入" : "已拒绝"));
+      await deps.feishu.updateCard(open.messageId, deps.cards.decisionDone(
+        decisionTitle(open.kind),
+        decisionText(open.kind, accepted),
+      ));
     }
   };
 
@@ -217,7 +218,6 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         session_id: sessionId,
         origin,
         client_msg_id: messageId,
-        ...modelFields(),
       };
       const result = await deps.rpc.call<TurnStartResult>("turn/start", params);
       bind(chatId, result.session_id);
@@ -310,7 +310,6 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           origin,
           client_msg_id: incoming.messageId,
           workspace: deps.workspace,
-          ...modelFields(),
         };
         const queued = await deps.rpc.call<InboxQueueResult>("inbox/queue", params);
         if (queued.turn_id) await openTurn(incoming.chatId, sessionId, queued.turn_id);
@@ -324,12 +323,14 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   });
 
-  const updateDecision = async (messageId: string, text: string): Promise<void> => {
-    await deps.feishu.updateCard(messageId, deps.cards.decisionDone(text));
+  const updateDecision = async (messageId: string, kind: string, text: string): Promise<void> => {
+    await deps.feishu.updateCard(messageId, deps.cards.decisionDone(decisionTitle(kind), text));
   };
 
   const handleCardAction = async (incoming: IncomingCardAction): Promise<CardResponse> => {
     const action: CardAction = incoming.action;
+    const open = action.action === "decide" ? decisions.get(action.decisionId) : undefined;
+    const kind = open?.kind ?? "write";
     try {
       if (action.action === "cancel") {
         const params: TurnCancelParams = { session_id: action.sessionId, turn_id: action.turnId, origin };
@@ -342,12 +343,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         accepted: action.accepted,
         origin,
       };
+      if (kind === "question" && action.accepted) {
+        params.answers = questionAnswers(open?.questions ?? [], incoming.formValue ?? {});
+      }
       await deps.rpc.call<DecisionAnswerResult>("decision/answer", params);
-      await updateDecision(incoming.messageId, action.accepted ? "已允许写入" : "已拒绝");
-      return { toast: { type: "success", content: action.accepted ? "已允许" : "已拒绝" } };
+      await updateDecision(incoming.messageId, kind, decisionText(kind, action.accepted));
+      return { toast: { type: "success", content: decisionToast(kind, action.accepted) } };
     } catch (err) {
       if (err instanceof RpcCallError && err.dataCode === "already_resolved") {
-        await updateDecision(incoming.messageId, "已经有人回答了");
+        await updateDecision(incoming.messageId, kind, "已经有人回答了");
         return { toast: { type: "info", content: "已经有人回答了" } };
       }
       logError("session.card.failed", err, { messageId: incoming.messageId });
@@ -417,4 +421,68 @@ function payloadStrings(payload: unknown, key: string): string[] {
   const value = payloadRecord(payload)[key];
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string");
+}
+
+function decisionTitle(kind: string): string {
+  if (kind === "escalate") return "praxis · 在 sandbox 外运行";
+  if (kind === "question") return "praxis · 回答问题";
+  return "praxis · 确认写入";
+}
+
+function decisionText(kind: string, accepted: boolean): string {
+  if (!accepted) return "已拒绝";
+  if (kind === "escalate") return "已允许运行";
+  if (kind === "question") return "已回答";
+  return "已允许写入";
+}
+
+function decisionToast(kind: string, accepted: boolean): string {
+  if (kind === "write" && accepted) return "已允许";
+  return decisionText(kind, accepted);
+}
+
+function payloadQuestions(payload: unknown): DecisionQuestion[] {
+  const value = payloadRecord(payload)["questions"];
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (item === null || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    const question = typeof row.question === "string" ? row.question : "";
+    const header = typeof row.header === "string" ? row.header : undefined;
+    const options = optionList(row.options);
+    return [{
+      question,
+      ...(header ? { header } : {}),
+      ...(options.length > 0 ? { options } : {}),
+      multi: row.multi === true,
+    }];
+  });
+}
+
+function optionList(value: unknown): Array<{ label: string; description?: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (item === null || typeof item !== "object") return [];
+    const row = item as Record<string, unknown>;
+    if (typeof row.label !== "string" || row.label === "") return [];
+    const description = typeof row.description === "string" ? row.description : undefined;
+    return [{ label: row.label, ...(description ? { description } : {}) }];
+  });
+}
+
+function questionAnswers(questions: DecisionQuestion[], form: Record<string, unknown>): QuestionAnswer[] {
+  return questions.map((_, index) => ({
+    choices: choiceList(form[`q${index}`]),
+    text: textOrNull(form[`q${index}t`]),
+  }));
+}
+
+function choiceList(value: unknown): string[] {
+  if (typeof value === "string" && value !== "") return [value];
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string" && item !== "");
+}
+
+function textOrNull(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
 }

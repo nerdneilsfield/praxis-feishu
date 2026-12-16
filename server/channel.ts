@@ -133,6 +133,7 @@ export function createFeishuChannel(
       messageId: evt.messageId,
       chatId: evt.chatId,
       action: parsed.data,
+      ...(evt.action.formValue ? { formValue: evt.action.formValue } : {}),
     };
     return withMessageLog(evt.messageId, () => raceWithLoading(session.handleCardAction(incoming), evt.messageId));
   }

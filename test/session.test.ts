@@ -90,7 +90,6 @@ async function setup(handlers?: Record<string, (params: unknown) => unknown>) {
     feishu: feishu.port,
     cards: createCardBuilders(),
     version: "0",
-    modelBaseUrl: "http://127.0.0.1:9",
   });
   await session.startup();
   return { rpc, feishu, store, session };
@@ -116,8 +115,9 @@ describe("session", () => {
       turn: { message: "hello" },
       origin,
       client_msg_id: "om_1",
-      base_url: "http://127.0.0.1:9",
     });
+    expect(start?.params).not.toHaveProperty("base_url");
+    expect(start?.params).not.toHaveProperty("config");
     const watch = rpc.calls.find((call) => call.method === "events/watch");
     expect(watch?.params).toMatchObject({ after: 0, workspace: "/tmp/ws", origin });
   });
@@ -129,6 +129,7 @@ describe("session", () => {
       type: "event",
       session_id: "sess-1",
       workspace: "/tmp/ws",
+      project: "/tmp/ws",
       seq: 1,
       cursor: 1,
       turn_id: "turn-1",
@@ -141,6 +142,7 @@ describe("session", () => {
       type: "event",
       session_id: "sess-1",
       workspace: "/tmp/ws",
+      project: "/tmp/ws",
       seq: 2,
       cursor: 2,
       turn_id: "turn-1",
@@ -167,6 +169,7 @@ describe("session", () => {
       type: "event",
       session_id: "sess-1",
       workspace: "/tmp/ws",
+      project: "/tmp/ws",
       seq: 3,
       cursor: 3,
       turn_id: "turn-1",
@@ -182,6 +185,142 @@ describe("session", () => {
     });
     expect(response.toast.content).toBe("已经有人回答了");
     expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("已经有人回答了");
+  });
+
+  test("an escalate decision shows the program and allows it", async () => {
+    const { rpc, feishu, session } = await setup();
+    await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });
+    rpc.emit({
+      type: "event",
+      session_id: "sess-1",
+      workspace: "/tmp/ws",
+      project: "/tmp/ws",
+      seq: 4,
+      cursor: 4,
+      turn_id: "turn-1",
+      kind: "decision_opened",
+      payload: {
+        decision_id: "dec-e",
+        kind: "escalate",
+        summary: "need the network",
+        paths: [],
+        diff: "print('outside')",
+      },
+    });
+    await waitFor(() => feishu.cards.some((card) => JSON.stringify(card).includes("dec-e")));
+    const opened = JSON.stringify(feishu.cards.at(-1));
+    expect(opened).toContain("在 sandbox 外运行");
+    expect(opened).toContain("need the network");
+    expect(opened).toContain("print('outside')");
+    expect(opened).toContain("允许运行");
+    expect(opened).toContain("拒绝");
+    const response = await session.handleCardAction({
+      messageId: "om_card",
+      chatId: "oc",
+      action: { action: "decide", sessionId: "sess-1", decisionId: "dec-e", accepted: true },
+    });
+    expect(response.toast.content).toBe("已允许运行");
+    expect(rpc.calls.find((call) => call.method === "decision/answer")?.params).toEqual({
+      session_id: "sess-1",
+      decision_id: "dec-e",
+      accepted: true,
+      origin,
+    });
+    expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("已允许运行");
+    rpc.emit({
+      type: "event",
+      session_id: "sess-1",
+      workspace: "/tmp/ws",
+      project: "/tmp/ws",
+      seq: 5,
+      cursor: 5,
+      turn_id: "turn-1",
+      kind: "decision_opened",
+      payload: {
+        decision_id: "dec-e2",
+        kind: "escalate",
+        summary: "again",
+        paths: [],
+        diff: "print(2)",
+      },
+    });
+    await waitFor(() => feishu.cards.some((card) => JSON.stringify(card).includes("dec-e2")));
+    rpc.emit({
+      type: "event",
+      session_id: "sess-1",
+      workspace: "/tmp/ws",
+      project: "/tmp/ws",
+      seq: 6,
+      cursor: 6,
+      turn_id: "turn-1",
+      kind: "decision_resolved",
+      payload: { decision_id: "dec-e2", accepted: false },
+    });
+    await waitFor(() => JSON.stringify(feishu.updates.at(-1)?.card).includes("已拒绝"));
+    expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("在 sandbox 外运行");
+  });
+
+  test("a question form submits one answer per question", async () => {
+    const { rpc, feishu, session } = await setup();
+    await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });
+    const questions = [
+      { question: "Pick one", header: "One", options: [{ label: "A", description: "first" }, { label: "B" }], multi: false },
+      { question: "Pick some", options: [{ label: "X" }, { label: "Y" }], multi: true },
+      { question: "Say it", multi: false },
+    ];
+    rpc.emit({
+      type: "event",
+      session_id: "sess-1",
+      workspace: "/tmp/ws",
+      project: "/tmp/ws",
+      seq: 6,
+      cursor: 6,
+      turn_id: "turn-1",
+      kind: "decision_opened",
+      payload: { decision_id: "dec-q", kind: "question", summary: "Pick one", paths: [], diff: "", questions },
+    });
+    await waitFor(() => feishu.cards.some((card) => JSON.stringify(card).includes("dec-q")));
+    const opened = JSON.stringify(feishu.cards.at(-1));
+    expect(opened).toContain("回答问题");
+    expect(opened).toContain("Pick one");
+    expect(opened).toContain("first");
+    expect(opened).toContain('"tag":"select_static"');
+    expect(opened).toContain('"tag":"multi_select_static"');
+    expect(opened).toContain('"input_type":"multiline_text"');
+    expect(opened).toContain("其他");
+    expect(opened).toContain("拒绝回答");
+    expect(opened).toContain('"form_action_type":"submit"');
+    const declined = await session.handleCardAction({
+      messageId: "om_card",
+      chatId: "oc",
+      action: { action: "decide", sessionId: "sess-1", decisionId: "dec-q", accepted: false },
+    });
+    expect(declined.toast.content).toBe("已拒绝");
+    expect(rpc.calls.filter((call) => call.method === "decision/answer").at(-1)?.params).toEqual({
+      session_id: "sess-1",
+      decision_id: "dec-q",
+      accepted: false,
+      origin,
+    });
+    const submitted = await session.handleCardAction({
+      messageId: "om_card",
+      chatId: "oc",
+      action: { action: "decide", sessionId: "sess-1", decisionId: "dec-q", accepted: true },
+      formValue: { q0: "B", q0t: "note", q1: ["X", "Y"], q1t: "", q2t: "plain" },
+    });
+    expect(submitted.toast.content).toBe("已回答");
+    expect(rpc.calls.filter((call) => call.method === "decision/answer").at(-1)?.params).toEqual({
+      session_id: "sess-1",
+      decision_id: "dec-q",
+      accepted: true,
+      origin,
+      answers: [
+        { choices: ["B"], text: "note" },
+        { choices: ["X", "Y"], text: null },
+        { choices: [], text: "plain" },
+      ],
+    });
+    expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("已回答");
   });
 
   test("/refine asks for a refine turn", async () => {

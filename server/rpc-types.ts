@@ -21,6 +21,11 @@ global: boolean
 distill: {
 goal: string
 }
+} | {
+execute: {
+python: boolean
+command: string
+}
 })
 /**
  * An operation the session writer runs without opening a turn.
@@ -32,6 +37,25 @@ export type ControlOp = ({
 set_model: string
 } | {
 set_effort: string
+} | {
+set_goal: {
+text: string
+check?: (string | null)
+}
+} | {
+clear_goal: {
+
+}
+} | {
+start_auto: {
+turns?: (number | null)
+time_ms?: (number | null)
+cost_usd?: (number | null)
+}
+} | {
+stop_auto: {
+
+}
 } | {
 fold: {
 through?: (number | null)
@@ -48,7 +72,35 @@ unpin: number
 reload: {
 
 }
+} | {
+set_todo: TodoInput[]
+} | {
+set_mode: Mode
+} | {
+set_sandbox: SandboxMode
 })
+/**
+ * One entry a caller supplies to `SetTodo` or `praxis.todo.set`: a plain
+ * text, or an object with optional id and status.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TodoInput".
+ */
+export type TodoInput = (string | {
+id?: (number | null)
+text?: string
+status?: (string | null)
+})
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "Mode".
+ */
+export type Mode = ("build" | "plan")
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SandboxMode".
+ */
+export type SandboxMode = ("off" | "workspace-write" | "read-only")
 /**
  * Execution state of a session.
  * 
@@ -70,6 +122,13 @@ export type TrustStatusKind = ("trusted" | "untrusted" | "unset")
  * via the `definition` "WorkspaceDiffStatus".
  */
 export type WorkspaceDiffStatus = ("changes" | "clean" | "empty_repository")
+/**
+ * How a scheduled prompt repeats.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleKind".
+ */
+export type ScheduleKind = ("at" | "every" | "cron")
 /**
  * Notification payload sent under `session/notification`.
  * 
@@ -105,6 +164,7 @@ export type WatchNotification = ({
 type: "event"
 session_id: string
 workspace: string
+project: string
 seq: number
 cursor: number
 turn_id: string
@@ -114,6 +174,42 @@ payload: unknown
 type: "state"
 caught_up: boolean
 })
+/**
+ * Notification payload sent under `agent/wait/notification`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentWaitNotification".
+ */
+export type AgentWaitNotification = ({
+type: "event"
+event: unknown
+} | {
+type: "done"
+finished: unknown[]
+timed_out: boolean
+})
+/**
+ * Notification payload sent under `session/ask/notification`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionAskNotification".
+ */
+export type SessionAskNotification = {
+type: "done"
+text: string
+timed_out: boolean
+}
+/**
+ * Notification payload sent under `group/wait/notification`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupWaitNotification".
+ */
+export type GroupWaitNotification = {
+type: "done"
+sessions: string[]
+timed_out: boolean
+}
 /**
  * Application error codes carried in JSON-RPC `-32000` error `data.code`.
  * 
@@ -233,6 +329,10 @@ turn_id: string
 created: boolean
 model?: (string | null)
 effort?: (string | null)
+/**
+ * The nickname, or the name set later. Absent when the session has none.
+ */
+name?: (string | null)
 duplicate?: (boolean | null)
 }
 /**
@@ -389,7 +489,22 @@ export interface DecisionAnswerParams {
 session_id: string
 decision_id: string
 accepted: boolean
+/**
+ * The answers to a `question` decision, one per question in order.
+ */
+answers?: (QuestionAnswer[] | null)
 origin?: (Origin | null)
+}
+/**
+ * The answer to one question of `praxis.ask_user`: the labels of the chosen
+ * options, and the text the user typed for "other".
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "QuestionAnswer".
+ */
+export interface QuestionAnswer {
+choices: string[]
+text?: (string | null)
 }
 /**
  * Result for `decision/answer`.
@@ -424,6 +539,10 @@ export interface SessionCreateResult {
 session_id: string
 model?: (string | null)
 effort?: (string | null)
+/**
+ * The nickname assigned at creation. Absent when every candidate was taken.
+ */
+name?: (string | null)
 }
 /**
  * Parameters for session-scoped queries and actions.
@@ -464,6 +583,7 @@ session_id: string
 export interface SessionsListParams {
 workspace?: (string | null)
 all?: (boolean | null)
+config?: (string | null)
 origin?: (Origin | null)
 }
 /**
@@ -484,6 +604,10 @@ sessions: SessionSummary[]
 export interface SessionSummary {
 session_id: string
 workspace: string
+/**
+ * The project this session belongs to. A git worktree shares the main checkout.
+ */
+project: string
 last_seq: number
 state: SessionRunState
 turn_id?: (string | null)
@@ -495,6 +619,18 @@ title: string
 failed: boolean
 children: number
 waiting: boolean
+/**
+ * Depth of the latest turn. A session that has not started one is 0.
+ */
+depth: number
+/**
+ * Wakes other sessions have started since the user's last message.
+ */
+unattended: number
+/**
+ * The unattended cap was hit and has not been cleared.
+ */
+limited: boolean
 }
 /**
  * Result for `session/reply`.
@@ -642,7 +778,21 @@ export interface ConfigShowParams {
 workspace?: (string | null)
 config?: (string | null)
 sources?: (boolean | null)
+state_dir_cli?: (boolean | null)
+env?: (ConfigEnvParams | null)
 origin?: (Origin | null)
+}
+/**
+ * Client environment overrides forwarded for `config/show`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ConfigEnvParams".
+ */
+export interface ConfigEnvParams {
+config?: (string | null)
+state_dir?: (string | null)
+model?: (string | null)
+base_url?: (string | null)
 }
 /**
  * Parameters for `skills/list` and `mcp/list`.
@@ -697,6 +847,471 @@ id: string
 label: string
 logged_in: boolean
 account_id?: (string | null)
+accounts?: AuthAccountStatus[]
+}
+/**
+ * One saved account under a provider in `auth/status`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AuthAccountStatus".
+ */
+export interface AuthAccountStatus {
+name?: (string | null)
+active: boolean
+account_id?: (string | null)
+}
+/**
+ * Parameters for `session/resolve`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionResolveParams".
+ */
+export interface SessionResolveParams {
+reference: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/resolve`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionResolveResult".
+ */
+export interface SessionResolveResult {
+session_id: string
+}
+/**
+ * Parameters for `session/name`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionNameParams".
+ */
+export interface SessionNameParams {
+session_id: string
+name: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/name`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionNameResult".
+ */
+export interface SessionNameResult {
+name: string
+}
+/**
+ * Parameters for `session/watches`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWatchesParams".
+ */
+export interface SessionWatchesParams {
+session_id: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/watches`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWatchesResult".
+ */
+export interface SessionWatchesResult {
+watches: SessionWatchInfo[]
+}
+/**
+ * One watch entry returned by `session/watches`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWatchInfo".
+ */
+export interface SessionWatchInfo {
+id: string
+target: string
+on_kinds: string
+wake: boolean
+once: boolean
+}
+/**
+ * Parameters for `session/unwatch`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionUnwatchParams".
+ */
+export interface SessionUnwatchParams {
+session_id: string
+watch?: (string | null)
+target?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Empty acknowledgment result.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "EmptyResult".
+ */
+export interface EmptyResult {
+
+}
+/**
+ * Parameters for `agent/spawn`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentSpawnParams".
+ */
+export interface AgentSpawnParams {
+session_id: string
+turn_id: string
+prompt: string
+name?: (string | null)
+model?: (string | null)
+effort?: (string | null)
+detach?: (boolean | null)
+notify?: (boolean | null)
+/**
+ * Create `state/worktrees/<id>` on branch `praxis/<name>`, or the nickname.
+ */
+worktree?: (boolean | null)
+/**
+ * Join this group. Omitted copies the caller's group, if it has one.
+ */
+group?: (string | null)
+}
+/**
+ * Result for `agent/spawn`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentSpawnResult".
+ */
+export interface AgentSpawnResult {
+session_id: string
+}
+/**
+ * Parameters for `session/worktreeRemove`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWorktreeRemoveParams".
+ */
+export interface SessionWorktreeRemoveParams {
+session_id: string
+force?: (boolean | null)
+origin?: (Origin | null)
+}
+/**
+ * Caller-scoped parameters for `agent/list` and `session/peers`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentCallerParams".
+ */
+export interface AgentCallerParams {
+session_id: string
+}
+/**
+ * Result for `agent/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentListResult".
+ */
+export interface AgentListResult {
+agents: unknown[]
+}
+/**
+ * Caller-and-target parameters for agent/session host requests.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentTargetParams".
+ */
+export interface AgentTargetParams {
+session_id: string
+target: string
+}
+/**
+ * Result for `agent/status`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentStatusResult".
+ */
+export interface AgentStatusResult {
+agent: unknown
+}
+/**
+ * Parameters for `agent/send` and `session/send`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentSendParams".
+ */
+export interface AgentSendParams {
+session_id: string
+target: string
+text: string
+how: string
+notify?: (boolean | null)
+}
+/**
+ * Result for `agent/send` and `session/send`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentSendResult".
+ */
+export interface AgentSendResult {
+seq: number
+duplicate?: (boolean | null)
+}
+/**
+ * Result for `session/peers`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionPeersResult".
+ */
+export interface SessionPeersResult {
+sessions: unknown[]
+}
+/**
+ * Result for `session/peerStatus`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionPeerStatusResult".
+ */
+export interface SessionPeerStatusResult {
+session: unknown
+}
+/**
+ * Parameters for `session/questionReply`. The caller must be the asked session.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionQuestionReplyParams".
+ */
+export interface SessionQuestionReplyParams {
+session_id: string
+question_id: string
+text: string
+}
+/**
+ * Parameters for `group/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupListParams".
+ */
+export interface GroupListParams {
+origin?: (Origin | null)
+}
+/**
+ * Result for `group/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupListResult".
+ */
+export interface GroupListResult {
+groups: GroupInfo[]
+}
+/**
+ * One group in `group/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupInfo".
+ */
+export interface GroupInfo {
+name: string
+creator: string
+members: number
+}
+/**
+ * Parameters for `group/get`, `group/members` and `group/cancel`.
+ * `session_id` is the caller. The CLI sends an empty caller.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupNameParams".
+ */
+export interface GroupNameParams {
+name: string
+session_id?: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `group/get`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupGetResult".
+ */
+export interface GroupGetResult {
+name: string
+creator: string
+}
+/**
+ * Parameters for `group/add`. `session` is the session being added.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupAddParams".
+ */
+export interface GroupAddParams {
+name: string
+session: string
+session_id?: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `group/members`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupMembersResult".
+ */
+export interface GroupMembersResult {
+members: unknown[]
+}
+/**
+ * Parameters for `group/send`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupSendParams".
+ */
+export interface GroupSendParams {
+name: string
+to: string
+text: string
+how: string
+notify?: (boolean | null)
+session_id?: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `group/send`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupSendResult".
+ */
+export interface GroupSendResult {
+sent: GroupSent[]
+}
+/**
+ * One delivery from `group/send`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupSent".
+ */
+export interface GroupSent {
+session_id: string
+seq: number
+duplicate?: (boolean | null)
+}
+/**
+ * Result for `group/cancel`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupCancelResult".
+ */
+export interface GroupCancelResult {
+cancelled: string[]
+}
+/**
+ * Parameters for `session/peerControl`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionPeerControlParams".
+ */
+export interface SessionPeerControlParams {
+session_id: string
+target: string
+control: ControlOp
+}
+/**
+ * Parameters for `session/watch`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWatchParams".
+ */
+export interface SessionWatchParams {
+session_id: string
+target: string
+on: string[]
+wake?: (boolean | null)
+once?: (boolean | null)
+}
+/**
+ * Result for `session/watch`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWatchResult".
+ */
+export interface SessionWatchResult {
+watch_id: string
+}
+/**
+ * Parameters for `schedule/add`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleAddParams".
+ */
+export interface ScheduleAddParams {
+/**
+ * Target session id, name, prefix, or `"parent"`.
+ */
+session_id: string
+prompt: string
+kind: ScheduleKind
+spec: string
+/**
+ * Calling session id when invoked from a running turn (`None` for CLI/TUI).
+ */
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * One scheduled task returned by `schedule/add` and `schedule/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleInfo".
+ */
+export interface ScheduleInfo {
+id: string
+session_id: string
+prompt: string
+kind: ScheduleKind
+spec: string
+/**
+ * Next trigger time in Unix epoch milliseconds.
+ */
+next_at: number
+created_by?: (string | null)
+/**
+ * Creation time in Unix epoch milliseconds.
+ */
+created_at: number
+}
+/**
+ * Parameters for `schedule/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleListParams".
+ */
+export interface ScheduleListParams {
+session_id?: (string | null)
+/**
+ * Calling session id when invoked from a running turn.
+ */
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `schedule/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleListResult".
+ */
+export interface ScheduleListResult {
+schedules: ScheduleInfo[]
+}
+/**
+ * Parameters for `schedule/remove`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleRemoveParams".
+ */
+export interface ScheduleRemoveParams {
+id: string
+/**
+ * Calling session id when invoked from a running turn.
+ */
+caller?: (string | null)
+origin?: (Origin | null)
 }
 /**
  * Parameters for `session/subscribe`.
@@ -719,6 +1334,54 @@ export interface EventsWatchParams {
 after?: (number | null)
 workspace?: (string | null)
 origin?: (Origin | null)
+}
+/**
+ * Parameters for `agent/wait`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentWaitParams".
+ */
+export interface AgentWaitParams {
+session_id: string
+session_ids: string[]
+any?: (boolean | null)
+timeout?: (number | null)
+}
+/**
+ * Parameters for `session/ask`. `timeout` is milliseconds.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionAskParams".
+ */
+export interface SessionAskParams {
+session_id: string
+target: string
+text: string
+timeout?: (number | null)
+}
+/**
+ * Parameters for `group/wait`. `timeout` is milliseconds.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GroupWaitParams".
+ */
+export interface GroupWaitParams {
+name: string
+any?: (boolean | null)
+timeout?: (number | null)
+session_id?: string
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `agent/events` and `session/events`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PeerEventsParams".
+ */
+export interface PeerEventsParams {
+session_id: string
+target: string
+after?: (number | null)
 }
 /**
  * Structured error `data` payload for `-32000` business errors.

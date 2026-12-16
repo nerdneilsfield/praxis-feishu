@@ -40,7 +40,7 @@ There is no linter. `npm test` skips `test/daemon-bridge.test.ts` when `PRAXIS_B
 - Do not loosen the owner and private-chat checks in `channel.ts`.
 - A second answer to the same decision gets `already_resolved`. Update the card anyway. The first answer wins.
 - `workspace/trust` rejects a remote origin. Trust the workspace from a local connection that does not send `origin`, before the first turn.
-- Pass `base_url` only when `PRAXIS_FEISHU_MODEL_BASE_URL` is set. Otherwise the daemon uses its own model.
+- Do not send `base_url` or `config` on a request that includes `origin`. Praxis 0.3.0 returns `denied`. The daemon uses the model from its own config.
 - `.cw/` and `package-lock.json` are git-ignored on purpose.
 
 ## Counterweight

@@ -40,8 +40,9 @@ function sse(text: string): string {
   return body;
 }
 
-function startStub(responses: string[]): Promise<{ url: string; close: () => Promise<void> }> {
+function startStub(responses: string[], raw = false): Promise<{ url: string; bodies: string[]; close: () => Promise<void> }> {
   const queue = [...responses];
+  const bodies: string[] = [];
   const server: Server = createServer((socket: Socket) => {
     let buf = Buffer.alloc(0);
     const consume = (): void => {
@@ -51,9 +52,10 @@ function startStub(responses: string[]): Promise<{ url: string; close: () => Pro
       const match = /content-length:\s*(\d+)/i.exec(header);
       const length = match ? Number(match[1]) : 0;
       if (buf.length < headerEnd + 4 + length) return;
+      bodies.push(buf.subarray(headerEnd + 4, headerEnd + 4 + length).toString("utf8"));
       buf = buf.subarray(headerEnd + 4 + length);
       const text = queue.shift() ?? "ok";
-      const payload = sse(text);
+      const payload = raw ? text : sse(text);
       socket.write(
         `HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${Buffer.byteLength(payload)}\r\nConnection: close\r\n\r\n${payload}`,
       );
@@ -70,6 +72,7 @@ function startStub(responses: string[]): Promise<{ url: string; close: () => Pro
       if (!address || typeof address === "string") throw new Error("stub listen failed");
       resolve({
         url: `http://127.0.0.1:${address.port}`,
+        bodies,
         close: () => new Promise((done) => server.close(() => done())),
       });
     });
@@ -175,7 +178,6 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       workspace,
       socketPath: daemonSocketPath(state),
       stateFile: bridgeState,
-      modelBaseUrl: stub.url,
     };
     const stopBridge = await startBridge(config, { channel, store: createFileStore(bridgeState) });
     stops.push(stopBridge);
@@ -214,4 +216,139 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(second.toast.content).toBe("已经有人回答了");
     expect(JSON.stringify(updated.at(-1)?.card)).toContain("已经有人回答了");
   }, 60_000);
+
+  test("a question decision is answered through the form and the program sees it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "px-feishu-"));
+    const home = join(root, "home");
+    const workspace = await realpath(await mkdtemp(join(root, "ws-")));
+    const state = join(root, "state");
+    await mkdir(home, { recursive: true });
+    await mkdir(state, { recursive: true });
+    const bridgeState = join(root, "bridge.json");
+    const code = [
+      "print(await praxis.ask_user([",
+      '  {"question": "Pick one", "options": [{"label": "A", "description": "first"}, {"label": "B"}]},',
+      '  {"question": "Say it"}',
+      "]))",
+    ].join("\n");
+    const call = event({
+      type: "response.completed",
+      response: {
+        id: "resp-ask",
+        model: "rpc-test",
+        status: "completed",
+        output: [{
+          type: "function_call",
+          name: "python",
+          call_id: "c-ask",
+          arguments: JSON.stringify({ code }),
+        }],
+      },
+    });
+    const stub = await startStub([call, sse("answered ok")], true);
+    const configPath = join(root, "config.toml");
+    await writeFile(configPath, [
+      "[model]",
+      'name = "rpc-test"',
+      `base_url = "${stub.url}"`,
+      "[execution]",
+      "env_exclude = ['CARGO_PKG_*']",
+      "result_bytes = 1024",
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_owner"',
+      'allow = ["read", "message", "control", "decide"]',
+      "workspaces = [",
+      `  "${workspace}",`,
+      "]",
+      "",
+    ].join("\n"));
+    const env = cleanEnv(home);
+    await exec(PRAXIS, ["--state-dir", state, "--config", configPath, "daemon", "start"], { env });
+    stops.push(async () => {
+      await exec(PRAXIS, ["--state-dir", state, "daemon", "stop"], { env }).catch(() => undefined);
+      await stub.close();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+    try {
+      await initializeRpc(trust, "0");
+      await trust.call("workspace/trust", { workspace, set: true });
+    } finally {
+      trust.close();
+    }
+
+    const sent: Array<{ text?: string; card?: unknown }> = [];
+    const updated: Array<{ messageId: string; card: unknown }> = [];
+    let session!: SessionController;
+    let cardN = 0;
+    const port: FeishuPort = {
+      async sendText(_chat, text) {
+        sent.push({ text });
+      },
+      async sendCard(_chat, card) {
+        cardN += 1;
+        sent.push({ card });
+        return `om_card_${cardN}`;
+      },
+      async updateCard(messageId, card) {
+        updated.push({ messageId, card });
+      },
+    };
+    const channel: FeishuChannel = {
+      port,
+      async start(created) {
+        session = created;
+      },
+      async stop() {},
+    };
+    const stopBridge = await startBridge({
+      feishuAppId: "app",
+      feishuAppSecret: "secret",
+      ownerOpenId: "ou_owner",
+      workspace,
+      socketPath: daemonSocketPath(state),
+      stateFile: bridgeState,
+    }, { channel, store: createFileStore(bridgeState) });
+    stops.push(stopBridge);
+
+    await session.handleText({ messageId: "om_ask", chatId: "oc_dm", text: "ask me" });
+    await waitFor("question card", () => sent.some((item) => JSON.stringify(item.card ?? "").includes("Pick one")));
+    const decision = sent.map((item) => item.card).find((card) => JSON.stringify(card ?? "").includes("Pick one"));
+    const opened = JSON.stringify(decision);
+    expect(opened).toContain("回答问题");
+    expect(opened).toContain('"tag":"select_static"');
+    expect(opened).toContain('"input_type":"multiline_text"');
+    expect(opened).toContain("其他");
+    expect(opened).toContain("拒绝回答");
+    const value = callbackValues(decision).find((item) => item.accepted === true && item.decisionId);
+    expect(value?.decisionId).toBeTruthy();
+
+    const answered = await session.handleCardAction({
+      messageId: "om_ask_card",
+      chatId: "oc_dm",
+      action: {
+        action: "decide",
+        sessionId: String(value?.sessionId),
+        decisionId: String(value?.decisionId),
+        accepted: true,
+      },
+      formValue: { q0: "B", q0t: "note", q1t: "hello" },
+    });
+    expect(answered.toast.content).toBe("已回答");
+    await waitFor("model saw the answer", () => stub.bodies.some((body) => body.includes("hello") && body.includes("note")));
+    await waitFor("finished card", () => [...sent, ...updated].some((item) => JSON.stringify(item).includes("answered ok")));
+    expect(updated.some((item) => JSON.stringify(item.card).includes("已回答"))).toBe(true);
+  }, 90_000);
 });
+
+function callbackValues(node: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(node)) return node.flatMap(callbackValues);
+  if (node === null || typeof node !== "object") return [];
+  const record = node as Record<string, unknown>;
+  const own = record.type === "callback" && record.value !== null && typeof record.value === "object"
+    ? [record.value as Record<string, unknown>]
+    : [];
+  return own.concat(Object.values(record).flatMap(callbackValues));
+}
