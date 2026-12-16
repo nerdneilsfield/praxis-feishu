@@ -142,10 +142,15 @@ describe("建通道配置", () => {
     const opts = mocks.createLarkChannel.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(opts["transport"]).toBe("websocket");
     expect(opts["policy"]).toMatchObject({ dmMode: "allowlist", dmAllowlist: [OWNER] });
-    const safety = opts["safety"] as { chatQueue: Record<string, unknown> };
+    const safety = opts["safety"] as {
+      chatQueue: Record<string, unknown>;
+      batch: { text: Record<string, unknown> };
+    };
     // cardActions: separate —— 卡片点击不能排在一个卡住的 message handler 后面。
     expect(safety.chatQueue).toMatchObject({ enabled: true, cardActions: "separate" });
     expect(safety.chatQueue["mergeWhileBusy"]).not.toBe(true);
+    // 关闭 SDK 默认的 600ms 消息合并，避免合并消息保留最后一条 messageId 却带前一条的图片。
+    expect(safety.batch.text.delayMs).toBe(0);
     // 没有 REST 超时时，一个卡住的飞书 API 会把私聊永久挂住。
     expect(opts["httpTimeoutMs"]).toBe(20_000);
   });
@@ -247,6 +252,28 @@ describe("message 监听", () => {
     expect(session.handleText).toHaveBeenCalledWith(
       expect.objectContaining({ messageId: "om_1", text: "hello" }),
     );
+    await feishu.stop();
+  });
+
+  test("message handler 返回图片下载完成的 Promise，后发文字不会抢先处理", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    let release!: (value: { buffer: Buffer; contentType: string }) => void;
+    fake.downloadResourceWithMeta = () => new Promise((resolve) => {
+      release = resolve;
+    });
+    const pending = fake.handlers["message"]?.(textMsg({
+      rawContentType: "image",
+      content: "![image](img_key_wait)",
+      resources: [{ type: "image", fileKey: "img_key_wait" }],
+    })) as Promise<unknown>;
+    expect(pending).toBeInstanceOf(Promise);
+    await Promise.resolve();
+    expect(session.handleText).not.toHaveBeenCalled();
+    release({ buffer: Buffer.from("image:img_key_wait"), contentType: "image/png" });
+    await pending;
+    expect(session.handleText).toHaveBeenCalledTimes(1);
     await feishu.stop();
   });
 

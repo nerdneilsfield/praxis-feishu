@@ -15,7 +15,7 @@ const status: DaemonStatusResult = {
   build_match: true,
   started_at: 1,
   uptime_ms: 3_725_000,
-  busy_ms: 1000,
+  busy_ms: 125_000,
   last_activity_at: null,
   process: {
     resident_bytes: 134_217_728,
@@ -54,7 +54,24 @@ const status: DaemonStatusResult = {
       cost_usd: null,
     },
   ],
-  sessions: [],
+  sessions: [
+    {
+      session_id: "11111111-1111-1111-1111-111111111111",
+      busy: true,
+      turn_id: "turn-1",
+      subscribers: 2,
+      parent: null,
+      name: "worker",
+    },
+    {
+      session_id: "22222222-2222-2222-2222-222222222222",
+      busy: false,
+      turn_id: null,
+      subscribers: 0,
+      parent: null,
+      name: null,
+    },
+  ],
 };
 
 describe("cards", () => {
@@ -108,6 +125,11 @@ describe("cards", () => {
     expect(text).toContain("内存 128.0 MB");
     expect(text).toContain("CPU 12.5%");
     expect(text).toContain("子进程 2 个");
+    expect(text).toMatch(/启动 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+    expect(text).toContain("活跃 2m 5s");
+    expect(text).toContain("**活跃会话**");
+    expect(text).toContain("worker（11111111-1111-1111-1111-111111111111） · 运行中 · 2 订阅 · 回合 turn-1");
+    expect(text).toContain("22222222-2222-2222-2222-222222222222 · 空闲 · 0 订阅");
     expect(text).toContain("工作区 3");
     expect(text).toContain("已信任项目 4");
     expect(text).toContain("已加载 5");

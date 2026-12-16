@@ -178,14 +178,33 @@ function statusTokens(tokens: number): string {
   return tokens.toLocaleString("en-US");
 }
 
+function statusTime(ms: number): string {
+  const date = new Date(ms);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function statusCard(input: DaemonStatusResult): FeishuCard {
   const { process: proc, counts } = input;
+  const sessions = input.sessions.length === 0
+    ? ["（无）"]
+    : input.sessions.map((session) => {
+      const title = session.name
+        ? `${session.name}（${session.session_id}）`
+        : session.session_id;
+      const turn = session.turn_id ? ` · 回合 ${session.turn_id}` : "";
+      return `- ${title} · ${session.busy ? "运行中" : "空闲"} · ${session.subscribers} 订阅${turn}`;
+    });
   const lines = [
     `进程：运行 ${statusDuration(input.uptime_ms)} · 内存 ${statusBytes(proc.resident_bytes)} · CPU ${proc.cpu_percent.toFixed(1)}% · 子进程 ${proc.children.count} 个`,
+    `启动 ${statusTime(input.started_at)} · 活跃 ${statusDuration(input.busy_ms)}`,
     "",
     `工作区 ${counts.workspaces} · 已信任项目 ${counts.trusted_projects}`,
     `会话：已加载 ${counts.sessions_loaded} · 运行 ${counts.sessions_running} · 自动 ${counts.sessions_auto} · 等待 ${counts.sessions_waiting}`,
     `计划任务 ${counts.schedules_pending} · 订阅 ${counts.subscribers}`,
+    "",
+    "**活跃会话**",
+    ...sessions,
     "",
     "**用量**",
     "| 窗口 | 请求 | Token | 费用 |",

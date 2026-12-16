@@ -487,10 +487,10 @@ function parseCommand(raw: string): Command {
   if (text === "/workspace") return { kind: "workspace" };
   if (text === "/cancel") return { kind: "cancel" };
   if (text === "/refine" || text.startsWith("/refine ")) return { kind: "refine" };
-  if (text === "/steer" || text.startsWith("/steer ")) {
+  if (text === "/steer" || (text.startsWith("/steer") && /\s/.test(text.charAt("/steer".length)))) {
     return { kind: "steer", text: text.slice("/steer".length).trim() };
   }
-  if (text === "/redirect" || text.startsWith("/redirect ")) {
+  if (text === "/redirect" || (text.startsWith("/redirect") && /\s/.test(text.charAt("/redirect".length)))) {
     return { kind: "redirect", text: text.slice("/redirect".length).trim() };
   }
   return { kind: "message", text: raw };

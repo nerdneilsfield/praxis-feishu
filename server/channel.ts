@@ -59,9 +59,11 @@ export function createFeishuChannel(
     transport: "websocket",
     policy: { dmMode: "allowlist", dmAllowlist: [ownerOpenId] },
     // 显式声明队列行为：不依赖 SDK 默认值。
+    // 关闭 600ms 消息合并：合并保留最后一条 messageId，却带上前面消息的图片，
+    // 让下载请求指向错误的消息。delayMs: 0 让每条消息单独入队。
     // cardActions: "separate"：卡片点击不占消息队列。否则一个未返回的 message
     // handler（例如等待观测就绪）会把后续点击一起堵死。
-    safety: { chatQueue: { enabled: true, cardActions: "separate" } },
+    safety: { chatQueue: { enabled: true, cardActions: "separate" }, batch: { text: { delayMs: 0 } } },
     // 不设上限时，一个卡住的飞书 API 会永久挂住私聊：SDK 文档明写 Unset = no timeout。
     httpTimeoutMs: 20_000,
   });
@@ -203,8 +205,9 @@ export function createFeishuChannel(
       unsubs.push(
         channel.on("message", (msg) => {
           logInfo("feishu.message.received", { messageId: msg.messageId, chatId: idHint(msg.chatId), senderId: idHint(msg.senderId), chatType: msg.chatType, contentType: msg.rawContentType });
-          // 只等 session 的快速受理，不等 Agent 执行，更不等后续点击。
-          void withMessageLog(msg.messageId, async () => {
+          // 返回这个 Promise：SDK 的 chatQueue 要等图片下载和 session 受理结束，
+          // 后发的文字才不会抢先开始回合。
+          return withMessageLog(msg.messageId, async () => {
             const incoming = await toIncomingText(msg);
             if (incoming === null) return;
             logInfo("feishu.message.accepted", { messageId: msg.messageId });

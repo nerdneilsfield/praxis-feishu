@@ -372,6 +372,45 @@ describe("session", () => {
     expect(redirected?.params).toMatchObject({ text: "now", images: [second] });
   });
 
+  test("slash command with a newline before an image line is still a command", async () => {
+    const { rpc, session } = await setup();
+    const image = { mime: "image/png", data: "aGVsbG8=", name: "shot.png" };
+    await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });
+    rpc.emit({
+      type: "event",
+      session_id: "sess-1",
+      workspace: "/tmp/ws",
+      project: "/tmp/ws",
+      seq: 1,
+      cursor: 1,
+      turn_id: "turn-1",
+      kind: "turn_started",
+      payload: { kind: "message" },
+    });
+    await session.handleText({
+      messageId: "om_2",
+      chatId: "oc",
+      text: "/steer\n![image](img_key_2)",
+      images: [image],
+    });
+    expect(rpc.calls.find((call) => call.method === "inbox/steer")?.params).toMatchObject({
+      text: "![image](img_key_2)",
+      images: [image],
+    });
+    await session.handleText({
+      messageId: "om_3",
+      chatId: "oc",
+      text: "/redirect\n![image](img_key_3)",
+      images: [image],
+    });
+    expect(rpc.calls.find((call) => call.method === "inbox/redirect")?.params).toMatchObject({
+      text: "![image](img_key_3)",
+      images: [image],
+    });
+    await session.handleText({ messageId: "om_4", chatId: "oc", text: "/steerfoo" });
+    expect(rpc.calls.some((call) => call.method === "inbox/steer" && (call.params as { client_msg_id?: string }).client_msg_id === "om_4")).toBe(false);
+  });
+
   test("/status calls daemon/status with the bridge origin and sends a card", async () => {
     const status: DaemonStatusResult = {
       pid: 42,
