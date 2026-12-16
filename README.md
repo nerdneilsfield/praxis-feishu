@@ -34,18 +34,17 @@ args = ["--env-file", "<path to the env file>"]
 channel = "feishu"
 user = "<owner open_id>"
 allow = ["read", "message", "control", "decide"]
-workspaces = ["<absolute path of the workspace>"]
 ```
 
 `command` must be on the daemon's `PATH`, or be an absolute path. The daemon starts this process with itself, stops it with SIGTERM, and writes `state/bridge-feishu.log`. It does not restart a bridge that exits. You can also start `praxis-feishu` yourself; the chat behavior is the same.
 
-`channel` is `feishu` because every request from this process uses that origin channel. `user` is the same open_id as `PRAXIS_FEISHU_OWNER_OPEN_ID`. `workspaces` may contain `~` and environment variables; after expansion each path must be absolute. The directory must exist and be trusted. From that directory, run `praxis trust allow`. A request that carries `origin` cannot change trust.
+`channel` is `feishu` because every request from this process uses that origin channel. `user` is the same open_id as `PRAXIS_FEISHU_OWNER_OPEN_ID`. The bot can use all trusted projects on this machine whose directory exists: from each project directory, run `praxis trust allow`. Switch projects in chat with `/workspace`. A request that carries `origin` cannot change trust.
 
 `allow` is what that origin may call:
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe` |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list` |
 | `message` | a text turn, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
 | `control` | `/refine` (`turn/start` with a non-message turn) |
 | `decide` | `decision/answer` |
@@ -59,7 +58,6 @@ Required:
 | `PRAXIS_FEISHU_APP_ID` | Feishu or Lark app id |
 | `PRAXIS_FEISHU_APP_SECRET` | App secret |
 | `PRAXIS_FEISHU_OWNER_OPEN_ID` | The one `ou_…` open_id this bot answers |
-| `PRAXIS_FEISHU_WORKSPACE` | Absolute path of the workspace. The daemon compares the canonical path with `[[remote]].workspaces`. |
 
 Set one connection. If `PRAXIS_FEISHU_REMOTE` is set, it is used and the socket variables are ignored.
 
@@ -77,7 +75,7 @@ The Feishu app needs the bot capability and a long connection. This process open
 
 ## Chat
 
-Plain text starts a turn when the chat is idle, and calls `inbox/queue` when a turn is open. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/help` shows these commands.
+Plain text starts a turn when the chat is idle, and calls `inbox/queue` when a turn is open. `/workspace` sends a card of trusted workspaces so you can choose or switch the workspace for this chat (resetting its active session). When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/help` shows these commands.
 
 `client_msg_id` is the Feishu `message_id`. `origin` is `{"channel":"feishu","user":"<owner open_id>"}`. The first decision answer wins. A later click updates the card.
 
@@ -85,4 +83,4 @@ Reply cards update at most once a second while text arrives, then once more when
 
 A running reply card has 刷新 (Refresh), a toggle between live and manual refresh, and Cancel. In manual mode the card is written only when the turn starts, when you press Refresh or the toggle, and when the turn ends; text that arrives in between is kept and shown on the next refresh. The mode applies to every reply card and later turns, and is saved in the state file. Pressing Refresh on a card whose turn has ended answers that the card already shows the final content.
 
-The state file stores version 4: the watch cursor, `chat_id` to session id, and the reply-card refresh mode. An older file is refused and is not migrated.
+The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, session_id }`, and the reply-card refresh mode. An older file is refused and is not migrated.

@@ -32,18 +32,17 @@ args = ["--env-file", "<环境文件路径>"]
 channel = "feishu"
 user = "<owner 的 open_id>"
 allow = ["read", "message", "control", "decide"]
-workspaces = ["<工作区的绝对路径>"]
 ```
 
 `command` 要在 Daemon 的 `PATH` 里，或者写成绝对路径。Daemon 随自己启动这个进程，停止时发 SIGTERM，日志写在 `state/bridge-feishu.log`。进程退出后不会自动再拉起。也可以自己运行 `praxis-feishu`，聊天行为相同。
 
-本进程发出的 `origin.channel` 固定是 `feishu`，所以 `channel` 写 `feishu`。`user` 与 `PRAXIS_FEISHU_OWNER_OPEN_ID` 是同一个 open_id。`workspaces` 里可以写 `~` 和环境变量；展开之后必须是绝对路径。目录必须存在，并且已经被信任。在该目录执行 `praxis trust allow`。带 `origin` 的请求不能修改信任。
+本进程发出的 `origin.channel` 固定是 `feishu`，所以 `channel` 写 `feishu`。`user` 与 `PRAXIS_FEISHU_OWNER_OPEN_ID` 是同一个 open_id。bot 可用本机所有已信任的项目，用 `/workspace` 切换；在对应项目目录执行 `praxis trust allow`。带 `origin` 的请求不能修改信任。
 
 `allow` 决定这个来源能调用什么：
 
 | 权限 | 本 bridge 用它做的事 |
 | --- | --- |
-| `read` | `events/watch`、`session/subscribe` |
+| `read` | `events/watch`、`session/subscribe`、`workspace/list` |
 | `message` | 普通文字回合、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel` |
 | `control` | `/refine`（`turn/start` 的非消息回合） |
 | `decide` | `decision/answer` |
@@ -57,7 +56,6 @@ workspaces = ["<工作区的绝对路径>"]
 | `PRAXIS_FEISHU_APP_ID` | 飞书或 Lark 应用的 App ID |
 | `PRAXIS_FEISHU_APP_SECRET` | App Secret |
 | `PRAXIS_FEISHU_OWNER_OPEN_ID` | 唯一会得到回复的 `ou_…` open_id |
-| `PRAXIS_FEISHU_WORKSPACE` | 工作区绝对路径。Daemon 用规范化后的路径和 `[[remote]].workspaces` 比较。 |
 
 连接方式三选一。设置了 `PRAXIS_FEISHU_REMOTE` 时用它，socket 变量被忽略。
 
@@ -75,7 +73,7 @@ workspaces = ["<工作区的绝对路径>"]
 
 ## 聊天
 
-空闲时，普通文字开始一个回合；已有回合时调用 `inbox/queue`。`/steer` 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。这个聊天没有进行中的回合时，`/redirect` 在本地被拒绝。`/cancel` 调用 `turn/cancel`。`/refine` 让 Daemon 整理项目记忆，写入前先发确认卡。`/help` 列出这些命令。
+空闲时，普通文字开始一个回合；已有回合时调用 `inbox/queue`。`/workspace` 发出一张已信任工作区选择卡，点击后切换当前聊天绑定的工作区并清空会话。未绑定时收到普通文字：只有一个已信任工作区时会直接绑定并继续；有多个时回复选择卡并提示“选好后再发一次”（该消息不发给 Daemon）；没有时提示先在电脑上运行 `praxis trust allow`。`/steer` 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。这个聊天没有进行中的回合时，`/redirect` 在本地被拒绝。`/cancel` 调用 `turn/cancel`。`/refine` 让 Daemon 整理项目记忆，写入前先发确认卡。`/help` 列出这些命令。
 
 `client_msg_id` 是飞书的 `message_id`。`origin` 是 `{"channel":"feishu","user":"<owner open_id>"}`。写入确认先到的回答生效。之后再点，卡片改成已经有人回答。
 
@@ -83,4 +81,4 @@ workspaces = ["<工作区的绝对路径>"]
 
 进行中的回复卡有“刷新”、“改为手动刷新”/“改为实时刷新”和“取消”三个按钮。手动刷新时，卡只在回合开始、点“刷新”或切换模式、回合结束时更新；期间收到的文字先留着，下次刷新时一并显示。这个模式对所有回复卡和之后的回合生效，并保存在状态文件里。在已结束的回合的卡上点“刷新”，会提示卡上已经是最终内容。
 
-状态文件是版本 4，保存 watch 游标、`chat_id` 到 session id 的对应和回复卡的刷新模式。更旧的文件会被拒绝，不迁移。
+状态文件是版本 5，保存 watch 游标、`chat_id` 到 `{ workspace, session_id }` 的对应和回复卡的刷新模式。更旧的文件会被拒绝，不迁移。
