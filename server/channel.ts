@@ -43,6 +43,7 @@ const cardActionSchema = z.discriminatedUnion("action", [
   }),
   z.object({ action: z.literal("reply_refresh"), turnId: z.string().min(1) }),
   z.object({ action: z.literal("reply_live"), live: z.boolean() }),
+  z.object({ action: z.literal("select_workspace"), workspace: z.string().min(1) }),
 ]);
 
 export function createFeishuChannel(

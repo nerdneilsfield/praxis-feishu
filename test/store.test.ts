@@ -20,14 +20,22 @@ describe("createFileStore", () => {
   it("round-trips cursor and chat bindings", async () => {
     const file = await tmpFile("state.json");
     const store = createFileStore(file);
-    const state: PersistedState = { version: 4, cursor: 12, sessions: { oc_dm: "sess-1" }, liveRefresh: false };
+    const state: PersistedState = {
+      version: 5,
+      cursor: 12,
+      sessions: {
+        oc_dm: { workspace: "/tmp/ws", session_id: "sess-1" },
+        oc_new: { workspace: "/tmp/other", session_id: null },
+      },
+      liveRefresh: false,
+    };
     await store.save(state);
     expect(await store.load()).toEqual(state);
   });
 
   it("a state file without liveRefresh loads as live", async () => {
     const file = await tmpFile("old.json");
-    await fs.writeFile(file, JSON.stringify({ version: 4, cursor: 3, sessions: {} }), "utf8");
+    await fs.writeFile(file, JSON.stringify({ version: 5, cursor: 3, sessions: {} }), "utf8");
     expect((await createFileStore(file).load()).liveRefresh).toBe(true);
   });
 
@@ -36,8 +44,8 @@ describe("createFileStore", () => {
     await fs.writeFile(bad, "{not json", "utf8");
     await expect(createFileStore(bad).load()).rejects.toBeInstanceOf(StoreCorruptError);
 
-    const old = await tmpFile("v3.json");
-    await fs.writeFile(old, JSON.stringify({ version: 3, binding: null, queue: {} }), "utf8");
+    const old = await tmpFile("v4.json");
+    await fs.writeFile(old, JSON.stringify({ version: 4, cursor: 1, sessions: { oc_dm: "sess-1" } }), "utf8");
     await expect(createFileStore(old).load()).rejects.toBeInstanceOf(StoreCorruptError);
   });
 });

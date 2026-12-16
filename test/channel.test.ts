@@ -103,6 +103,7 @@ function cardEvt(
 
 const VALID_DECIDE = { action: "decide", sessionId: "sess-1", decisionId: "dec-1", accepted: true };
 const VALID_CANCEL = { action: "cancel", sessionId: "sess-1", turnId: "turn-1" };
+const VALID_SELECT_WS = { action: "select_workspace", workspace: "/tmp/ws" };
 
 beforeEach(() => {
   mocks.createLarkChannel.mockReset();
@@ -260,7 +261,7 @@ describe("message 监听", () => {
 });
 
 describe("cardAction 监听", () => {
-  test.each([VALID_DECIDE, VALID_CANCEL, { ...VALID_DECIDE, seq: 3 }])(
+  test.each([VALID_DECIDE, VALID_CANCEL, VALID_SELECT_WS, { ...VALID_DECIDE, seq: 3 }])(
     "parses decide and cancel: %j",
     async (action) => {
       const { feishu, fake } = setup();
@@ -302,6 +303,7 @@ describe("cardAction 监听", () => {
       { action: "decide" },
       { action: "decide", sessionId: "", decisionId: "d", accepted: true },
       { action: "cancel", sessionId: "s" },
+      { action: "select_workspace", workspace: "" },
       { action: "navigate", destination: "history" },
       { action: "send_key", paneKey: "p", stateStartedAt: 1, key: "down" },
     ]) {

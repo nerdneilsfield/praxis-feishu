@@ -33,7 +33,7 @@ function resolveDomain(value: string | undefined): string | undefined {
 }
 
 export function readConfig(env: NodeJS.ProcessEnv): BridgeConfig {
-  const missing = ["PRAXIS_FEISHU_APP_ID", "PRAXIS_FEISHU_APP_SECRET", "PRAXIS_FEISHU_OWNER_OPEN_ID", "PRAXIS_FEISHU_WORKSPACE"].filter(
+  const missing = ["PRAXIS_FEISHU_APP_ID", "PRAXIS_FEISHU_APP_SECRET", "PRAXIS_FEISHU_OWNER_OPEN_ID"].filter(
     (key) => !env[key],
   );
   if (missing.length > 0) {
@@ -51,7 +51,6 @@ export function readConfig(env: NodeJS.ProcessEnv): BridgeConfig {
     feishuAppSecret: env.PRAXIS_FEISHU_APP_SECRET!,
     ...(feishuDomain ? { feishuDomain } : {}),
     ownerOpenId: env.PRAXIS_FEISHU_OWNER_OPEN_ID!,
-    workspace: env.PRAXIS_FEISHU_WORKSPACE!,
     ...(socketPath ? { socketPath } : {}),
     ...(remote ? { remote } : {}),
     stateFile: env.PRAXIS_FEISHU_STATE_FILE || defaultStateFile(),
@@ -74,7 +73,6 @@ export async function startBridge(config: BridgeConfig, parts: BridgeParts): Pro
   const cards = parts.cards ?? createCardBuilders();
   const session = await createSession({
     ownerOpenId: config.ownerOpenId,
-    workspace: config.workspace,
     store: parts.store,
     rpc,
     feishu: parts.channel.port,
@@ -83,7 +81,7 @@ export async function startBridge(config: BridgeConfig, parts: BridgeParts): Pro
   });
   await parts.channel.start(session);
   await session.startup();
-  logInfo("startup.ready", { workspace: config.workspace, remote: config.remote });
+  logInfo("startup.ready", { remote: config.remote });
   let stopped = false;
   return async () => {
     if (stopped) return;
@@ -100,7 +98,6 @@ async function main(): Promise<void> {
     appId: idHint(config.feishuAppId),
     ownerId: idHint(config.ownerOpenId),
     domain: config.feishuDomain ?? "https://open.feishu.cn",
-    workspace: config.workspace,
     stateFile: config.stateFile,
     remote: config.remote,
   });
@@ -146,7 +143,6 @@ export function cliUsage(): string {
     "  PRAXIS_FEISHU_APP_ID           required   Feishu/Lark app ID.",
     "  PRAXIS_FEISHU_APP_SECRET       required   Feishu/Lark app secret.",
     "  PRAXIS_FEISHU_OWNER_OPEN_ID    required   open_id of the one user the bot serves.",
-    "  PRAXIS_FEISHU_WORKSPACE        required   Absolute path of the workspace this bridge serves.",
     "  PRAXIS_FEISHU_STATE_DIR        one of     Daemon state dir; the socket is <dir>/daemon.sock.",
     "  PRAXIS_FEISHU_SOCKET           one of     Daemon socket path. Overrides STATE_DIR.",
     "  PRAXIS_FEISHU_REMOTE           one of     ssh host. Uses `ssh -T HOST praxis daemon proxy`.",

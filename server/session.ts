@@ -1,7 +1,9 @@
+import { workspaceName } from "./cards.js";
 import type {
   CardAction,
   CardBuilders,
   CardResponse,
+  ChatBinding,
   DecisionQuestion,
   FeishuPort,
   IncomingCardAction,
@@ -29,13 +31,14 @@ import type {
   TurnStartParams,
   TurnStartResult,
   WatchNotification,
+  WorkspaceListParams,
+  WorkspaceListResult,
 } from "./rpc-types.js";
 
 type WatchEvent = Extract<WatchNotification, { type: "event" }>;
 
 export interface SessionDeps {
   ownerOpenId: string;
-  workspace: string;
   store: Store;
   rpc: RpcClient;
   feishu: FeishuPort;
@@ -55,7 +58,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   let state = await deps.store.load();
   const turns = deps.turns ?? createTurnCards({ feishu: deps.feishu, cards: deps.cards, live: state.liveRefresh });
   const bySession = new Map<string, string>();
-  for (const [chatId, sessionId] of Object.entries(state.sessions)) bySession.set(sessionId, chatId);
+  for (const [chatId, binding] of Object.entries(state.sessions)) {
+    if (binding.session_id) bySession.set(binding.session_id, chatId);
+  }
 
   const busy = new Map<string, string>();
   const decisions = new Map<string, DecisionCard>();
@@ -69,19 +74,51 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const persist = (): Promise<void> => {
     const snap: PersistedState = {
-      version: 4,
+      version: 5,
       cursor: state.cursor,
-      sessions: { ...state.sessions },
+      sessions: Object.fromEntries(
+        Object.entries(state.sessions).map(([chatId, binding]) => [chatId, { ...binding }]),
+      ),
       liveRefresh: state.liveRefresh,
     };
     saving = saving.then(() => deps.store.save(snap), () => deps.store.save(snap));
     return saving;
   };
 
-  const bind = (chatId: string, sessionId: string): void => {
-    state.sessions[chatId] = sessionId;
-    bySession.set(sessionId, chatId);
-    void persist();
+  const setBinding = (chatId: string, workspace: string, sessionId: string | null): Promise<void> => {
+    const prev = state.sessions[chatId];
+    if (prev?.session_id && prev.session_id !== sessionId && bySession.get(prev.session_id) === chatId) {
+      bySession.delete(prev.session_id);
+    }
+    state.sessions[chatId] = { workspace, session_id: sessionId };
+    if (sessionId) bySession.set(sessionId, chatId);
+    return persist();
+  };
+
+  const listWorkspaces = async (): Promise<string[]> => {
+    const params: WorkspaceListParams = { origin };
+    const result = await deps.rpc.call<WorkspaceListResult>("workspace/list", params);
+    return result.workspaces;
+  };
+
+  const resolveBinding = async (chatId: string): Promise<ChatBinding | null> => {
+    const existing = state.sessions[chatId];
+    if (existing) return existing;
+    const workspaces = await listWorkspaces();
+    if (workspaces.length === 0) {
+      await tell(chatId, "还没有可用的工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。");
+      return null;
+    }
+    if (workspaces.length === 1) {
+      const workspace = workspaces[0]!;
+      await setBinding(chatId, workspace, null);
+      return state.sessions[chatId]!;
+    }
+    await deps.feishu.sendCard(
+      chatId,
+      deps.cards.workspacePicker({ workspaces, current: null, prompt: "有多个可用工作区，请先选择；选好后再发一次。" }),
+    );
+    return null;
   };
 
   const follow = async (sessionId: string): Promise<void> => {
@@ -210,18 +247,24 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const tell = (chatId: string, text: string): Promise<void> => deps.feishu.sendText(chatId, text);
 
-  const startTurn = async (chatId: string, messageId: string, turn: TurnStartParams["turn"], sessionId: string | null): Promise<void> => {
+  const startTurn = async (
+    chatId: string,
+    messageId: string,
+    workspace: string,
+    turn: TurnStartParams["turn"],
+    sessionId: string | null,
+  ): Promise<void> => {
     pendingStarts += 1;
     try {
       const params: TurnStartParams = {
-        workspace: deps.workspace,
+        workspace,
         turn,
         session_id: sessionId,
         origin,
         client_msg_id: messageId,
       };
       const result = await deps.rpc.call<TurnStartResult>("turn/start", params);
-      bind(chatId, result.session_id);
+      void setBinding(chatId, workspace, result.session_id);
       await takeEarly(chatId, result.session_id);
       if (result.duplicate) return;
       await openTurn(chatId, result.session_id, result.turn_id);
@@ -240,10 +283,19 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const handleText = (incoming: IncomingText): Promise<void> => lock(incoming.chatId, async () => {
     if (!started) throw new Error("bridge is not started");
     const command = parseCommand(incoming.text);
-    const sessionId = state.sessions[incoming.chatId] ?? null;
+    const binding = state.sessions[incoming.chatId] ?? null;
+    const sessionId = binding?.session_id ?? null;
     try {
       if (command.kind === "help") {
         await deps.feishu.sendCard(incoming.chatId, deps.cards.help());
+        return;
+      }
+      if (command.kind === "workspace") {
+        const workspaces = await listWorkspaces();
+        await deps.feishu.sendCard(
+          incoming.chatId,
+          deps.cards.workspacePicker({ workspaces, current: binding?.workspace ?? null }),
+        );
         return;
       }
       if (command.kind === "cancel") {
@@ -300,24 +352,26 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await tell(incoming.chatId, "已改道。");
         return;
       }
+      const target = await resolveBinding(incoming.chatId);
+      if (!target) return;
       if (command.kind === "refine") {
-        await startTurn(incoming.chatId, incoming.messageId, { refine: { global: false } }, sessionId);
+        await startTurn(incoming.chatId, incoming.messageId, target.workspace, { refine: { global: false } }, target.session_id);
         return;
       }
-      if (sessionId && busy.has(sessionId)) {
+      if (target.session_id && busy.has(target.session_id)) {
         const params: InboxQueueParams = {
-          session_id: sessionId,
+          session_id: target.session_id,
           text: command.text,
           origin,
           client_msg_id: incoming.messageId,
-          workspace: deps.workspace,
+          workspace: target.workspace,
         };
         const queued = await deps.rpc.call<InboxQueueResult>("inbox/queue", params);
-        if (queued.turn_id) await openTurn(incoming.chatId, sessionId, queued.turn_id);
+        if (queued.turn_id) await openTurn(incoming.chatId, target.session_id, queued.turn_id);
         else await tell(incoming.chatId, "已进入收件箱，当前回合结束后开始。");
         return;
       }
-      await startTurn(incoming.chatId, incoming.messageId, { message: command.text }, sessionId);
+      await startTurn(incoming.chatId, incoming.messageId, target.workspace, { message: command.text }, target.session_id);
     } catch (err) {
       logError("session.text.failed", err, { messageId: incoming.messageId });
       await tell(incoming.chatId, err instanceof Error ? err.message : String(err));
@@ -350,6 +404,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await turns.setLive(action.live);
         return { toast: { type: "success", content: action.live ? "已改为实时刷新" : "已改为手动刷新：点“刷新”更新内容" } };
       }
+      if (action.action === "select_workspace") {
+        await setBinding(incoming.chatId, action.workspace, null);
+        await deps.feishu.updateCard(incoming.messageId, deps.cards.workspaceSwitched(action.workspace));
+        return { toast: { type: "success", content: `已切换到 ${workspaceName(action.workspace)}` } };
+      }
       const params: DecisionAnswerParams = {
         session_id: action.sessionId,
         decision_id: action.decisionId,
@@ -380,7 +439,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       await initializeRpc(deps.rpc, deps.version);
       const sub = await deps.rpc.subscribe(
         "events/watch",
-        { after: state.cursor, workspace: deps.workspace, origin },
+        { after: state.cursor, origin },
         onWatch,
       );
       subs.push(sub);
@@ -397,6 +456,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
 type Command =
   | { kind: "help" }
+  | { kind: "workspace" }
   | { kind: "cancel" }
   | { kind: "steer"; text: string }
   | { kind: "redirect"; text: string }
@@ -406,6 +466,7 @@ type Command =
 function parseCommand(raw: string): Command {
   const text = raw.trim();
   if (text === "/help") return { kind: "help" };
+  if (text === "/workspace") return { kind: "workspace" };
   if (text === "/cancel") return { kind: "cancel" };
   if (text === "/refine" || text.startsWith("/refine ")) return { kind: "refine" };
   if (text === "/steer" || text.startsWith("/steer ")) {

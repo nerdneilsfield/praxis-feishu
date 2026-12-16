@@ -1,5 +1,10 @@
+import * as path from "node:path";
 import type { CardBuilders, DecisionQuestion, FeishuCard, ReplyStatus } from "./contracts.js";
 import { excerpt } from "./history.js";
+
+export function workspaceName(workspace: string): string {
+  return path.basename(workspace) || workspace;
+}
 
 // 飞书 Card JSON 2.0。按钮值放在 behaviors，不放顶层 value。
 
@@ -165,10 +170,37 @@ export function createCardBuilders(): CardBuilders {
       return card(title, "grey", [md(text)]);
     },
 
+    workspacePicker(input) {
+      const elements: Array<Record<string, unknown>> = [];
+      if (input.prompt) elements.push(md(input.prompt));
+      if (input.workspaces.length === 0) {
+        elements.push(md("没有可用的已信任工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。"));
+      } else {
+        for (const workspace of input.workspaces) {
+          const name = workspaceName(workspace);
+          const isCurrent = workspace === input.current;
+          elements.push(md(isCurrent ? `\`${workspace}\` · **当前**` : `\`${workspace}\``));
+          elements.push(button(
+            name,
+            { action: "select_workspace", workspace },
+            isCurrent ? "primary" : "default",
+          ));
+        }
+      }
+      return card("praxis · 选择工作区", "grey", elements);
+    },
+
+    workspaceSwitched(workspace) {
+      return card("praxis · 已切换工作区", "green", [
+        md(`已切换到 ${workspaceName(workspace)}\n\`${workspace}\``),
+      ]);
+    },
+
     help() {
       return card("praxis · 帮助", "grey", [
         md([
           "直接发文本：空闲时开始回合，忙时进入 Daemon 收件箱。",
+          "`/workspace`：选择或切换工作区。",
           "`/steer 内容`：插入当前回合；没有进行中的回合时只留下，不开始新回合。",
           "`/redirect 内容`：改道当前回合。空闲时无效。",
           "`/cancel`：取消当前回合。",

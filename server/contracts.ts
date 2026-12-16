@@ -14,18 +14,23 @@ export interface SessionController {
   close(): Promise<void>;
 }
 
+export interface ChatBinding {
+  workspace: string;
+  session_id: string | null;
+}
+
 export interface PersistedState {
-  version: 4;
+  version: 5;
   /** 已处理的 events/watch cursor。重连时作为 after。 */
   cursor: number;
-  /** 飞书 chat_id → praxis session_id。 */
-  sessions: Record<string, string>;
+  /** 飞书 chat_id → 绑定的 workspace 与当前 praxis session_id。 */
+  sessions: Record<string, ChatBinding>;
   /** 回复卡是否实时刷新。false 时只在建卡、点“刷新”、切换模式和回合结束时更新。全局。 */
   liveRefresh: boolean;
 }
 
 export function emptyState(): PersistedState {
-  return { version: 4, cursor: 0, sessions: {}, liveRefresh: true };
+  return { version: 5, cursor: 0, sessions: {}, liveRefresh: true };
 }
 
 export interface Store {
@@ -70,6 +75,12 @@ export interface CardBuilders {
     questions?: DecisionQuestion[];
   }): FeishuCard;
   decisionDone(title: string, text: string): FeishuCard;
+  workspacePicker(input: {
+    workspaces: string[];
+    current: string | null;
+    prompt?: string;
+  }): FeishuCard;
+  workspaceSwitched(workspace: string): FeishuCard;
   help(): FeishuCard;
 }
 
@@ -85,7 +96,8 @@ export type CardAction =
   | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean }
   | { action: "cancel"; sessionId: string; turnId: string }
   | { action: "reply_refresh"; turnId: string }
-  | { action: "reply_live"; live: boolean };
+  | { action: "reply_live"; live: boolean }
+  | { action: "select_workspace"; workspace: string };
 
 export interface IncomingText {
   messageId: string;
@@ -110,8 +122,6 @@ export interface BridgeConfig {
   feishuAppSecret: string;
   feishuDomain?: string;
   ownerOpenId: string;
-  /** 这个 bridge 固定服务的工作区，绝对路径。 */
-  workspace: string;
   socketPath?: string;
   /** 设置后用 `ssh -T HOST praxis daemon proxy`，不用本机 socket。 */
   remote?: string;

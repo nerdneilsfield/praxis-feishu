@@ -17,7 +17,7 @@ function memoryStore(): Store & { state: ReturnType<typeof emptyState> } {
     async save(next) {
       state.version = next.version;
       state.cursor = next.cursor;
-      state.sessions = { ...next.sessions };
+      state.sessions = structuredClone(next.sessions);
     },
   };
 }
@@ -53,6 +53,9 @@ function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
       if (method === "initialize") {
         return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
       }
+      if (method === "workspace/list") {
+        return { workspaces: ["/tmp/ws"] } as T;
+      }
       if (method === "turn/start") {
         const body = params as { session_id?: string | null };
         return { session_id: body.session_id ?? "sess-1", turn_id: "turn-1", created: !body.session_id } as T;
@@ -84,7 +87,6 @@ async function setup(handlers?: Record<string, (params: unknown) => unknown>) {
   const store = memoryStore();
   const session = await createSession({
     ownerOpenId: "ou_owner",
-    workspace: "/tmp/ws",
     store,
     rpc: rpc.client,
     feishu: feishu.port,
@@ -119,7 +121,7 @@ describe("session", () => {
     expect(start?.params).not.toHaveProperty("base_url");
     expect(start?.params).not.toHaveProperty("config");
     const watch = rpc.calls.find((call) => call.method === "events/watch");
-    expect(watch?.params).toMatchObject({ after: 0, workspace: "/tmp/ws", origin });
+    expect(watch?.params).toEqual({ after: 0, origin });
   });
 
   test("queues while a turn is open, steers when idle, and refuses redirect", async () => {
@@ -331,5 +333,67 @@ describe("session", () => {
       client_msg_id: "om_9",
       origin,
     });
+  });
+
+  test("/workspace picks and switches workspace, resetting session_id for the next turn", async () => {
+    const { rpc, feishu, store, session } = await setup({
+      "workspace/list": () => ({ workspaces: ["/tmp/ws", "/tmp/ws-two"] }),
+    });
+    await session.handleCardAction({
+      messageId: "om_init",
+      chatId: "oc",
+      action: { action: "select_workspace", workspace: "/tmp/ws" },
+    });
+    await session.handleText({ messageId: "om_1", chatId: "oc", text: "first" });
+    expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws", session_id: "sess-1" });
+
+    await session.handleText({ messageId: "om_2", chatId: "oc", text: "/workspace" });
+    const picker = JSON.stringify(feishu.cards.at(-1));
+    expect(picker).toContain("/tmp/ws");
+    expect(picker).toContain("/tmp/ws-two");
+    expect(picker).toContain("当前");
+
+    const switched = await session.handleCardAction({
+      messageId: "om_picker",
+      chatId: "oc",
+      action: { action: "select_workspace", workspace: "/tmp/ws-two" },
+    });
+    expect(switched.toast.content).toBe("已切换到 ws-two");
+    expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws-two", session_id: null });
+    expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("已切换到 ws-two");
+
+    await session.handleText({ messageId: "om_3", chatId: "oc", text: "second" });
+    const nextTurn = rpc.calls.filter((call) => call.method === "turn/start").at(-1)?.params;
+    expect(nextTurn).toMatchObject({
+      workspace: "/tmp/ws-two",
+      session_id: null,
+      turn: { message: "second" },
+      client_msg_id: "om_3",
+      origin,
+    });
+  });
+
+  test("unbound plain text handles 0, 1, and multiple workspaces", async () => {
+    const none = await setup({ "workspace/list": () => ({ workspaces: [] }) });
+    await none.session.handleText({ messageId: "om_0", chatId: "oc", text: "hi" });
+    expect(none.rpc.calls.some((call) => call.method === "turn/start")).toBe(false);
+    expect(none.feishu.texts.at(-1)).toContain("praxis trust allow");
+
+    const single = await setup({ "workspace/list": () => ({ workspaces: ["/tmp/only"] }) });
+    await single.session.handleText({ messageId: "om_1", chatId: "oc", text: "hi" });
+    expect(single.rpc.calls.find((call) => call.method === "turn/start")?.params).toMatchObject({
+      workspace: "/tmp/only",
+      session_id: null,
+      turn: { message: "hi" },
+    });
+    expect(single.store.state.sessions["oc"]).toEqual({ workspace: "/tmp/only", session_id: "sess-1" });
+
+    const multi = await setup({ "workspace/list": () => ({ workspaces: ["/tmp/a", "/tmp/b"] }) });
+    await multi.session.handleText({ messageId: "om_2", chatId: "oc", text: "hi" });
+    expect(multi.rpc.calls.some((call) => call.method === "turn/start")).toBe(false);
+    const card = JSON.stringify(multi.feishu.cards.at(-1));
+    expect(card).toContain("选好后再发一次");
+    expect(card).toContain("/tmp/a");
+    expect(card).toContain("/tmp/b");
   });
 });

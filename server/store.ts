@@ -4,11 +4,16 @@ import { z } from "zod";
 import { emptyState, StoreCorruptError } from "./contracts.js";
 import type { PersistedState, Store } from "./contracts.js";
 
+const bindingSchema = z.object({
+  workspace: z.string().min(1),
+  session_id: z.string().min(1).nullable(),
+});
+
 const stateSchema = z.object({
-  version: z.literal(4),
+  version: z.literal(5),
   cursor: z.number().int().nonnegative(),
-  sessions: z.record(z.string(), z.string()),
-  // 旧的状态文件没有这个字段：缺省是实时刷新。
+  sessions: z.record(z.string(), bindingSchema),
+  // 状态文件缺省是实时刷新。
   liveRefresh: z.boolean().default(true),
 });
 

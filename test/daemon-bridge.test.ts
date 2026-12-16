@@ -126,9 +126,6 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       'channel = "feishu"',
       'user = "ou_owner"',
       'allow = ["read", "message", "control", "decide"]',
-      "workspaces = [",
-      `  "${workspace}",`,
-      "]",
       "",
     ].join("\n"));
     const env = cleanEnv(home);
@@ -175,7 +172,6 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       feishuAppId: "app",
       feishuAppSecret: "secret",
       ownerOpenId: "ou_owner",
-      workspace,
       socketPath: daemonSocketPath(state),
       stateFile: bridgeState,
     };
@@ -258,9 +254,6 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       'channel = "feishu"',
       'user = "ou_owner"',
       'allow = ["read", "message", "control", "decide"]',
-      "workspaces = [",
-      `  "${workspace}",`,
-      "]",
       "",
     ].join("\n"));
     const env = cleanEnv(home);
@@ -307,7 +300,6 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       feishuAppId: "app",
       feishuAppSecret: "secret",
       ownerOpenId: "ou_owner",
-      workspace,
       socketPath: daemonSocketPath(state),
       stateFile: bridgeState,
     }, { channel, store: createFileStore(bridgeState) });

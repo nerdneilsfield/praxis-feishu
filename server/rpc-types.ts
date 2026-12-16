@@ -709,6 +709,24 @@ config?: (string | null)
 origin?: (Origin | null)
 }
 /**
+ * Parameters for `workspace/list`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceListParams".
+ */
+export interface WorkspaceListParams {
+origin?: (Origin | null)
+}
+/**
+ * Result for `workspace/list`: the trusted projects that still exist.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceListResult".
+ */
+export interface WorkspaceListResult {
+workspaces: string[]
+}
+/**
  * Parameters for `workspace/trust`.
  * 
  * This interface was referenced by `RpcDocument`'s JSON-Schema

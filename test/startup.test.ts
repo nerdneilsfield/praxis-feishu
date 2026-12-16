@@ -11,7 +11,6 @@ const baseEnv = {
   PRAXIS_FEISHU_APP_ID: "app",
   PRAXIS_FEISHU_APP_SECRET: "secret",
   PRAXIS_FEISHU_OWNER_OPEN_ID: "ou_owner",
-  PRAXIS_FEISHU_WORKSPACE: "/tmp/ws",
   PRAXIS_FEISHU_STATE_DIR: "/tmp/praxis-state",
 };
 
@@ -27,9 +26,9 @@ function stubEnv(extra: Record<string, string> = {}): void {
 }
 
 describe("readConfig", () => {
-  test("requires the workspace and a way to reach the daemon", () => {
-    stubEnv({ PRAXIS_FEISHU_WORKSPACE: "" });
-    expect(() => readConfig(process.env)).toThrow(/PRAXIS_FEISHU_WORKSPACE/);
+  test("requires app credentials, owner, and a way to reach the daemon", () => {
+    stubEnv({ PRAXIS_FEISHU_OWNER_OPEN_ID: "" });
+    expect(() => readConfig(process.env)).toThrow(/PRAXIS_FEISHU_OWNER_OPEN_ID/);
     stubEnv({ PRAXIS_FEISHU_STATE_DIR: "", PRAXIS_FEISHU_SOCKET: "", PRAXIS_FEISHU_REMOTE: "" });
     expect(() => readConfig(process.env)).toThrow(/STATE_DIR/);
   });
@@ -46,7 +45,8 @@ describe("readConfig", () => {
 
 describe("cli", () => {
   test("help names the praxis env vars", () => {
-    expect(cliUsage()).toContain("PRAXIS_FEISHU_WORKSPACE");
+    expect(cliUsage()).not.toContain("PRAXIS_FEISHU_WORKSPACE");
+    expect(cliUsage()).toContain("PRAXIS_FEISHU_STATE_DIR");
     expect(cliUsage()).toContain("daemon proxy");
     expect(parseCliArgs(["--help"])).toEqual({ help: true, version: undefined, envFile: undefined });
   });
