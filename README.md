@@ -61,7 +61,7 @@ Required:
 | `PRAXIS_FEISHU_APP_SECRET` | App secret |
 | `PRAXIS_FEISHU_OWNER_OPEN_ID` | The one `ou_…` open_id this bot answers |
 
-Set one connection. If `PRAXIS_FEISHU_REMOTE` is set, it is used and the socket variables are ignored.
+Connection variables are optional. If `PRAXIS_FEISHU_REMOTE` is set, it is used and the socket variables are ignored. With none set, the bridge uses Praxis's default socket `~/.local/state/praxis/daemon.sock`.
 
 | Variable | Connection |
 | --- | --- |

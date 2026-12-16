@@ -59,7 +59,7 @@ allow = ["read", "message", "control", "decide"]
 | `PRAXIS_FEISHU_APP_SECRET` | App Secret |
 | `PRAXIS_FEISHU_OWNER_OPEN_ID` | 唯一会得到回复的 `ou_…` open_id |
 
-连接方式三选一。设置了 `PRAXIS_FEISHU_REMOTE` 时用它，socket 变量被忽略。
+连接变量都是可选的。设置了 `PRAXIS_FEISHU_REMOTE` 时用它，socket 变量被忽略。三个都不设时，连 Praxis 的默认 socket `~/.local/state/praxis/daemon.sock`。
 
 | 变量 | 连接 |
 | --- | --- |

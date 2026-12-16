@@ -26,6 +26,11 @@ export function daemonSocketPath(stateDir: string): string {
   return join(stateDir, "daemon.sock");
 }
 
+/** 与 `praxis` 不带 `--state-dir` 时用的 socket 一致。 */
+export function defaultDaemonSocket(): string {
+  return daemonSocketPath(join(homedir(), ".local", "state", "praxis"));
+}
+
 function resolveDomain(value: string | undefined): string | undefined {
   const v = value?.trim();
   if (!v || v.toLowerCase() === "feishu") return undefined;
@@ -41,10 +46,7 @@ export function readConfig(env: NodeJS.ProcessEnv): BridgeConfig {
   }
   const remote = env.PRAXIS_FEISHU_REMOTE?.trim() || undefined;
   const socketPath = env.PRAXIS_FEISHU_SOCKET?.trim()
-    || (env.PRAXIS_FEISHU_STATE_DIR?.trim() ? daemonSocketPath(env.PRAXIS_FEISHU_STATE_DIR.trim()) : undefined);
-  if (!remote && !socketPath) {
-    throw new Error("praxis-feishu: set PRAXIS_FEISHU_STATE_DIR, PRAXIS_FEISHU_SOCKET, or PRAXIS_FEISHU_REMOTE");
-  }
+    || (env.PRAXIS_FEISHU_STATE_DIR?.trim() ? daemonSocketPath(env.PRAXIS_FEISHU_STATE_DIR.trim()) : defaultDaemonSocket());
   const feishuDomain = resolveDomain(env.PRAXIS_FEISHU_DOMAIN);
   return {
     feishuAppId: env.PRAXIS_FEISHU_APP_ID!,
@@ -143,13 +145,14 @@ export function cliUsage(): string {
     "  PRAXIS_FEISHU_APP_ID           required   Feishu/Lark app ID.",
     "  PRAXIS_FEISHU_APP_SECRET       required   Feishu/Lark app secret.",
     "  PRAXIS_FEISHU_OWNER_OPEN_ID    required   open_id of the one user the bot serves.",
-    "  PRAXIS_FEISHU_STATE_DIR        one of     Daemon state dir; the socket is <dir>/daemon.sock.",
-    "  PRAXIS_FEISHU_SOCKET           one of     Daemon socket path. Overrides STATE_DIR.",
-    "  PRAXIS_FEISHU_REMOTE           one of     ssh host. Uses `ssh -T HOST praxis daemon proxy`.",
+    "  PRAXIS_FEISHU_STATE_DIR        optional   Daemon state dir; the socket is <dir>/daemon.sock.",
+    "  PRAXIS_FEISHU_SOCKET           optional   Daemon socket path. Overrides STATE_DIR.",
+    "  PRAXIS_FEISHU_REMOTE           optional   ssh host. Uses `ssh -T HOST praxis daemon proxy`.",
     '  PRAXIS_FEISHU_DOMAIN           optional   Default: Feishu (China). "lark" for Lark; any other value is a URL.',
     `  PRAXIS_FEISHU_STATE_FILE       optional   Default: ${defaultStateFile()}`,
     "",
-    "Set one of STATE_DIR, SOCKET, or REMOTE. Permissions come from the daemon's [[remote]] table.",
+    `REMOTE wins over the socket. With no socket variable, the socket is ${defaultDaemonSocket()}.`,
+    "Permissions come from the daemon's [[remote]] table.",
     "",
   ].join("\n");
 }

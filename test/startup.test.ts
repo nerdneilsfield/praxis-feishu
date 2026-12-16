@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { cliUsage, parseCliArgs, readConfig, runCli, startBridge } from "../index.server.js";
@@ -26,11 +26,14 @@ function stubEnv(extra: Record<string, string> = {}): void {
 }
 
 describe("readConfig", () => {
-  test("requires app credentials, owner, and a way to reach the daemon", () => {
+  test("requires app credentials and owner", () => {
     stubEnv({ PRAXIS_FEISHU_OWNER_OPEN_ID: "" });
     expect(() => readConfig(process.env)).toThrow(/PRAXIS_FEISHU_OWNER_OPEN_ID/);
+  });
+
+  test("falls back to the default Praxis socket", () => {
     stubEnv({ PRAXIS_FEISHU_STATE_DIR: "", PRAXIS_FEISHU_SOCKET: "", PRAXIS_FEISHU_REMOTE: "" });
-    expect(() => readConfig(process.env)).toThrow(/STATE_DIR/);
+    expect(readConfig(process.env).socketPath).toBe(join(homedir(), ".local/state/praxis/daemon.sock"));
   });
 
   test("uses the state dir socket unless a remote host is set", () => {
