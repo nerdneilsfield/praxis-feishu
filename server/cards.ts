@@ -142,7 +142,7 @@ function reasoningPanel(reasoning: string): Record<string, unknown> {
     border: { color: "grey", corner_radius: "6px" },
     header: {
       title: plain(`思考 · ${reasoning.length} 字`),
-      icon: { tag: "standard_icon", token: "down-row_outlined", color: "grey", size: "14px 14px" },
+      icon: { tag: "standard_icon", token: "down-small-ccm_outlined", color: "grey", size: "14px 14px" },
       icon_position: "right",
       icon_expanded_angle: -180,
     },
