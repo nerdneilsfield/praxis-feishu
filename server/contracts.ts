@@ -20,10 +20,12 @@ export interface PersistedState {
   cursor: number;
   /** 飞书 chat_id → praxis session_id。 */
   sessions: Record<string, string>;
+  /** 回复卡是否实时刷新。false 时只在建卡、点“刷新”、切换模式和回合结束时更新。全局。 */
+  liveRefresh: boolean;
 }
 
 export function emptyState(): PersistedState {
-  return { version: 4, cursor: 0, sessions: {} };
+  return { version: 4, cursor: 0, sessions: {}, liveRefresh: true };
 }
 
 export interface Store {
@@ -56,7 +58,7 @@ export interface CardBuilders {
   reply(
     text: string,
     status: ReplyStatus,
-    cancel?: { sessionId: string; turnId: string },
+    running?: { sessionId: string; turnId: string; live: boolean; at: number },
   ): FeishuCard;
   decision(input: {
     sessionId: string;
@@ -81,7 +83,9 @@ export interface DecisionQuestion {
 
 export type CardAction =
   | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean }
-  | { action: "cancel"; sessionId: string; turnId: string };
+  | { action: "cancel"; sessionId: string; turnId: string }
+  | { action: "reply_refresh"; turnId: string }
+  | { action: "reply_live"; live: boolean };
 
 export interface IncomingText {
   messageId: string;

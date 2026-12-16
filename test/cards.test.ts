@@ -9,7 +9,7 @@ function json(card: unknown): string {
 
 describe("cards", () => {
   test("reply card is schema 2.0 and puts cancel in behaviors", () => {
-    const card = cards.reply("hello", "running", { sessionId: "s", turnId: "t" });
+    const card = cards.reply("hello", "running", { sessionId: "s", turnId: "t", live: true, at: 1 });
     expect(card["schema"]).toBe("2.0");
     const text = json(card);
     expect(text).toContain("hello");

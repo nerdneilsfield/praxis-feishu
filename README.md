@@ -83,4 +83,6 @@ Plain text starts a turn when the chat is idle, and calls `inbox/queue` when a t
 
 Reply cards update at most once a second while text arrives, then once more when the turn ends, plus a separate completion message. A card callback is answered within 3 seconds; slower work updates the card afterwards.
 
-The state file stores version 4: the watch cursor and `chat_id` to session id. An older file is refused and is not migrated.
+A running reply card has 刷新 (Refresh), a toggle between live and manual refresh, and Cancel. In manual mode the card is written only when the turn starts, when you press Refresh or the toggle, and when the turn ends; text that arrives in between is kept and shown on the next refresh. The mode applies to every reply card and later turns, and is saved in the state file. Pressing Refresh on a card whose turn has ended answers that the card already shows the final content.
+
+The state file stores version 4: the watch cursor, `chat_id` to session id, and the reply-card refresh mode. An older file is refused and is not migrated.

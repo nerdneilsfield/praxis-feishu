@@ -131,12 +131,19 @@ function questionCard(input: {
 
 export function createCardBuilders(): CardBuilders {
   return {
-    reply(text, status, cancel) {
+    reply(text, status, running) {
       const elements: Array<Record<string, unknown>> = [
         md(excerpt(text || "…", CARD_TEXT_LIMIT)),
       ];
-      if (status === "running" && cancel) {
-        elements.push(button("取消", { action: "cancel", sessionId: cancel.sessionId, turnId: cancel.turnId }, "danger"));
+      if (status === "running" && running) {
+        // at 随每次写卡变化：SDK 按 value 去重，不变的话“刷新”在同一张卡上只能点一次。
+        const { at } = running;
+        if (!running.live) elements.push(md("手动刷新：点“刷新”更新内容，本轮结束时自动更新。"));
+        elements.push(
+          button("刷新", { action: "reply_refresh", turnId: running.turnId, at }, "primary"),
+          button(running.live ? "改为手动刷新" : "改为实时刷新", { action: "reply_live", live: !running.live, at }),
+          button("取消", { action: "cancel", sessionId: running.sessionId, turnId: running.turnId }, "danger"),
+        );
       }
       return card(STATUS_TITLE[status], STATUS_TEMPLATE[status], elements);
     },

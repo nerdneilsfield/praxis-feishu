@@ -28,7 +28,7 @@ const FAILED_RESPONSE: CardResponse = {
 };
 
 // value 里的 seq 等多余字段会被 zod 默认 strip，只留下契约字段。
-// 卡片 value 只接受这两种动作。别的字段一律按无效动作拒绝。
+// 卡片 value 只接受这几种动作。别的字段一律按无效动作拒绝。
 const cardActionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("decide"),
@@ -41,6 +41,8 @@ const cardActionSchema = z.discriminatedUnion("action", [
     sessionId: z.string().min(1),
     turnId: z.string().min(1),
   }),
+  z.object({ action: z.literal("reply_refresh"), turnId: z.string().min(1) }),
+  z.object({ action: z.literal("reply_live"), live: z.boolean() }),
 ]);
 
 export function createFeishuChannel(

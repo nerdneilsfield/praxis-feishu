@@ -52,8 +52,8 @@ interface DecisionCard {
 
 export async function createSession(deps: SessionDeps): Promise<SessionController> {
   const origin: Origin = { channel: "feishu", user: deps.ownerOpenId };
-  const turns = deps.turns ?? createTurnCards({ feishu: deps.feishu, cards: deps.cards });
   let state = await deps.store.load();
+  const turns = deps.turns ?? createTurnCards({ feishu: deps.feishu, cards: deps.cards, live: state.liveRefresh });
   const bySession = new Map<string, string>();
   for (const [chatId, sessionId] of Object.entries(state.sessions)) bySession.set(sessionId, chatId);
 
@@ -72,6 +72,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       version: 4,
       cursor: state.cursor,
       sessions: { ...state.sessions },
+      liveRefresh: state.liveRefresh,
     };
     saving = saving.then(() => deps.store.save(snap), () => deps.store.save(snap));
     return saving;
@@ -336,6 +337,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         const params: TurnCancelParams = { session_id: action.sessionId, turn_id: action.turnId, origin };
         await deps.rpc.call("turn/cancel", params);
         return { toast: { type: "info", content: "已请求取消" } };
+      }
+      if (action.action === "reply_refresh") {
+        if (!await turns.refresh(action.turnId)) {
+          return { toast: { type: "info", content: "这一轮已结束，卡上是最终内容" } };
+        }
+        return { toast: { type: "success", content: "已刷新" } };
+      }
+      if (action.action === "reply_live") {
+        state.liveRefresh = action.live;
+        await persist();
+        await turns.setLive(action.live);
+        return { toast: { type: "success", content: action.live ? "已改为实时刷新" : "已改为手动刷新：点“刷新”更新内容" } };
       }
       const params: DecisionAnswerParams = {
         session_id: action.sessionId,

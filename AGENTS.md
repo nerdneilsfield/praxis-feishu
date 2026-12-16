@@ -29,9 +29,9 @@ There is no linter. `npm test` skips `test/daemon-bridge.test.ts` when `PRAXIS_B
 - `server/channel.ts` is the Feishu long connection: owner allowlist, private chat, card value check, 3-second callback deadline. It does not know about Praxis.
 - `server/rpc.ts` is the NDJSON client. `server/herdr.ts` opens the socket or the ssh stdio.
 - `server/session.ts` routes text and card actions. Idle text calls `turn/start`. Busy text calls `inbox/queue`. `/steer` calls `inbox/steer` and does not start a turn when the daemon says it was retained. `/redirect` is refused locally when this chat has no open turn. `/refine` starts `turn: {refine:{global:false}}`. `/cancel` calls `turn/cancel`.
-- `server/live-replies.ts` keeps one reply card per turn. Deltas update it at most once a second. `turn_finished` / `turn_failed` / `turn_cancelled` rewrite the card immediately, then `server/notifications.ts` sends a separate text.
+- `server/live-replies.ts` keeps one reply card per turn. Deltas update it at most once a second (live mode) or not at all (manual mode, set by the card's toggle and saved as `liveRefresh`). `turn_finished` / `turn_failed` / `turn_cancelled` rewrite the card immediately, then `server/notifications.ts` sends a separate text.
 - `server/cards.ts` builds Card JSON 2.0. Button values live in `behaviors`.
-- `server/store.ts` persists version 4: the watch cursor and `chat_id → session_id`. An older file is refused, not migrated.
+- `server/store.ts` persists version 4: the watch cursor, `chat_id → session_id` and `liveRefresh`. An older file is refused, not migrated.
 - `server/rpc-types.ts` is generated. Do not edit it.
 
 ## Gotchas

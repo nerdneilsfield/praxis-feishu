@@ -41,4 +41,35 @@ describe("turn cards", () => {
     expect(texts[0]).toContain("final answer");
     turns.close();
   });
+
+  test("manual mode: deltas do not write; 刷新 repaints, finish writes the final card", async () => {
+    vi.useFakeTimers();
+    const writes: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        writes.push(JSON.stringify(card));
+        return "om_card";
+      },
+      async updateCard(_id, card) {
+        writes.push(JSON.stringify(card));
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders() });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
+    await turns.setLive(false);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toContain("手动刷新");
+    turns.onDelta("t", "partial");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(writes).toHaveLength(2);
+    expect(await turns.refresh("t")).toBe(true);
+    expect(writes).toHaveLength(3);
+    expect(writes[2]).toContain("partial");
+    expect(writes[2]).not.toBe(writes[1]);
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: "final", ok: true });
+    expect(writes.at(-1)).toContain("final");
+    expect(await turns.refresh("t")).toBe(false);
+    turns.close();
+  });
 });

@@ -14,17 +14,24 @@ interface TurnView {
   lastWrite: number;
   timer: ReturnType<typeof setTimeout> | null;
   chain: Promise<void>;
+  /** 写卡次数，进按钮 value，让每次写出的按钮都和上一次不同。 */
+  writes: number;
 }
 
 export interface TurnCards {
   onStarted(input: { sessionId: string; turnId: string; chatId: string }): Promise<void>;
   onDelta(turnId: string, delta: string): void;
+  /** 切换实时/手动刷新（全局）。立刻重画所有进行中的卡，更新按钮。 */
+  setLive(live: boolean): Promise<void>;
+  /** 用已收到的文字重画这一轮的卡。这一轮已结束（或不认识）时返回 false。 */
+  refresh(turnId: string): Promise<boolean>;
   onFinished(input: { sessionId: string; turnId: string; chatId: string; text: string; ok: boolean }): Promise<void>;
   isSealed(turnId: string): boolean;
   close(): void;
 }
 
-export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders }): TurnCards {
+export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders; live?: boolean }): TurnCards {
+  let live = deps.live ?? true;
   const turns = new Map<string, TurnView>();
 
   const enqueue = (turn: TurnView, job: () => Promise<void>): Promise<void> => {
@@ -33,25 +40,30 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders 
     return run;
   };
 
+  const running = (turn: TurnView) => (
+    { sessionId: turn.sessionId, turnId: turn.turnId, live, at: ++turn.writes }
+  );
+
   const paint = (turn: TurnView, status: ReplyStatus): Promise<void> => {
-    const body = deps.cards.reply(
-      turn.text,
-      status,
-      status === "running" ? { sessionId: turn.sessionId, turnId: turn.turnId } : undefined,
-    );
+    const body = deps.cards.reply(turn.text, status, status === "running" ? running(turn) : undefined);
     if (!turn.messageId) return Promise.resolve();
     return deps.feishu.updateCard(turn.messageId, body);
   };
 
+  /** 进行中的卡写一次；这一轮已定稿就不写，免得盖掉最终卡。 */
+  const repaint = (turn: TurnView): Promise<void> => enqueue(turn, async () => {
+    if (turn.sealed) return;
+    await paint(turn, "running");
+    turn.lastWrite = Date.now();
+  });
+
   const schedule = (turn: TurnView): void => {
-    if (turn.sealed || turn.timer) return;
+    if (!live || turn.sealed || turn.timer) return;
     const wait = Math.max(0, WRITE_INTERVAL_MS - (Date.now() - turn.lastWrite));
     turn.timer = setTimeout(() => {
       turn.timer = null;
-      if (turn.sealed) return;
-      void enqueue(turn, () => paint(turn, "running")).then(() => {
-        turn.lastWrite = Date.now();
-      });
+      if (!live) return;
+      void repaint(turn);
     }, wait);
   };
 
@@ -66,6 +78,7 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders 
       lastWrite: 0,
       timer: null,
       chain: Promise.resolve(),
+      writes: 0,
     };
     turns.set(input.turnId, created);
     return created;
@@ -79,7 +92,7 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders 
         if (turn.messageId || turn.sealed) return;
         turn.messageId = await deps.feishu.sendCard(
           turn.chatId,
-          deps.cards.reply(turn.text || "…", "running", { sessionId: turn.sessionId, turnId: turn.turnId }),
+          deps.cards.reply(turn.text || "…", "running", running(turn)),
         );
         turn.lastWrite = Date.now();
       });
@@ -90,6 +103,24 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders 
       if (!turn || turn.sealed) return;
       turn.text += delta;
       schedule(turn);
+    },
+
+    async setLive(next) {
+      live = next;
+      for (const turn of turns.values()) {
+        if (turn.timer) {
+          clearTimeout(turn.timer);
+          turn.timer = null;
+        }
+      }
+      await Promise.all([...turns.values()].filter((turn) => !turn.sealed && turn.messageId).map(repaint));
+    },
+
+    async refresh(turnId) {
+      const turn = turns.get(turnId);
+      if (!turn || turn.sealed) return false;
+      await repaint(turn);
+      return true;
     },
 
     async onFinished(input) {

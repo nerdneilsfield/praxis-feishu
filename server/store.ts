@@ -8,6 +8,8 @@ const stateSchema = z.object({
   version: z.literal(4),
   cursor: z.number().int().nonnegative(),
   sessions: z.record(z.string(), z.string()),
+  // 旧的状态文件没有这个字段：缺省是实时刷新。
+  liveRefresh: z.boolean().default(true),
 });
 
 let tmpSeq = 0;

@@ -20,9 +20,15 @@ describe("createFileStore", () => {
   it("round-trips cursor and chat bindings", async () => {
     const file = await tmpFile("state.json");
     const store = createFileStore(file);
-    const state: PersistedState = { version: 4, cursor: 12, sessions: { oc_dm: "sess-1" } };
+    const state: PersistedState = { version: 4, cursor: 12, sessions: { oc_dm: "sess-1" }, liveRefresh: false };
     await store.save(state);
     expect(await store.load()).toEqual(state);
+  });
+
+  it("a state file without liveRefresh loads as live", async () => {
+    const file = await tmpFile("old.json");
+    await fs.writeFile(file, JSON.stringify({ version: 4, cursor: 3, sessions: {} }), "utf8");
+    expect((await createFileStore(file).load()).liveRefresh).toBe(true);
   });
 
   it("throws StoreCorruptError on invalid JSON and on an older state file", async () => {
