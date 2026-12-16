@@ -1,6 +1,7 @@
 import { workspaceName } from "./cards.js";
 import type {
   CardAction,
+  ControlKind,
   CardBuilders,
   CardResponse,
   ChatBinding,
@@ -8,8 +9,10 @@ import type {
   FeishuPort,
   IncomingCardAction,
   IncomingText,
+  ModelsListResult,
   PersistedState,
   SessionController,
+  SessionShow,
   Store,
 } from "./contracts.js";
 import { logError } from "./log.js";
@@ -17,6 +20,9 @@ import { createTurnCards, type TurnCards } from "./live-replies.js";
 import type { RpcClient, RpcSubscription } from "./rpc.js";
 import { initializeRpc, RpcCallError } from "./rpc.js";
 import type {
+  ControlApplyParams,
+  ControlApplyResult,
+  ControlOp,
   DaemonStatusParams,
   DaemonStatusResult,
   DecisionAnswerParams,
@@ -27,8 +33,10 @@ import type {
   InboxRedirectParams,
   InboxSteerParams,
   InboxSteerResult,
+  ModelsListParams,
   Origin,
   QuestionAnswer,
+  SessionIdParams,
   SessionNotification,
   TurnCancelParams,
   TurnStartParams,
@@ -37,6 +45,11 @@ import type {
   WorkspaceListParams,
   WorkspaceListResult,
 } from "./rpc-types.js";
+
+// Praxis `REASONING_EFFORTS`（src/config.rs）。RPC 不提供这份列表。
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const MODES = ["build", "plan"];
+const MODEL_PAGE_SIZE = 10;
 
 type WatchEvent = Extract<WatchNotification, { type: "event" }>;
 
@@ -102,6 +115,61 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const params: WorkspaceListParams = { origin };
     const result = await deps.rpc.call<WorkspaceListResult>("workspace/list", params);
     return result.workspaces;
+  };
+
+  const sessionShow = (sessionId: string, workspace: string): Promise<SessionShow> => {
+    const params: SessionIdParams = { session_id: sessionId, workspace, origin };
+    return deps.rpc.call<SessionShow>("session/show", params);
+  };
+
+  const applyControl = async (sessionId: string, kind: ControlKind, value: string): Promise<string> => {
+    if (kind === "mode" && !MODES.includes(value)) throw new Error("用法：/mode build 或 /mode plan");
+    const control: ControlOp = kind === "model" ? { set_model: value }
+      : kind === "effort" ? { set_effort: value }
+      : { set_mode: value as "build" | "plan" };
+    const params: ControlApplyParams = { session_id: sessionId, control, origin };
+    return (await deps.rpc.call<ControlApplyResult>("control/apply", params)).report;
+  };
+
+  const choiceCard = async (kind: ControlKind, sessionId: string, workspace: string) => {
+    const show = await sessionShow(sessionId, workspace);
+    if (kind === "mode") {
+      return deps.cards.choice({
+        kind,
+        title: "praxis · 模式",
+        current: show.mode,
+        options: MODES.map((value) => ({ label: value, value })),
+      });
+    }
+    if (kind === "effort") {
+      return deps.cards.choice({
+        kind,
+        title: "praxis · effort",
+        current: show.effort,
+        options: EFFORTS.map((value) => ({ label: value, value })),
+      });
+    }
+    return modelCard(sessionId, workspace, "");
+  };
+
+  const listModels = (workspace: string): Promise<ModelsListResult> => {
+    const params: ModelsListParams = { workspace, origin };
+    return deps.rpc.call<ModelsListResult>("models/list", params);
+  };
+
+  /** page 省略时打开含当前模型的那一页。 */
+  const modelCard = async (sessionId: string, workspace: string, filter: string, page?: number) => {
+    const [show, list] = await Promise.all([sessionShow(sessionId, workspace), listModels(workspace)]);
+    const current = show.model ?? list.current;
+    const models = filterModels(list.models, filter);
+    const { items, page: at, pages } = pageOf(models, MODEL_PAGE_SIZE, page ?? Math.floor(Math.max(models.findIndex((m) => m.key === current), 0) / MODEL_PAGE_SIZE));
+    return deps.cards.choice({
+      kind: "model",
+      title: "praxis · 模型",
+      current,
+      options: items.map((model) => ({ label: model.key, value: model.key })),
+      pager: { page: at, pages, filter },
+    });
   };
 
   const resolveBinding = async (chatId: string): Promise<ChatBinding | null> => {
@@ -300,7 +368,31 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (command.kind === "status") {
         const params: DaemonStatusParams = { origin };
         const status = await deps.rpc.call<DaemonStatusResult>("daemon/status", params);
-        await deps.feishu.sendCard(incoming.chatId, deps.cards.status(status));
+        const show = binding && sessionId ? await sessionShow(sessionId, binding.workspace) : undefined;
+        await deps.feishu.sendCard(incoming.chatId, deps.cards.status(status, show));
+        return;
+      }
+      if (command.kind === "control") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。先发一条普通消息。");
+          return;
+        }
+        if (command.field === "model" && command.value) {
+          const { models } = await listModels(binding.workspace);
+          if (!models.some((m) => m.key === command.value || m.id === command.value)) {
+            if (filterModels(models, command.value).length === 0) {
+              await tell(incoming.chatId, `没有匹配“${command.value}”的模型。`);
+              return;
+            }
+            await deps.feishu.sendCard(incoming.chatId, await modelCard(sessionId, binding.workspace, command.value, 0));
+            return;
+          }
+        }
+        if (command.value) {
+          await tell(incoming.chatId, await applyControl(sessionId, command.field, command.value));
+          return;
+        }
+        await deps.feishu.sendCard(incoming.chatId, await choiceCard(command.field, sessionId, binding.workspace));
         return;
       }
       if (command.kind === "workspace") {
@@ -425,6 +517,22 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await deps.feishu.updateCard(incoming.messageId, deps.cards.workspaceSwitched(action.workspace));
         return { toast: { type: "success", content: `已切换到 ${workspaceName(action.workspace)}` } };
       }
+      if (action.action === "model_page") {
+        const binding = state.sessions[incoming.chatId];
+        if (!binding?.session_id) return { toast: { type: "info", content: "还没有会话" } };
+        await deps.feishu.updateCard(
+          incoming.messageId,
+          await modelCard(binding.session_id, binding.workspace, action.filter, action.page),
+        );
+        return { toast: { type: "info", content: `第 ${action.page + 1} 页` } };
+      }
+      if (action.action === "set_control") {
+        const sessionId = state.sessions[incoming.chatId]?.session_id;
+        if (!sessionId) return { toast: { type: "info", content: "还没有会话" } };
+        const report = await applyControl(sessionId, action.kind, action.value);
+        await deps.feishu.updateCard(incoming.messageId, deps.cards.decisionDone("praxis · 已设置", report));
+        return { toast: { type: "success", content: report } };
+      }
       const params: DecisionAnswerParams = {
         session_id: action.sessionId,
         decision_id: action.decisionId,
@@ -474,6 +582,7 @@ type Command =
   | { kind: "help" }
   | { kind: "status" }
   | { kind: "workspace" }
+  | { kind: "control"; field: ControlKind; value: string }
   | { kind: "cancel" }
   | { kind: "steer"; text: string }
   | { kind: "redirect"; text: string }
@@ -485,6 +594,8 @@ function parseCommand(raw: string): Command {
   if (text === "/help") return { kind: "help" };
   if (text === "/status") return { kind: "status" };
   if (text === "/workspace") return { kind: "workspace" };
+  const control = /^\/(model|mode|effort)(?:\s+(\S.*))?$/s.exec(text);
+  if (control) return { kind: "control", field: control[1] as ControlKind, value: control[2] ?? "" };
   if (text === "/cancel") return { kind: "cancel" };
   if (text === "/refine" || text.startsWith("/refine ")) return { kind: "refine" };
   if (text === "/steer" || (text.startsWith("/steer") && /\s/.test(text.charAt("/steer".length)))) {
@@ -494,6 +605,18 @@ function parseCommand(raw: string): Command {
     return { kind: "redirect", text: text.slice("/redirect".length).trim() };
   }
   return { kind: "message", text: raw };
+}
+
+export function filterModels<T extends { key: string; id: string }>(models: T[], filter: string): T[] {
+  const needle = filter.toLowerCase();
+  return models.filter((m) => m.key.toLowerCase().includes(needle) || m.id.toLowerCase().includes(needle));
+}
+
+/** 取第 page 页（越界或负数时夹到有效范围）。 */
+export function pageOf<T>(items: T[], size: number, page: number): { items: T[]; page: number; pages: number } {
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const at = Math.min(Math.max(page, 0), pages - 1);
+  return { items: items.slice(at * size, (at + 1) * size), page: at, pages };
 }
 
 function payloadRecord(payload: unknown): Record<string, unknown> {

@@ -4,7 +4,7 @@ import type { FeishuPort, Store } from "../server/contracts.js";
 import { emptyState } from "../server/contracts.js";
 import type { RpcClient } from "../server/rpc.js";
 import { RpcCallError } from "../server/rpc.js";
-import { createSession } from "../server/session.js";
+import { createSession, filterModels, pageOf } from "../server/session.js";
 import type { DaemonStatusResult, WatchNotification } from "../server/rpc-types.js";
 
 function memoryStore(): Store & { state: ReturnType<typeof emptyState> } {
@@ -518,5 +518,95 @@ describe("session", () => {
     expect(card).toContain("选好后再发一次");
     expect(card).toContain("/tmp/a");
     expect(card).toContain("/tmp/b");
+  });
+
+  describe("model / mode / effort", () => {
+    const models = Array.from({ length: 25 }, (_, i) => ({ key: `m${String(i).padStart(2, "0")}`, id: `Vendor/Model-${i}` }));
+    const handlers = {
+      "models/list": () => ({ current: "m00", models }),
+      "session/show": () => ({ model: "m12", effort: "high", mode: "build" }),
+      "control/apply": () => ({ report: "ok" }),
+    };
+    const bound = async () => {
+      const ctx = await setup(handlers);
+      await ctx.session.handleText({ messageId: "om_1", chatId: "oc", text: "hi" });
+      return ctx;
+    };
+    const text = (ctx: Awaited<ReturnType<typeof bound>>) => JSON.stringify(ctx.feishu.cards.at(-1));
+
+    test("slicing and filter helpers", () => {
+      expect(pageOf([1, 2, 3, 4, 5], 2, 2)).toEqual({ items: [5], page: 2, pages: 3 });
+      expect(pageOf([1, 2, 3], 2, 9).page).toBe(1);
+      expect(pageOf([], 2, 0)).toEqual({ items: [], page: 0, pages: 1 });
+      expect(filterModels(models, "VENDOR/model-2").map((m) => m.key)).toEqual(
+        ["m02", ...Array.from({ length: 5 }, (_, i) => `m${20 + i}`)],
+      );
+    });
+
+    test("/model opens on the page of the current model and pages update the same card", async () => {
+      const ctx = await bound();
+      await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/model" });
+      const first = text(ctx);
+      expect(first).toContain("第 2/3 页");
+      expect(first).toContain('"value":"m10"');
+      expect(first).toContain('"value":"m19"');
+      expect(first).not.toContain('"value":"m09"');
+      expect(ctx.rpc.calls.find((c) => c.method === "models/list")?.params).toEqual({ workspace: "/tmp/ws", origin });
+
+      await ctx.session.handleCardAction({
+        messageId: "om_card",
+        chatId: "oc",
+        action: { action: "model_page", page: 2, filter: "" },
+      });
+      expect(ctx.feishu.updates.at(-1)?.messageId).toBe("om_card");
+      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).toContain("第 3/3 页");
+    });
+
+    test("/model <text> filters, an exact id sets directly", async () => {
+      const ctx = await bound();
+      await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/model model-2" });
+      expect(text(ctx)).not.toContain("下一页");
+      expect(text(ctx)).toContain('"value":"m02"');
+      expect(text(ctx)).not.toContain('"value":"m03"');
+      await ctx.session.handleText({ messageId: "om_3", chatId: "oc", text: "/model nothing" });
+      expect(ctx.feishu.texts.at(-1)).toContain("没有匹配");
+
+      await ctx.session.handleText({ messageId: "om_4", chatId: "oc", text: "/model m03" });
+      expect(ctx.rpc.calls.find((c) => c.method === "control/apply")?.params).toEqual({
+        session_id: "sess-1",
+        control: { set_model: "m03" },
+        origin,
+      });
+    });
+
+    test("/mode, /effort send control/apply; buttons set the value", async () => {
+      const ctx = await bound();
+      await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/mode plan" });
+      await ctx.session.handleText({ messageId: "om_3", chatId: "oc", text: "/effort low" });
+      await ctx.session.handleCardAction({
+        messageId: "om_card",
+        chatId: "oc",
+        action: { action: "set_control", kind: "model", value: "m05" },
+      });
+      const applied = ctx.rpc.calls.filter((c) => c.method === "control/apply").map((c) => (c.params as { control: unknown }).control);
+      expect(applied).toEqual([{ set_mode: "plan" }, { set_effort: "low" }, { set_model: "m05" }]);
+
+      await ctx.session.handleText({ messageId: "om_4", chatId: "oc", text: "/mode" });
+      expect(text(ctx)).toContain("build");
+      await ctx.session.handleText({ messageId: "om_5", chatId: "oc", text: "/effort" });
+      expect(text(ctx)).toContain("xhigh");
+    });
+
+    test("/status shows the session's model, mode and effort", async () => {
+      const ctx = await setup({ ...handlers, "daemon/status": () => (({
+        pid: 1, version: "0", build: "b", build_match: true, started_at: 1, uptime_ms: 1, busy_ms: 1,
+        process: { resident_bytes: 1, virtual_bytes: 1, cpu_time_ms: 1, cpu_percent: 1, children: { count: 0 } },
+        counts: { workspaces: 1, trusted_projects: 1, sessions_loaded: 1, sessions_running: 0, sessions_auto: 0, sessions_waiting: 0, schedules_pending: 0, subscribers: 0 },
+        usage: [], sessions: [],
+      })) });
+      await ctx.session.handleText({ messageId: "om_1", chatId: "oc", text: "hi" });
+      await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/status" });
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("模型 m12 · 模式 build · effort high");
+    });
   });
 });

@@ -1,6 +1,6 @@
 // 飞书 bridge 和 Praxis Daemon 之间的边界。
 // 回合是否在进行由 events/watch 决定，这里不保存本地消息队列。
-import type { DaemonStatusResult, ImageInput } from "./rpc-types.js";
+import type { DaemonStatusResult, ImageInput, Mode } from "./rpc-types.js";
 
 export interface FeishuChannel {
   port: FeishuPort;
@@ -84,7 +84,30 @@ export interface CardBuilders {
   }): FeishuCard;
   workspaceSwitched(workspace: string): FeishuCard;
   help(): FeishuCard;
-  status(input: DaemonStatusResult): FeishuCard;
+  status(input: DaemonStatusResult, show?: SessionShow): FeishuCard;
+  /** 模型 / 模式 / effort 的选择卡：每个选项一个按钮，当前项为主按钮。 */
+  choice(input: {
+    kind: ControlKind;
+    title: string;
+    current: string | null;
+    options: Array<{ label: string; value: string }>;
+    pager?: { page: number; pages: number; filter: string };
+  }): FeishuCard;
+}
+
+export type ControlKind = "model" | "mode" | "effort";
+
+/** `session/show` 里本 bridge 用到的字段。 */
+export interface SessionShow {
+  model: string | null;
+  effort: string | null;
+  mode: Mode;
+}
+
+/** `models/list` 里本 bridge 用到的字段。 */
+export interface ModelsListResult {
+  current: string | null;
+  models: Array<{ key: string; id: string }>;
 }
 
 /** 一道 `question` 决定里的题。没有 options 时是多行文本。 */
@@ -100,7 +123,9 @@ export type CardAction =
   | { action: "cancel"; sessionId: string; turnId: string }
   | { action: "reply_refresh"; turnId: string }
   | { action: "reply_live"; live: boolean }
-  | { action: "select_workspace"; workspace: string };
+  | { action: "select_workspace"; workspace: string }
+  | { action: "set_control"; kind: ControlKind; value: string }
+  | { action: "model_page"; page: number; filter: string };
 
 export interface IncomingText {
   messageId: string;

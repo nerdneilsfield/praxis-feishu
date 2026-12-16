@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import type { CardBuilders, DecisionQuestion, FeishuCard, ReplyStatus } from "./contracts.js";
+import type { CardBuilders, DecisionQuestion, FeishuCard, ReplyStatus, SessionShow } from "./contracts.js";
 import { excerpt } from "./history.js";
 import type { DaemonStatusResult } from "./rpc-types.js";
 
@@ -184,7 +184,7 @@ function statusTime(ms: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function statusCard(input: DaemonStatusResult): FeishuCard {
+function statusCard(input: DaemonStatusResult, show?: SessionShow): FeishuCard {
   const { process: proc, counts } = input;
   const sessions = input.sessions.length === 0
     ? ["（无）"]
@@ -196,6 +196,7 @@ function statusCard(input: DaemonStatusResult): FeishuCard {
       return `- ${title} · ${session.busy ? "运行中" : "空闲"} · ${session.subscribers} 订阅${turn}`;
     });
   const lines = [
+    ...(show ? [`当前会话：模型 ${show.model ?? "默认"} · 模式 ${show.mode} · effort ${show.effort ?? "默认"}`, ""] : []),
     `进程：运行 ${statusDuration(input.uptime_ms)} · 内存 ${statusBytes(proc.resident_bytes)} · CPU ${proc.cpu_percent.toFixed(1)}% · 子进程 ${proc.children.count} 个`,
     `启动 ${statusTime(input.started_at)} · 活跃 ${statusDuration(input.busy_ms)}`,
     "",
@@ -280,8 +281,26 @@ export function createCardBuilders(): CardBuilders {
       ]);
     },
 
-    status(input) {
-      return statusCard(input);
+    status(input, show) {
+      return statusCard(input, show);
+    },
+
+    choice(input) {
+      const { pager } = input;
+      const elements: Array<Record<string, unknown>> = [md(`当前：**${input.current ?? "默认"}**${pager?.filter ? ` · 筛选：\`${pager.filter}\`` : ""}`)];
+      for (const option of input.options) {
+        elements.push(button(
+          option.label,
+          { action: "set_control", kind: input.kind, value: option.value },
+          option.value === input.current ? "primary" : "default",
+        ));
+      }
+      if (pager && pager.pages > 1) {
+        elements.push(md(`第 ${pager.page + 1}/${pager.pages} 页`));
+        if (pager.page > 0) elements.push(button("上一页", { action: "model_page", page: pager.page - 1, filter: pager.filter }));
+        if (pager.page < pager.pages - 1) elements.push(button("下一页", { action: "model_page", page: pager.page + 1, filter: pager.filter }));
+      }
+      return card(input.title, "grey", elements);
     },
 
     help() {
@@ -292,6 +311,9 @@ export function createCardBuilders(): CardBuilders {
           "`/steer 内容`：插入当前回合；没有进行中的回合时只留下，不开始新回合。",
           "`/redirect 内容`：改道当前回合。空闲时无效。",
           "`/cancel`：取消当前回合。",
+          "`/model [名称]`：不带名称时列出可用模型并点选；带名称直接切换。需要 `control` 权限。",
+          "`/mode [build|plan]`：查看或切换模式。需要 `control` 权限。",
+          "`/effort [级别]`：查看或切换推理 effort。需要 `control` 权限。",
           "`/status`：查看 Daemon 运行状态与用量。",
           "`/refine`：整理项目记忆。写入前会发确认卡片。",
           "`/help`：这条说明。",

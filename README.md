@@ -46,9 +46,9 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `daemon/status` |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `daemon/status`, `session/show`, `models/list` |
 | `message` | a message turn, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
-| `control` | `/refine` (`turn/start` with a non-message turn) |
+| `control` | `/refine` (`turn/start` with a non-message turn), `/model`, `/mode`, `/effort` (`control/apply`) |
 | `decide` | `decision/answer` |
 
 ## Environment
@@ -77,7 +77,7 @@ The Feishu app needs the bot capability and a long connection. This process open
 
 ## Chat
 
-Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message. `/workspace` sends a card of trusted workspaces so you can choose or switch the workspace for this chat (resetting its active session). When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/status` calls `daemon/status` with the bridge origin and replies with a card showing the process start time, active turn time, memory and CPU, counts, active sessions, and the usage table by window. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/help` shows these commands.
+Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message. `/workspace` sends a card of trusted workspaces so you can choose or switch the workspace for this chat (resetting its active session). When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/status` calls `daemon/status` with the bridge origin and replies with a card showing the process start time, active turn time, memory and CPU, counts, active sessions, and the usage table by window. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/model` lists the models from `models/list` as a card of 10 per page (previous/next buttons update the same card, and it opens on the page of the current model); tapping one calls `control/apply` with `set_model`. `/model <id>` sets that model when it is an exact key or id; any other text filters the list by case-insensitive substring of key or id. `/mode` and `/effort` without an argument show the current value (from `session/show`) and one button per value; `/mode build|plan` and `/effort none|minimal|low|medium|high|xhigh|max` set it directly. All three need a bound session and the `control` permission; a daemon error such as `denied` is sent back as text. `/status` also shows the session's model, mode and effort. `/help` shows these commands.
 
 `client_msg_id` is the Feishu `message_id`. `origin` is `{"channel":"feishu","user":"<owner open_id>"}`. The first decision answer wins. A later click updates the card.
 
