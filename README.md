@@ -20,7 +20,7 @@ One version, with the same number in the tag and the file name:
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
 ```
 
-0.3.2 needs Praxis 0.3.2 or later, which adds `workspace/list`. Receiving images and `/status` need a Praxis daemon that supports `images` and the detailed `daemon/status` result (Praxis 0.4.0). When upgrading from 0.3.1, delete the old state file (default `~/.praxis-feishu/state.json`); this version stores a different format and refuses the old one.
+Requires Praxis 0.4. The bridge uses `workspace/list`, `images` in a message, the detailed `daemon/status` result, `models/list` and `control/apply`, which the 0.4 daemon provides. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
 
 ## Daemon configuration
 
@@ -77,7 +77,24 @@ The Feishu app needs the bot capability and a long connection. This process open
 
 ## Chat
 
-Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message. `/workspace` sends a card of trusted workspaces so you can choose or switch the workspace for this chat (resetting its active session). When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first. `/steer` calls `inbox/steer` and does not start a turn when the daemon keeps the message. `/redirect` is refused here when this chat has no open turn. `/cancel` calls `turn/cancel`. `/status` calls `daemon/status` with the bridge origin and replies with a card showing the process start time, active turn time, memory and CPU, counts, active sessions, and the usage table by window. `/refine` asks the daemon to tidy project memory and posts a confirm card before a write. `/model` lists the models from `models/list` as a card of 10 per page (previous/next buttons update the same card, and it opens on the page of the current model); tapping one calls `control/apply` with `set_model`. `/model <id>` sets that model when it is an exact key or id; any other text filters the list by case-insensitive substring of key or id. `/mode` and `/effort` without an argument show the current value (from `session/show`) and one button per value; `/mode build|plan` and `/effort none|minimal|low|medium|high|xhigh|max` set it directly. All three need a bound session and the `control` permission; a daemon error such as `denied` is sent back as text. `/status` also shows the session's model, mode and effort. `/help` shows these commands.
+Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message.
+
+When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first.
+
+| Command | What it does |
+| --- | --- |
+| `/workspace` | Sends a card of trusted workspaces to choose or switch the workspace for this chat (resets its active session). |
+| `/model [text]` | Lists the models from `models/list` as a card of 10 per page. Previous/next buttons update the same card, and it opens on the page of the current model. Tapping one calls `control/apply` with `set_model`. `/model <id>` sets that model when the text is an exact key or id; any other text filters the list by case-insensitive substring of key or id. |
+| `/mode [build\|plan]` | Without an argument, shows the current mode (from `session/show`) and one button per value. With an argument, sets it. |
+| `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | Same as `/mode`, for the reasoning effort. |
+| `/status` | Calls `daemon/status` with the bridge origin and replies with a card: process start time, active turn time, memory and CPU, counts, active sessions, the usage table by window, and the session's model, mode and effort. |
+| `/steer <text>` | Calls `inbox/steer`; does not start a turn when the daemon keeps the message. |
+| `/redirect <text>` | Calls `inbox/redirect`; refused here when this chat has no open turn. |
+| `/cancel` | Calls `turn/cancel`. |
+| `/refine` | Asks the daemon to tidy project memory and posts a confirm card before a write. |
+| `/help` | Shows these commands. |
+
+`/model`, `/mode` and `/effort` need a bound session and the `control` permission; a daemon error such as `denied` is sent back as text.
 
 `client_msg_id` is the Feishu `message_id`. `origin` is `{"channel":"feishu","user":"<owner open_id>"}`. The first decision answer wins. A later click updates the card.
 
@@ -86,3 +103,13 @@ Reply cards update at most once a second while text arrives, then once more when
 A running reply card has 刷新 (Refresh), a toggle between live and manual refresh, and Cancel. In manual mode the card is written only when the turn starts, when you press Refresh or the toggle, and when the turn ends; text that arrives in between is kept and shown on the next refresh. The mode applies to every reply card and later turns, and is saved in the state file. Pressing Refresh on a card whose turn has ended answers that the card already shows the final content.
 
 The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, session_id }`, and the reply-card refresh mode. An older file is refused and is not migrated.
+
+## Development
+
+`server/rpc-types.ts` is generated from the daemon's JSON Schema. After upgrading Praxis, regenerate it with the new binary:
+
+```bash
+PRAXIS=/path/to/praxis npm run generate:types
+```
+
+The script runs `praxis daemon schema` (the `praxis` on `PATH` when `PRAXIS` is unset). Do not edit the generated file by hand.

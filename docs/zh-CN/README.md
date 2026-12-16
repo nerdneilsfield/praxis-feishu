@@ -18,7 +18,7 @@ npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/d
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<版本>/praxis-feishu-<版本>.tgz
 ```
 
-0.3.2 需要 Praxis 0.3.2 或更新版本，`workspace/list` 是在 Praxis 0.3.2 加入的。接收图片和 `/status` 需要支持 `images` 与详细 `daemon/status` 的 Praxis（0.4.0）。从 0.3.1 升级时，先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`）。这一版的状态文件格式变了，旧文件会被拒绝。
+需要 Praxis 0.4。本 bridge 用到 `workspace/list`、消息里的 `images`、详细的 `daemon/status`、`models/list` 和 `control/apply`，0.4 的 Daemon 都提供。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
 
 ## Daemon 配置
 
@@ -75,7 +75,24 @@ allow = ["read", "message", "control", "decide"]
 
 ## 聊天
 
-空闲时，普通文字或图片开始一个回合；已有回合时调用 `inbox/queue`。图片消息或带图的富文本消息会从飞书下载图片资源，随消息以 `images` 发送；没有其他文字的纯图片消息会附带 `请看这张图片。`，因为 Praxis 拒绝空消息。`/workspace` 发出一张已信任工作区选择卡，点击后切换当前聊天绑定的工作区并清空会话。未绑定时收到普通文字：只有一个已信任工作区时会直接绑定并继续；有多个时回复选择卡并提示“选好后再发一次”（该消息不发给 Daemon）；没有时提示先在电脑上运行 `praxis trust allow`。`/steer` 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。这个聊天没有进行中的回合时，`/redirect` 在本地被拒绝。`/cancel` 调用 `turn/cancel`。`/status` 带 bridge 的 `origin` 调用 `daemon/status`，回复一张卡片，显示进程启动时间、活跃时长、内存、CPU、计数、活跃会话和各窗口用量表。`/refine` 让 Daemon 整理项目记忆，写入前先发确认卡。`/model` 用 `models/list` 的结果发一张模型卡，每页 10 个，“上一页/下一页”在同一张卡上翻页，首次打开时停在当前模型所在的页；点一个模型调用 `control/apply` 的 `set_model`。`/model <id>` 在文字恰好等于某个模型的 key 或 id 时直接切换，否则按 key 或 id 的子串（不区分大小写）筛选后显示卡片。`/mode`、`/effort` 不带参数时用 `session/show` 显示当前值并给每个取值一个按钮；`/mode build|plan`、`/effort none|minimal|low|medium|high|xhigh|max` 直接设置。三者都需要已有会话和 `control` 权限，Daemon 的错误（如 `denied`）原样回复为文字。`/status` 也显示会话的模型、模式和 effort。`/help` 列出这些命令。
+空闲时，普通文字或图片开始一个回合；已有回合时调用 `inbox/queue`。图片消息或带图的富文本消息会从飞书下载图片资源，随消息以 `images` 发送；没有其他文字的纯图片消息会附带 `请看这张图片。`，因为 Praxis 拒绝空消息。
+
+未绑定工作区的聊天收到普通文字时：只有一个已信任工作区会直接绑定并继续；有多个时回复选择卡并提示“选好后再发一次”（该消息不发给 Daemon）；没有时提示先在电脑上运行 `praxis trust allow`。
+
+| 命令 | 作用 |
+| --- | --- |
+| `/workspace` | 发出已信任工作区的选择卡，点击后切换当前聊天绑定的工作区并清空会话。 |
+| `/model [文字]` | 用 `models/list` 的结果发一张模型卡，每页 10 个，“上一页/下一页”在同一张卡上翻页，首次打开时停在当前模型所在的页；点一个模型调用 `control/apply` 的 `set_model`。`/model <id>` 在文字恰好等于某个模型的 key 或 id 时直接切换，否则按 key 或 id 的子串（不区分大小写）筛选后显示卡片。 |
+| `/mode [build\|plan]` | 不带参数时用 `session/show` 显示当前模式，并给每个取值一个按钮；带参数直接设置。 |
+| `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | 同 `/mode`，用于推理 effort。 |
+| `/status` | 带 bridge 的 `origin` 调用 `daemon/status`，回复一张卡片：进程启动时间、活跃时长、内存、CPU、计数、活跃会话、各窗口用量表，以及会话的模型、模式和 effort。 |
+| `/steer <文字>` | 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。 |
+| `/redirect <文字>` | 调用 `inbox/redirect`；这个聊天没有进行中的回合时在本地被拒绝。 |
+| `/cancel` | 调用 `turn/cancel`。 |
+| `/refine` | 让 Daemon 整理项目记忆，写入前先发确认卡。 |
+| `/help` | 列出这些命令。 |
+
+`/model`、`/mode`、`/effort` 都需要已有会话和 `control` 权限，Daemon 的错误（如 `denied`）原样回复为文字。
 
 `client_msg_id` 是飞书的 `message_id`。`origin` 是 `{"channel":"feishu","user":"<owner open_id>"}`。写入确认先到的回答生效。之后再点，卡片改成已经有人回答。
 
@@ -84,3 +101,13 @@ allow = ["read", "message", "control", "decide"]
 进行中的回复卡有“刷新”、“改为手动刷新”/“改为实时刷新”和“取消”三个按钮。手动刷新时，卡只在回合开始、点“刷新”或切换模式、回合结束时更新；期间收到的文字先留着，下次刷新时一并显示。这个模式对所有回复卡和之后的回合生效，并保存在状态文件里。在已结束的回合的卡上点“刷新”，会提示卡上已经是最终内容。
 
 状态文件是版本 5，保存 watch 游标、`chat_id` 到 `{ workspace, session_id }` 的对应和回复卡的刷新模式。更旧的文件会被拒绝，不迁移。
+
+## 开发
+
+`server/rpc-types.ts` 由 Daemon 的 JSON Schema 生成。升级 Praxis 后，用新的二进制重新生成：
+
+```bash
+PRAXIS=/path/to/praxis npm run generate:types
+```
+
+脚本执行 `praxis daemon schema`（未设置 `PRAXIS` 时用 `PATH` 上的 `praxis`）。不要手改生成的文件。
