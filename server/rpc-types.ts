@@ -77,7 +77,10 @@ set_todo: TodoInput[]
 } | {
 set_mode: Mode
 } | {
-set_sandbox: SandboxMode
+set_permissions: {
+sandbox: SandboxMode
+approval: Approval
+}
 })
 /**
  * One entry a caller supplies to `SetTodo` or `praxis.todo.set`: a plain
@@ -90,6 +93,7 @@ export type TodoInput = (string | {
 id?: (number | null)
 text?: string
 status?: (string | null)
+phase?: (string | null)
 })
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -101,6 +105,13 @@ export type Mode = ("build" | "plan")
  * via the `definition` "SandboxMode".
  */
 export type SandboxMode = ("off" | "workspace-write" | "read-only")
+/**
+ * Whether the model may ask to run one program outside the sandbox.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "Approval".
+ */
+export type Approval = ("on-request" | "never")
 /**
  * Execution state of a session.
  * 
@@ -114,7 +125,7 @@ export type SessionRunState = ("running" | "idle")
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TrustStatusKind".
  */
-export type TrustStatusKind = ("trusted" | "untrusted" | "unset")
+export type TrustStatusKind = ("trusted" | "untrusted" | "unset" | "changed")
 /**
  * Status of `workspace/diff`.
  * 
@@ -349,7 +360,7 @@ cpu_time_ms: number
  */
 export interface DaemonCounts {
 /**
- * Distinct projects of the sessions loaded in the daemon.
+ * Distinct workspaces of the sessions loaded in the daemon.
  */
 workspaces: number
 /**
@@ -706,6 +717,31 @@ export interface SessionRevertResult {
 text: string
 }
 /**
+ * Parameters for `session/fork`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionForkParams".
+ */
+export interface SessionForkParams {
+session_id: string
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+/**
+ * Send this as the first message of the fork.
+ */
+prompt?: (string | null)
+/**
+ * Name the fork.
+ */
+name?: (string | null)
+/**
+ * The model of `session_id` forks itself: the fork stays controllable by
+ * it and a prompt is delivered as an agent message.
+ */
+by_model?: boolean
+}
+/**
  * Result for `session/fork`.
  * 
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -713,6 +749,26 @@ text: string
  */
 export interface SessionForkResult {
 session_id: string
+}
+/**
+ * Parameters for `session/enqueue`: queue a refine or distill turn behind
+ * the active turn of a session.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionEnqueueParams".
+ */
+export interface SessionEnqueueParams {
+session_id: string
+op: TurnOp
+}
+/**
+ * Empty acknowledgment result.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "EmptyResult".
+ */
+export interface EmptyResult {
+
 }
 /**
  * Parameters for `session/btw`.
@@ -882,7 +938,8 @@ payload: unknown
 export interface SessionBlobParams {
 session_id: string
 /**
- * The `sha256` of an image a `user_message` of the session refers to.
+ * The `sha256` of an image an event of the session refers to; a queued
+ * message's images work before delivery too.
  */
 sha256: string
 origin?: (Origin | null)
@@ -946,6 +1003,10 @@ origin?: (Origin | null)
  */
 export interface WorkspaceTrustResult {
 trust: TrustStatusKind
+/**
+ * The project root the decision is recorded for.
+ */
+root: string
 }
 /**
  * Parameters for `workspace/diff`.
@@ -1161,15 +1222,6 @@ session_id: string
 watch?: (string | null)
 target?: (string | null)
 origin?: (Origin | null)
-}
-/**
- * Empty acknowledgment result.
- * 
- * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "EmptyResult".
- */
-export interface EmptyResult {
-
 }
 /**
  * Parameters for `agent/spawn`.
