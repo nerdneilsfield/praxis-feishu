@@ -18,6 +18,8 @@ npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/d
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<版本>/praxis-feishu-<版本>.tgz
 ```
 
+0.3.2 需要 Praxis 0.3.2 或更新版本，`workspace/list` 是在 Praxis 0.3.2 加入的。从 0.3.1 升级时，先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`）。这一版的状态文件格式变了，旧文件会被拒绝。
+
 ## Daemon 配置
 
 `[[bridge]]` 和 `[[remote]]` 只从 Daemon 自己的配置读取：`--config`、`PRAXIS_CONFIG`，或默认路径。Daemon 启动时读一次。改完要重启。

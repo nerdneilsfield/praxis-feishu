@@ -20,6 +20,8 @@ One version, with the same number in the tag and the file name:
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
 ```
 
+0.3.2 needs Praxis 0.3.2 or later, which adds `workspace/list`. When upgrading from 0.3.1, delete the old state file (default `~/.praxis-feishu/state.json`); this version stores a different format and refuses the old one.
+
 ## Daemon configuration
 
 `[[bridge]]` and `[[remote]]` are read from the daemon's own configuration (`--config`, `PRAXIS_CONFIG`, or the default path). The daemon reads them once at start. Restart it after a change.
