@@ -946,4 +946,62 @@ describe("session", () => {
     expect(store2.state.cursor).toBe(0);
     await session2.close();
   });
+
+  test("delivers buffered early events even if another bound session advances state.cursor", async () => {
+    let releaseTurnStart!: () => void;
+    const rpc = fakeRpc({
+      "turn/start": () =>
+        new Promise((resolve) => {
+          releaseTurnStart = () =>
+            resolve({ session_id: "sess-a", turn_id: "turn-a", duplicate: false });
+        }),
+    });
+    const feishu = recordingFeishu();
+    const store = memoryStore();
+    store.state.sessions["oc_a"] = { workspace: "/tmp/ws", session_id: null };
+    store.state.sessions["oc_b"] = { workspace: "/tmp/ws", session_id: "sess-b" };
+    const session = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: rpc.client,
+      feishu: feishu.port,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session.startup();
+
+    const turnPromise = session.handleText({ messageId: "om_1", chatId: "oc_a", text: "go" });
+    await waitFor(() => typeof releaseTurnStart === "function");
+
+    // Event for unbound session A (cursor 100) enters early; bound session B (cursor 101) advances state.cursor.
+    rpc.emit({
+      type: "event",
+      cursor: 100,
+      session_id: "sess-a",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "turn-a",
+      kind: "decision_opened",
+      payload: { decision_id: "d100", kind: "write", summary: "write", paths: ["a"], diff: "" },
+    });
+    rpc.emit({
+      type: "event",
+      cursor: 101,
+      session_id: "sess-b",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "turn-b",
+      kind: "turn_finished",
+      payload: { text: "b done" },
+    });
+    await waitFor(() => store.state.cursor === 101);
+
+    releaseTurnStart();
+    await turnPromise;
+    expect(feishu.cards.some((card) => JSON.stringify(card).includes("d100"))).toBe(true);
+    expect(store.state.cursor).toBe(101);
+    await session.close();
+  });
 });

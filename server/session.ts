@@ -333,7 +333,6 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const run = watchChain.then(async () => {
       try {
         for (const note of list) {
-          if (note.cursor <= state.cursor) continue;
           await applyWatch(chatId, note);
           await advanceCursor(note.cursor);
         }
