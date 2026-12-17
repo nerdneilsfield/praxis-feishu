@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository. `CLAUDE.md` points here; 
 
 ## What this project is
 
-praxis-feishu is a Feishu/Lark client for a [Praxis](https://github.com/nerdneilsfield/praxis) daemon. One owner talks to it in a private chat. The process keeps the Feishu long connection and speaks JSON-RPC 2.0 to the daemon: NDJSON on `state/daemon.sock`, or the stdio of `ssh -T -- HOST` loading user env files (`~/.profile`, `~/.local/bin/env`, `~/.cargo/env`) and running `praxis daemon proxy` via the remote login shell (with interactive fallback for bash/zsh).
+praxis-feishu is a Feishu/Lark client for a [Praxis](https://github.com/nerdneilsfield/praxis) daemon. One owner talks to it in a private chat. The process keeps the Feishu long connection and speaks JSON-RPC 2.0 to the daemon: NDJSON on `state/daemon.sock`, or the stdio of `ssh -T -- HOST` loading POSIX env files (`~/.local/bin/env`, `~/.cargo/env`) and running `praxis daemon proxy` via the remote login shell (with interactive fallback for bash/zsh).
 
 It does not poll, diff snapshots, queue messages locally, or decide when a turn ended. The daemon's `events/watch` and `session/subscribe` do that. `client_msg_id` is the Feishu `message_id`. `origin` is `{channel:"feishu", user:<owner open_id>}`. What that origin may do is the daemon's `[[remote]]` table. This process still rejects anyone who is not the configured owner, and it still only serves that owner's private chat.
 

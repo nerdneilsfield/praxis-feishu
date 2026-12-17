@@ -67,7 +67,7 @@ Connection variables are optional. If `PRAXIS_FEISHU_REMOTE` is set, it is used 
 | --- | --- |
 | `PRAXIS_FEISHU_STATE_DIR` | Unix socket `<dir>/daemon.sock`. NDJSON, one JSON-RPC message per line. The first call is `initialize`. |
 | `PRAXIS_FEISHU_SOCKET` | Socket path. Overrides `PRAXIS_FEISHU_STATE_DIR`. Same NDJSON protocol. |
-| `PRAXIS_FEISHU_REMOTE` | `ssh -T -- <host>` loading user env files (`~/.profile`, `~/.local/bin/env`, `~/.cargo/env`) and running `praxis daemon proxy` via the remote login shell (with interactive fallback for bash/zsh). The same NDJSON protocol is the child's stdin and stdout. |
+| `PRAXIS_FEISHU_REMOTE` | `ssh -T -- <host>` loading POSIX env files (`~/.local/bin/env`, `~/.cargo/env`) and running `praxis daemon proxy` via the remote login shell (with interactive fallback for bash/zsh). The same NDJSON protocol is the child's stdin and stdout. |
 
 Optional: `PRAXIS_FEISHU_DOMAIN` (`lark`, or a full URL; omitted means Feishu) and `PRAXIS_FEISHU_STATE_FILE` (default `~/.praxis-feishu/state.json`). The daemon uses the model from its own config. This process does not send `base_url` or `config`.
 

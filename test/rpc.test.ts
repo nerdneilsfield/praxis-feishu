@@ -181,4 +181,45 @@ describe("ndjson rpc", () => {
     rpc2.close();
     expect(drops2).toHaveLength(0);
   });
+
+  test("handles stream.destroy(err) via readline error listener without crashing", async () => {
+    const stream = new PassThrough();
+    const rpc = attachRpc(stream);
+    const drops: Error[] = [];
+    rpc.onDisconnect?.((err) => drops.push(err));
+    const pending = rpc.call("daemon/status");
+    stream.destroy(new Error("boom"));
+    await expect(pending).rejects.toThrow("boom");
+    expect(drops).toHaveLength(1);
+    expect(drops[0]?.message).toBe("boom");
+  });
+
+  test("parses first frame regardless of jsonrpc key order or whitespace", async () => {
+    for (const responseLine of [
+      (id: number) => `{"id":${id},"jsonrpc":"2.0","result":{"protocol":1,"version":"t","build":"b","build_match":true,"pid":1}}`,
+      (id: number) => `prefix banner { "jsonrpc": "2.0", "id": ${id}, "result": {"protocol":1,"version":"t","build":"b","build_match":true,"pid":2} }`,
+    ]) {
+      const stream = new PassThrough();
+      stream.setEncoding("utf8");
+      const rpc = attachRpc(stream);
+      let outgoing = "";
+      const origWrite = stream.write.bind(stream);
+      stream.write = ((chunk: unknown, ...rest: unknown[]) => {
+        outgoing += typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+        while (outgoing.includes("\n")) {
+          const nl = outgoing.indexOf("\n");
+          const line = outgoing.slice(0, nl);
+          outgoing = outgoing.slice(nl + 1);
+          const msg = JSON.parse(line) as { id: number };
+          stream.push("MOTD {not:json}\n");
+          stream.push(`${responseLine(msg.id)}\n`);
+        }
+        return origWrite("", ...(rest as []));
+      }) as typeof stream.write;
+
+      const info = await initializeRpc(rpc, "0.0.0");
+      expect(info.protocol).toBe(1);
+      rpc.close();
+    }
+  });
 });

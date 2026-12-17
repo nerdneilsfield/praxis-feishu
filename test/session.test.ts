@@ -667,4 +667,155 @@ describe("session", () => {
     await session.close();
     expect(second.closed).toBe(true);
   });
+
+  test("reconnect uses new rpc for buffered watch turn_started and closes in-flight pendingRpc", async () => {
+    const first = fakeRpc();
+    const feishu = recordingFeishu();
+    const store = memoryStore();
+    store.state.sessions["oc"] = { workspace: "/tmp/ws", session_id: "sess-1" };
+
+    const secondCalls: Array<{ method: string; params: unknown }> = [];
+    const second: RpcClient = {
+      async call<T>(method: string, params?: unknown): Promise<T> {
+        secondCalls.push({ method, params });
+        if (method === "initialize") {
+          return { protocol: 1, version: "t", build: "b", build_match: true, pid: 2 } as T;
+        }
+        return {} as T;
+      },
+      async subscribe(method, params, onNotification) {
+        secondCalls.push({ method, params });
+        if (method === "events/watch") {
+          // Simulate synchronous delivery of buffered turn_started before subscribe() resolves.
+          onNotification({
+            type: "event",
+            cursor: 10,
+            session_id: "sess-1",
+            workspace: "/tmp/ws",
+            project: "ws",
+            seq: 1,
+            turn_id: "turn-reconnected",
+            kind: "turn_started",
+            payload: {},
+          } satisfies WatchNotification);
+        }
+        return { id: "1", async unsubscribe() {} };
+      },
+      close() {},
+    };
+
+    const session = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: first.client,
+      feishu: feishu.port,
+      cards: createCardBuilders(),
+      version: "0",
+      reconnectDelayMs: 10,
+      reconnect: async () => second,
+    });
+    await session.startup();
+
+    first.disconnect();
+    await waitFor(() =>
+      secondCalls.some((c) => c.method === "session/subscribe")
+      && feishu.cards.length === 1,
+    );
+    expect(first.calls.some((c) => c.method === "session/subscribe")).toBe(false);
+    await session.close();
+
+    // Closing while reconnect is stuck in initialize closes the pending client.
+    let pendingClosed = false;
+    const first2 = fakeRpc();
+    let releaseInit!: () => void;
+    const stuckInit: RpcClient = {
+      call<T>(method: string): Promise<T> {
+        if (method === "initialize") {
+          return new Promise<T>((resolve) => {
+            releaseInit = () => resolve({ protocol: 1, version: "t", build: "b", build_match: true, pid: 3 } as T);
+          });
+        }
+        return Promise.resolve({} as T);
+      },
+      async subscribe() {
+        return { id: "1", async unsubscribe() {} };
+      },
+      close() {
+        pendingClosed = true;
+      },
+    };
+    let startedReconnect = false;
+    const session2 = await createSession({
+      ownerOpenId: "ou_owner",
+      store: memoryStore(),
+      rpc: first2.client,
+      feishu: recordingFeishu().port,
+      cards: createCardBuilders(),
+      version: "0",
+      reconnectDelayMs: 10,
+      reconnect: async () => {
+        startedReconnect = true;
+        return stuckInit;
+      },
+    });
+    await session2.startup();
+    first2.disconnect();
+    await waitFor(() => startedReconnect);
+    await session2.close();
+    expect(pendingClosed).toBe(true);
+    releaseInit();
+  });
+
+  test("does not advance cursor past a failed watch event", async () => {
+    const rpc = fakeRpc();
+    let failFirst = true;
+    const port: FeishuPort = {
+      async sendText() {},
+      async sendCard() {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error("sendCard failed");
+        }
+        return "om_2";
+      },
+      async updateCard() {},
+    };
+    const store = memoryStore();
+    store.state.sessions["oc"] = { workspace: "/tmp/ws", session_id: "sess-1" };
+    const session = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: rpc.client,
+      feishu: port,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session.startup();
+
+    rpc.emit({
+      type: "event",
+      cursor: 41,
+      session_id: "sess-1",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "t1",
+      kind: "decision_opened",
+      payload: { decision_id: "d1", kind: "write", summary: "write", paths: ["a"], diff: "" },
+    });
+    rpc.emit({
+      type: "event",
+      cursor: 42,
+      session_id: "sess-other",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "t2",
+      kind: "turn_finished",
+      payload: { text: "ok" },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(store.state.cursor).toBe(0);
+    await session.close();
+  });
 });

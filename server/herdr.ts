@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import { attachRpc, type RpcClient } from "./rpc.js";
 
 export const REMOTE_PROXY_COMMAND =
-  'exec sh -c \'for f in "$HOME/.profile" "$HOME/.local/bin/env" "$HOME/.cargo/env"; do [ -r "$f" ] && . "$f" >/dev/null 2>&1; done; for d in "$HOME/.local/bin" "$HOME/.cargo/bin" /opt/homebrew/bin /home/linuxbrew/.linuxbrew/bin "$HOME/.linuxbrew/bin" /usr/local/bin; do case ":$PATH:" in *":$d:"*) ;; *) [ -d "$d" ] && PATH="$PATH:$d" ;; esac; done; export PATH; s="${SHELL:-/bin/sh}"; export SHELL="$s"; case "${s##*/}" in bash|zsh) exec "$s" -l -c "command -v praxis >/dev/null 2>&1 || exec \\"\\$SHELL\\" -i -c \\"exec praxis daemon proxy\\"; exec praxis daemon proxy" ;; *) exec "$s" -l -c "exec praxis daemon proxy" ;; esac\'';
+  'exec sh -c \'for f in "$HOME/.local/bin/env" "$HOME/.cargo/env"; do [ -r "$f" ] && . "$f" >/dev/null 2>&1; done; for d in "$HOME/.local/bin" "$HOME/.cargo/bin" /opt/homebrew/bin /home/linuxbrew/.linuxbrew/bin "$HOME/.linuxbrew/bin" /usr/local/bin; do case ":$PATH:" in *":$d:"*) ;; *) [ -d "$d" ] && PATH="$PATH:$d" ;; esac; done; export PATH; s="${SHELL:-/bin/sh}"; export SHELL="$s"; case "${s##*/}" in bash|zsh) exec "$s" -l -c "command -v praxis >/dev/null 2>&1 || exec \\"\\$SHELL\\" -i -c \\"exec praxis daemon proxy\\"; exec praxis daemon proxy" ;; *) exec "$s" -l -c "exec praxis daemon proxy" ;; esac\'';
 
 export function sshProxyArgs(host: string): string[] {
   return ["-T", "--", host, REMOTE_PROXY_COMMAND];

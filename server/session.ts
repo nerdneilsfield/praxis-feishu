@@ -86,15 +86,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const followed = new Set<string>();
   const subs: Array<{ unsubscribe(): Promise<void> }> = [];
   let rpc = deps.rpc;
+  let pendingRpc: RpcClient | null = null;
   let pendingStarts = 0;
   let started = false;
   let connected = true;
   let closing = false;
   let reconnecting = false;
+  let cursorBlocked = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   const initialDelayMs = deps.reconnectDelayMs ?? 1000;
   let delayMs = initialDelayMs;
   let saving: Promise<void> = Promise.resolve();
+  let watchChain: Promise<void> = Promise.resolve();
   const chatChain = new Map<string, Promise<void>>();
 
   const disconnectedMessage = (withRetryHint: boolean): string => {
@@ -296,26 +299,33 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     if (note.type !== "event") return;
     if (note.cursor <= state.cursor) return;
     const chatId = bySession.get(note.session_id);
-    if (!chatId) {
-      if (pendingStarts > 0) {
-        const list = early.get(note.session_id) ?? [];
-        list.push(note);
-        early.set(note.session_id, list);
-        return;
-      }
-      noteCursor(note.cursor);
-      void persist();
+    if (!chatId && pendingStarts > 0) {
+      const list = early.get(note.session_id) ?? [];
+      list.push(note);
+      early.set(note.session_id, list);
       return;
     }
-    void (async () => {
+    watchChain = watchChain.then(async () => {
+      if (note.cursor <= state.cursor) return;
+      const resolvedChat = bySession.get(note.session_id);
+      if (!resolvedChat) {
+        if (!cursorBlocked) {
+          noteCursor(note.cursor);
+          await persist();
+        }
+        return;
+      }
       try {
-        await applyWatch(chatId, note);
-        noteCursor(note.cursor);
-        await persist();
+        await applyWatch(resolvedChat, note);
+        if (!cursorBlocked) {
+          noteCursor(note.cursor);
+          await persist();
+        }
       } catch (err) {
+        cursorBlocked = true;
         logError("watch.apply.failed", err);
       }
-    })();
+    });
   };
 
   const takeEarly = async (chatId: string, sessionId: string): Promise<void> => {
@@ -605,29 +615,51 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     let next: RpcClient | null = null;
     try {
       next = await deps.reconnect();
+      pendingRpc = next;
       if (closing) {
+        pendingRpc = null;
         next.close();
         return;
       }
       await initializeRpc(next, deps.version);
+      if (closing) {
+        pendingRpc = null;
+        next.close();
+        return;
+      }
+      let watchReady = false;
+      const bufferedWatch: unknown[] = [];
       const sub = await next.subscribe(
         "events/watch",
         { after: state.cursor, origin },
-        onWatch,
+        (payload) => {
+          if (closing) return;
+          if (!watchReady) {
+            bufferedWatch.push(payload);
+            return;
+          }
+          onWatch(payload);
+        },
       );
       if (closing) {
+        pendingRpc = null;
         next.close();
         return;
       }
       rpc = next;
+      pendingRpc = null;
       subs.push(sub);
       connected = true;
+      cursorBlocked = false;
       delayMs = initialDelayMs;
       attachDisconnect(next);
       logInfo("rpc.reconnected");
       reconnecting = false;
+      watchReady = true;
+      for (const payload of bufferedWatch) onWatch(payload);
       await Promise.allSettled([...busy.keys()].map((id) => follow(id)));
     } catch (err) {
+      pendingRpc = null;
       next?.close();
       reconnecting = false;
       if (!closing) {
@@ -660,6 +692,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
+      }
+      if (pendingRpc) {
+        pendingRpc.close();
+        pendingRpc = null;
       }
       turns.close();
       await Promise.allSettled(subs.map((sub) => sub.unsubscribe()));

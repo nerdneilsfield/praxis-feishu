@@ -46,6 +46,35 @@ interface Pending {
   reject: (error: Error) => void;
 }
 
+interface RpcMessage {
+  jsonrpc?: unknown;
+  id?: unknown;
+  method?: unknown;
+  result?: unknown;
+  error?: { code?: unknown; message?: unknown; data?: { code?: unknown } };
+  params?: { subscription?: unknown; result?: unknown };
+}
+
+function parseFirstFrame(trimmed: string): RpcMessage | null {
+  let pos = trimmed.indexOf("{");
+  while (pos !== -1) {
+    try {
+      const parsed = JSON.parse(trimmed.slice(pos)) as unknown;
+      if (
+        parsed !== null
+        && typeof parsed === "object"
+        && (parsed as RpcMessage).jsonrpc === "2.0"
+      ) {
+        return parsed as RpcMessage;
+      }
+    } catch {
+      // Non-JSON banner or prefix before the first JSON-RPC frame.
+    }
+    pos = trimmed.indexOf("{", pos + 1);
+  }
+  return null;
+}
+
 export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
   let nextId = 1;
   let closed = false;
@@ -81,28 +110,26 @@ export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
     for (const listener of disconnectListeners) listener(error);
   };
 
+  lines.on("error", (err) => {
+    drop(err);
+  });
+
   lines.on("line", (line) => {
     const trimmed = line.trim();
     if (trimmed === "") return;
-    let text = trimmed;
+    let message: RpcMessage;
     if (!started) {
-      const pos = trimmed.indexOf('{"jsonrpc"');
-      if (pos === -1) return;
+      const first = parseFirstFrame(trimmed);
+      if (!first) return;
       started = true;
-      text = trimmed.slice(pos);
-    }
-    let message: {
-      id?: unknown;
-      method?: unknown;
-      result?: unknown;
-      error?: { code?: unknown; message?: unknown; data?: { code?: unknown } };
-      params?: { subscription?: unknown; result?: unknown };
-    };
-    try {
-      message = JSON.parse(text) as typeof message;
-    } catch (err) {
-      failAll(err instanceof Error ? err : new Error(String(err)));
-      return;
+      message = first;
+    } else {
+      try {
+        message = JSON.parse(trimmed) as RpcMessage;
+      } catch (err) {
+        failAll(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
     }
     if (typeof message.method === "string") {
       const sub = message.params?.subscription;
