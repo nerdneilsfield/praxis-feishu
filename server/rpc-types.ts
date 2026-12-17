@@ -910,6 +910,7 @@ export interface SessionBtwParams {
 session_id: string
 question: string
 history?: BtwTurn[]
+request_id?: (string | null)
 workspace?: (string | null)
 config?: (string | null)
 origin?: (Origin | null)
@@ -922,6 +923,19 @@ origin?: (Origin | null)
  */
 export interface SessionBtwResult {
 text: string
+}
+/**
+ * Parameters for `session/btwCancel`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionBtwCancelParams".
+ */
+export interface SessionBtwCancelParams {
+session_id: string
+request_id?: (string | null)
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
 }
 /**
  * Parameters for `sessions/list`.

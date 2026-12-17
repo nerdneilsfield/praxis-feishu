@@ -290,8 +290,16 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   };
 
-  const noteCursor = (cursor: number): void => {
-    if (cursor > state.cursor) state.cursor = cursor;
+  const advanceCursor = async (cursor: number): Promise<void> => {
+    if (cursorBlocked || cursor <= state.cursor) return;
+    const prev = state.cursor;
+    state.cursor = cursor;
+    try {
+      await persist();
+    } catch (err) {
+      state.cursor = prev;
+      throw err;
+    }
   };
 
   const onWatch = (payload: unknown): void => {
@@ -308,19 +316,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     watchChain = watchChain.then(async () => {
       if (note.cursor <= state.cursor) return;
       const resolvedChat = bySession.get(note.session_id);
-      if (!resolvedChat) {
-        if (!cursorBlocked) {
-          noteCursor(note.cursor);
-          await persist();
-        }
-        return;
-      }
       try {
-        await applyWatch(resolvedChat, note);
-        if (!cursorBlocked) {
-          noteCursor(note.cursor);
-          await persist();
-        }
+        if (resolvedChat) await applyWatch(resolvedChat, note);
+        await advanceCursor(note.cursor);
       } catch (err) {
         cursorBlocked = true;
         logError("watch.apply.failed", err);
@@ -328,14 +326,24 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     });
   };
 
-  const takeEarly = async (chatId: string, sessionId: string): Promise<void> => {
+  const takeEarly = (chatId: string, sessionId: string): Promise<void> => {
     const list = early.get(sessionId) ?? [];
     early.delete(sessionId);
-    for (const note of list) {
-      await applyWatch(chatId, note);
-      noteCursor(note.cursor);
-    }
-    if (list.length > 0) await persist();
+    if (list.length === 0) return Promise.resolve();
+    const run = watchChain.then(async () => {
+      try {
+        for (const note of list) {
+          if (note.cursor <= state.cursor) continue;
+          await applyWatch(chatId, note);
+          await advanceCursor(note.cursor);
+        }
+      } catch (err) {
+        cursorBlocked = true;
+        logError("watch.apply.failed", err);
+      }
+    });
+    watchChain = run;
+    return run;
   };
 
   const lock = (chatId: string, job: () => Promise<void>): Promise<void> => {
@@ -373,11 +381,23 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     } finally {
       pendingStarts -= 1;
       if (pendingStarts === 0 && early.size > 0) {
+        let maxCursor = state.cursor;
         for (const list of early.values()) {
-          for (const note of list) noteCursor(note.cursor);
+          for (const note of list) {
+            if (note.cursor > maxCursor) maxCursor = note.cursor;
+          }
         }
         early.clear();
-        await persist();
+        const run = watchChain.then(async () => {
+          try {
+            await advanceCursor(maxCursor);
+          } catch (err) {
+            cursorBlocked = true;
+            logError("watch.apply.failed", err);
+          }
+        });
+        watchChain = run;
+        await run;
       }
     }
   };

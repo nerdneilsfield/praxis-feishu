@@ -818,4 +818,132 @@ describe("session", () => {
     expect(store.state.cursor).toBe(0);
     await session.close();
   });
+
+  test("keeps watchChain alive after unbound persist failure and honors cursorBlocked in early paths", async () => {
+    // 1. Unbound persist() failure rolls back cursor and does not wedge watchChain.
+    let failNextSave = true;
+    const store1 = memoryStore();
+    const origSave = store1.save;
+    store1.save = async (next) => {
+      if (failNextSave) {
+        failNextSave = false;
+        throw new Error("disk full");
+      }
+      return origSave(next);
+    };
+    store1.state.sessions["oc"] = { workspace: "/tmp/ws", session_id: "sess-bound" };
+    const feishu1 = recordingFeishu();
+    const rpc1 = fakeRpc();
+    const session1 = await createSession({
+      ownerOpenId: "ou_owner",
+      store: store1,
+      rpc: rpc1.client,
+      feishu: feishu1.port,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session1.startup();
+
+    rpc1.emit({
+      type: "event",
+      cursor: 10,
+      session_id: "sess-unbound",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "t0",
+      kind: "turn_finished",
+      payload: { text: "ignored" },
+    });
+    rpc1.emit({
+      type: "event",
+      cursor: 11,
+      session_id: "sess-bound",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "t1",
+      kind: "decision_opened",
+      payload: { decision_id: "d1", kind: "write", summary: "write", paths: ["a"], diff: "" },
+    });
+    await waitFor(() => feishu1.cards.length === 1);
+    expect(store1.state.cursor).toBe(0);
+    await session1.close();
+
+    // 2. When cursorBlocked is set by cursor 100, neither takeEarly nor pendingStarts drain advances cursor.
+    let failCard = true;
+    let releaseTurnStart!: () => void;
+    const rpc2 = fakeRpc({
+      "turn/start": () =>
+        new Promise((resolve) => {
+          releaseTurnStart = () =>
+            resolve({ session_id: "sess-new", turn_id: "turn-new", duplicate: false });
+        }),
+    });
+    const feishu2: FeishuPort = {
+      async sendText() {},
+      async sendCard() {
+        if (failCard) {
+          failCard = false;
+          throw new Error("sendCard failed");
+        }
+        return "om_ok";
+      },
+      async updateCard() {},
+    };
+    const store2 = memoryStore();
+    store2.state.sessions["oc_old"] = { workspace: "/tmp/ws", session_id: "sess-old" };
+    store2.state.sessions["oc_new"] = { workspace: "/tmp/ws", session_id: null };
+    const session2 = await createSession({
+      ownerOpenId: "ou_owner",
+      store: store2,
+      rpc: rpc2.client,
+      feishu: feishu2,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session2.startup();
+
+    const turnPromise = session2.handleText({ messageId: "om_1", chatId: "oc_new", text: "go" });
+    await waitFor(() => typeof releaseTurnStart === "function");
+
+    rpc2.emit({
+      type: "event",
+      cursor: 100,
+      session_id: "sess-old",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "t100",
+      kind: "decision_opened",
+      payload: { decision_id: "d100", kind: "write", summary: "write", paths: ["a"], diff: "" },
+    });
+    rpc2.emit({
+      type: "event",
+      cursor: 101,
+      session_id: "sess-new",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "turn-new",
+      kind: "turn_started",
+      payload: {},
+    });
+    rpc2.emit({
+      type: "event",
+      cursor: 102,
+      session_id: "sess-orphan",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "t102",
+      kind: "turn_finished",
+      payload: { text: "orphan" },
+    });
+
+    releaseTurnStart();
+    await turnPromise;
+    expect(store2.state.cursor).toBe(0);
+    await session2.close();
+  });
 });
