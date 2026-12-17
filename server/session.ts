@@ -93,6 +93,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   let closing = false;
   let reconnecting = false;
   let cursorBlocked = false;
+  let deferredCursor = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   const initialDelayMs = deps.reconnectDelayMs ?? 1000;
   let delayMs = initialDelayMs;
@@ -290,12 +291,40 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   };
 
+  const minEarlyCursor = (): number | null => {
+    let min: number | null = null;
+    for (const list of early.values()) {
+      for (const note of list) {
+        if (min === null || note.cursor < min) min = note.cursor;
+      }
+    }
+    return min;
+  };
+
   const advanceCursor = async (cursor: number): Promise<void> => {
-    if (cursorBlocked || cursor <= state.cursor) return;
+    if (cursorBlocked) return;
+    const target = Math.max(cursor, deferredCursor);
+    if (target <= state.cursor) return;
+    const blockedAt = minEarlyCursor();
+    if (blockedAt !== null && target >= blockedAt) {
+      deferredCursor = target;
+      if (cursor < blockedAt && cursor > state.cursor) {
+        const prev = state.cursor;
+        state.cursor = cursor;
+        try {
+          await persist();
+        } catch (err) {
+          state.cursor = prev;
+          throw err;
+        }
+      }
+      return;
+    }
     const prev = state.cursor;
-    state.cursor = cursor;
+    state.cursor = target;
     try {
       await persist();
+      deferredCursor = 0;
     } catch (err) {
       state.cursor = prev;
       throw err;
@@ -327,16 +356,23 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   };
 
   const takeEarly = (chatId: string, sessionId: string): Promise<void> => {
-    const list = early.get(sessionId) ?? [];
-    early.delete(sessionId);
-    if (list.length === 0) return Promise.resolve();
+    if (!early.has(sessionId)) return Promise.resolve();
     const run = watchChain.then(async () => {
+      const list = early.get(sessionId) ?? [];
+      if (list.length === 0) {
+        early.delete(sessionId);
+        return;
+      }
+      let maxCursor = state.cursor;
       try {
         for (const note of list) {
           await applyWatch(chatId, note);
-          await advanceCursor(note.cursor);
+          if (note.cursor > maxCursor) maxCursor = note.cursor;
         }
+        early.delete(sessionId);
+        await advanceCursor(maxCursor);
       } catch (err) {
+        early.delete(sessionId);
         cursorBlocked = true;
         logError("watch.apply.failed", err);
       }
@@ -380,14 +416,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     } finally {
       pendingStarts -= 1;
       if (pendingStarts === 0 && early.size > 0) {
-        let maxCursor = state.cursor;
-        for (const list of early.values()) {
-          for (const note of list) {
-            if (note.cursor > maxCursor) maxCursor = note.cursor;
-          }
-        }
-        early.clear();
         const run = watchChain.then(async () => {
+          if (pendingStarts > 0 || early.size === 0) return;
+          let maxCursor = state.cursor;
+          for (const list of early.values()) {
+            for (const note of list) {
+              if (note.cursor > maxCursor) maxCursor = note.cursor;
+            }
+          }
+          early.clear();
           try {
             await advanceCursor(maxCursor);
           } catch (err) {
@@ -670,6 +707,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       subs.push(sub);
       connected = true;
       cursorBlocked = false;
+      deferredCursor = 0;
       delayMs = initialDelayMs;
       attachDisconnect(next);
       logInfo("rpc.reconnected");

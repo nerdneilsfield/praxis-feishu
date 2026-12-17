@@ -973,7 +973,8 @@ describe("session", () => {
     const turnPromise = session.handleText({ messageId: "om_1", chatId: "oc_a", text: "go" });
     await waitFor(() => typeof releaseTurnStart === "function");
 
-    // Event for unbound session A (cursor 100) enters early; bound session B (cursor 101) advances state.cursor.
+    // Event for unbound session A (cursor 100) enters early; bound session B (cursor 101) delivers its UI,
+    // while state.cursor stays held behind 100 until A's takeEarly finishes.
     rpc.emit({
       type: "event",
       cursor: 100,
@@ -996,12 +997,81 @@ describe("session", () => {
       kind: "turn_finished",
       payload: { text: "b done" },
     });
-    await waitFor(() => store.state.cursor === 101);
+    await waitFor(() => feishu.cards.length === 1);
+    expect(store.state.cursor).toBe(0);
 
     releaseTurnStart();
     await turnPromise;
     expect(feishu.cards.some((card) => JSON.stringify(card).includes("d100"))).toBe(true);
     expect(store.state.cursor).toBe(101);
+    await session.close();
+  });
+
+  test("keeps state.cursor before failed early event even if a later bound session succeeded first", async () => {
+    let releaseTurnStart!: () => void;
+    const rpc = fakeRpc({
+      "turn/start": () =>
+        new Promise((resolve) => {
+          releaseTurnStart = () =>
+            resolve({ session_id: "sess-a", turn_id: "turn-a", duplicate: false });
+        }),
+    });
+    const cards: unknown[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        if (JSON.stringify(card).includes("d100")) {
+          throw new Error("sendCard failed for d100");
+        }
+        cards.push(card);
+        return `om_${cards.length}`;
+      },
+      async updateCard() {},
+    };
+    const store = memoryStore();
+    store.state.sessions["oc_a"] = { workspace: "/tmp/ws", session_id: null };
+    store.state.sessions["oc_b"] = { workspace: "/tmp/ws", session_id: "sess-b" };
+    const session = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: rpc.client,
+      feishu,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session.startup();
+
+    const turnPromise = session.handleText({ messageId: "om_1", chatId: "oc_a", text: "go" });
+    await waitFor(() => typeof releaseTurnStart === "function");
+
+    rpc.emit({
+      type: "event",
+      cursor: 100,
+      session_id: "sess-a",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "turn-a",
+      kind: "decision_opened",
+      payload: { decision_id: "d100", kind: "write", summary: "write", paths: ["a"], diff: "" },
+    });
+    rpc.emit({
+      type: "event",
+      cursor: 101,
+      session_id: "sess-b",
+      workspace: "/tmp/ws",
+      project: "ws",
+      seq: 1,
+      turn_id: "turn-b",
+      kind: "turn_finished",
+      payload: { text: "b done" },
+    });
+    await waitFor(() => cards.length === 1);
+    expect(store.state.cursor).toBe(0);
+
+    releaseTurnStart();
+    await turnPromise;
+    expect(store.state.cursor).toBe(0);
     await session.close();
   });
 });
