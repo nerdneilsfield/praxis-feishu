@@ -46,6 +46,8 @@ function recordingFeishu() {
 function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
   const calls: Array<{ method: string; params: unknown }> = [];
   const watches: Array<(payload: unknown) => void> = [];
+  const disconnectListeners: Array<(error: Error) => void> = [];
+  let closed = false;
   const client: RpcClient = {
     async call<T>(method: string, params?: unknown): Promise<T> {
       calls.push({ method, params });
@@ -70,13 +72,24 @@ function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
       if (method === "events/watch") watches.push(onNotification);
       return { id: "1", async unsubscribe() {} };
     },
-    close() {},
+    onDisconnect(listener) {
+      disconnectListeners.push(listener);
+    },
+    close() {
+      closed = true;
+    },
   };
   return {
     client,
     calls,
+    get closed() {
+      return closed;
+    },
     emit(note: WatchNotification) {
       for (const watch of watches) watch(note);
+    },
+    disconnect(err = new Error("rpc connection closed")) {
+      for (const listener of disconnectListeners) listener(err);
     },
   };
 }
@@ -600,7 +613,7 @@ describe("session", () => {
     test("/status shows the session's model, mode and effort", async () => {
       const ctx = await setup({ ...handlers, "daemon/status": () => (({
         pid: 1, version: "0", build: "b", build_match: true, started_at: 1, uptime_ms: 1, busy_ms: 1,
-        process: { resident_bytes: 1, virtual_bytes: 1, cpu_time_ms: 1, cpu_percent: 1, children: { count: 0 } },
+        process: { resident_bytes: 1, virtual_bytes: 1, cpu_time_ms: 1, cpu_percent: 1, children: { count: 0, resident_bytes: 0, virtual_bytes: 0, cpu_time_ms: 0 } },
         counts: { workspaces: 1, trusted_projects: 1, sessions_loaded: 1, sessions_running: 0, sessions_auto: 0, sessions_waiting: 0, schedules_pending: 0, subscribers: 0 },
         usage: [], sessions: [],
       })) });
@@ -608,5 +621,50 @@ describe("session", () => {
       await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/status" });
       expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("模型 m12 · 模式 build · effort high");
     });
+  });
+
+  test("warns during disconnect, reconnects with cursor, and closes the new client", async () => {
+    const statusPayload: DaemonStatusResult = {
+      pid: 2, version: "0", build: "b", build_match: true, started_at: 1, uptime_ms: 1, busy_ms: 1,
+      process: { resident_bytes: 1, virtual_bytes: 1, cpu_time_ms: 1, cpu_percent: 1, children: { count: 0, resident_bytes: 0, virtual_bytes: 0, cpu_time_ms: 0 } },
+      counts: { workspaces: 1, trusted_projects: 1, sessions_loaded: 0, sessions_running: 0, sessions_auto: 0, sessions_waiting: 0, schedules_pending: 0, subscribers: 0 },
+      usage: [], sessions: [],
+    };
+    const first = fakeRpc();
+    const second = fakeRpc({ "daemon/status": () => statusPayload });
+    const feishu = recordingFeishu();
+    const store = memoryStore();
+    store.state.cursor = 7;
+
+    let attempts = 0;
+    const session = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: first.client,
+      feishu: feishu.port,
+      cards: createCardBuilders(),
+      version: "0",
+      reconnectDelayMs: 15,
+      reconnect: async () => {
+        attempts += 1;
+        return second.client;
+      },
+    });
+    await session.startup();
+
+    first.disconnect();
+    await session.handleText({ messageId: "om_1", chatId: "oc", text: "/status" });
+    expect(feishu.texts.at(-1)).toContain("正在重连");
+    expect(feishu.cards).toHaveLength(0);
+
+    await waitFor(() => attempts === 1 && second.calls.some((c) => c.method === "events/watch"));
+    expect(second.calls.slice(0, 2).map((c) => c.method)).toEqual(["initialize", "events/watch"]);
+    expect(second.calls[1]?.params).toEqual({ after: 7, origin });
+
+    await session.handleText({ messageId: "om_2", chatId: "oc", text: "/status" });
+    expect(feishu.cards).toHaveLength(1);
+
+    await session.close();
+    expect(second.closed).toBe(true);
   });
 });

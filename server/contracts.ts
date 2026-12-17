@@ -152,7 +152,7 @@ export interface BridgeConfig {
   feishuDomain?: string;
   ownerOpenId: string;
   socketPath?: string;
-  /** 设置后用 `ssh -T HOST praxis daemon proxy`，不用本机 socket。 */
+  /** 设置后用 `ssh -T -- HOST` 在远端默认登录 shell 里跑 `praxis daemon proxy`，不用本机 socket。 */
   remote?: string;
   stateFile: string;
 }

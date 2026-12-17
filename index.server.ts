@@ -71,7 +71,10 @@ export interface BridgeParts {
  * 先连 Daemon 并 initialize，再挂上飞书。返回的函数可以重复调用。
  */
 export async function startBridge(config: BridgeConfig, parts: BridgeParts): Promise<() => Promise<void>> {
-  const rpc = parts.rpc ?? await openPraxisLink({ socketPath: config.socketPath, remote: config.remote });
+  const openRpc = parts.rpc
+    ? undefined
+    : () => openPraxisLink({ socketPath: config.socketPath, remote: config.remote });
+  const rpc = parts.rpc ?? await openRpc!();
   const cards = parts.cards ?? createCardBuilders();
   const session = await createSession({
     ownerOpenId: config.ownerOpenId,
@@ -80,6 +83,7 @@ export async function startBridge(config: BridgeConfig, parts: BridgeParts): Pro
     feishu: parts.channel.port,
     cards,
     version: CLI_VERSION,
+    ...(openRpc ? { reconnect: openRpc } : {}),
   });
   await parts.channel.start(session);
   await session.startup();
@@ -147,7 +151,7 @@ export function cliUsage(): string {
     "  PRAXIS_FEISHU_OWNER_OPEN_ID    required   open_id of the one user the bot serves.",
     "  PRAXIS_FEISHU_STATE_DIR        optional   Daemon state dir; the socket is <dir>/daemon.sock.",
     "  PRAXIS_FEISHU_SOCKET           optional   Daemon socket path. Overrides STATE_DIR.",
-    "  PRAXIS_FEISHU_REMOTE           optional   ssh host. Uses `ssh -T HOST praxis daemon proxy`.",
+    "  PRAXIS_FEISHU_REMOTE           optional   ssh host. Runs `praxis daemon proxy` via the remote login shell.",
     '  PRAXIS_FEISHU_DOMAIN           optional   Default: Feishu (China). "lark" for Lark; any other value is a URL.',
     `  PRAXIS_FEISHU_STATE_FILE       optional   Default: ${defaultStateFile()}`,
     "",

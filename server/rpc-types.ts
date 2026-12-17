@@ -2,6 +2,13 @@
 
 
 /**
+ * Execution state of a supervised bridge process.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "BridgeState".
+ */
+export type BridgeState = ("running" | "exited" | "failed")
+/**
  * An operation that opens a turn. The writer gives it a turn id.
  * 
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -150,6 +157,11 @@ export type SessionNotification = ({
 type: "event"
 seq: number
 cursor: number
+/**
+ * When the event was written, as RFC 3339 local time; empty when
+ * not recorded.
+ */
+at?: string
 turn_id: string
 kind: string
 payload: unknown
@@ -185,6 +197,11 @@ workspace: string
 project: string
 seq: number
 cursor: number
+/**
+ * When the event was written, as RFC 3339 local time; empty when
+ * not recorded.
+ */
+at?: string
 turn_id: string
 kind: string
 payload: unknown
@@ -321,6 +338,8 @@ process: DaemonProcess
 counts: DaemonCounts
 usage: UsageWindow[]
 sessions: ActiveSessionInfo[]
+bridges?: BridgeStatusInfo[]
+logs?: DaemonLogStats
 }
 /**
  * The daemon process, and the descendants it owns: interpreters, background
@@ -409,6 +428,73 @@ parent?: (string | null)
 name?: (string | null)
 }
 /**
+ * Runtime status of a configured bridge reported by `daemon/status`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "BridgeStatusInfo".
+ */
+export interface BridgeStatusInfo {
+name: string
+command: string
+state: BridgeState
+pid?: (number | null)
+started_at?: (number | null)
+exited_at?: (number | null)
+detail?: (string | null)
+log_path: string
+log_bytes: number
+}
+/**
+ * Log configuration, disk footprint, and event counts reported by `daemon/status`.
+ */
+export interface DaemonLogStats {
+file: string
+file_level: string
+stderr_level: string
+stdout_level: string
+rotation: string
+max_files: number
+files: number
+total_bytes: number
+latest_file?: (string | null)
+latest_bytes: number
+daemon_stderr_bytes: number
+counts: LogLevelCounts
+}
+/**
+ * Event counts per log level since daemon start.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "LogLevelCounts".
+ */
+export interface LogLevelCounts {
+error: number
+warn: number
+info: number
+debug: number
+trace: number
+}
+/**
+ * Log configuration, disk footprint, and event counts reported by `daemon/status`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonLogStats".
+ */
+export interface DaemonLogStats1 {
+file: string
+file_level: string
+stderr_level: string
+stdout_level: string
+rotation: string
+max_files: number
+files: number
+total_bytes: number
+latest_file?: (string | null)
+latest_bytes: number
+daemon_stderr_bytes: number
+counts: LogLevelCounts
+}
+/**
  * Empty result object for `daemon/stop`.
  * 
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -416,6 +502,30 @@ name?: (string | null)
  */
 export interface DaemonStopResult {
 
+}
+/**
+ * Parameters for `daemon/logs`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonLogsParams".
+ */
+export interface DaemonLogsParams {
+lines?: (number | null)
+level?: (string | null)
+bridge?: (string | null)
+stderr?: (boolean | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `daemon/logs`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonLogsResult".
+ */
+export interface DaemonLogsResult {
+path: string
+exists: boolean
+lines: string[]
 }
 /**
  * Parameters for `turn/start`.
@@ -504,6 +614,8 @@ export interface InboxQueueParams {
 session_id: string
 text: string
 replaces?: (number | null)
+preserve_paused?: boolean
+replace_images?: boolean
 workspace?: (string | null)
 model?: (string | null)
 base_url?: (string | null)
@@ -538,6 +650,7 @@ session_id: string
 text: string
 turn_id?: (string | null)
 replaces?: (number | null)
+replace_images?: boolean
 origin?: (Origin | null)
 client_msg_id?: (string | null)
 /**
@@ -568,6 +681,8 @@ export interface InboxRedirectParams {
 session_id: string
 text: string
 turn_id?: (string | null)
+replaces?: (number | null)
+replace_images?: boolean
 origin?: (Origin | null)
 client_msg_id?: (string | null)
 /**
@@ -584,6 +699,7 @@ images?: ImageInput[]
 export interface InboxRedirectResult {
 seq: number
 turn_id: string
+replaces?: (number | null)
 duplicate?: (boolean | null)
 }
 /**
@@ -740,6 +856,20 @@ name?: (string | null)
  * it and a prompt is delivered as an agent message.
  */
 by_model?: boolean
+/**
+ * Optional completed `/btw` turns to promote into the forked session's history.
+ */
+btw_turns?: BtwTurn[]
+}
+/**
+ * One prior Q&A pair of an ephemeral `/btw` side conversation.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "BtwTurn".
+ */
+export interface BtwTurn {
+question: string
+answer: string
 }
 /**
  * Result for `session/fork`.
@@ -779,6 +909,7 @@ export interface EmptyResult {
 export interface SessionBtwParams {
 session_id: string
 question: string
+history?: BtwTurn[]
 workspace?: (string | null)
 config?: (string | null)
 origin?: (Origin | null)
@@ -876,9 +1007,11 @@ pending: InboxEntry[]
  */
 export interface InboxEntry {
 seq: number
+order_seq?: number
 kind: string
 text: string
 target_turn?: (string | null)
+from?: (string | null)
 images?: ImageRef[]
 }
 /**
@@ -925,6 +1058,11 @@ events: SessionEvent[]
 export interface SessionEvent {
 seq: number
 cursor: number
+/**
+ * When the event was written, as RFC 3339 local time; empty when not
+ * recorded.
+ */
+at?: string
 turn_id: string
 kind: string
 payload: unknown
@@ -1073,6 +1211,12 @@ config?: (string | null)
 state_dir?: (string | null)
 model?: (string | null)
 base_url?: (string | null)
+log?: (string | null)
+rust_log?: (string | null)
+log_file?: (string | null)
+log_file_level?: (string | null)
+log_stderr?: (string | null)
+log_stdout?: (string | null)
 }
 /**
  * Parameters for `skills/list` and `mcp/list`.
@@ -1178,6 +1322,18 @@ origin?: (Origin | null)
  */
 export interface SessionNameResult {
 name: string
+}
+/**
+ * Result for `session/discard`.
+ * 
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionDiscardResult".
+ */
+export interface SessionDiscardResult {
+/**
+ * False when the session got a user message or is running, and stays.
+ */
+discarded: boolean
 }
 /**
  * Parameters for `session/watches`.

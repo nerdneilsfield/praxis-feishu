@@ -32,6 +32,7 @@ export interface RpcClient {
     params: unknown,
     onNotification: (payload: unknown) => void,
   ): Promise<RpcSubscription>;
+  onDisconnect?(listener: (error: Error) => void): void;
   close(): void;
 }
 
@@ -48,10 +49,12 @@ interface Pending {
 export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
   let nextId = 1;
   let closed = false;
+  let started = false;
   const pending = new Map<string, Pending>();
   const subscriptions = new Map<string, (payload: unknown) => void>();
   // 订阅 id 要等响应才知道。同一段数据里的通知可能先到，先按 id 留下。
   const queued = new Map<string, unknown[]>();
+  const disconnectListeners = new Set<(error: Error) => void>();
   const lines = createInterface({ input: stream });
 
   const failAll = (error: Error): void => {
@@ -59,18 +62,35 @@ export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
     pending.clear();
   };
 
-  const shutdown = (): void => {
-    if (closed) return;
+  const closeTransport = (error: Error): boolean => {
+    if (closed) return false;
     closed = true;
     lines.close();
     stream.destroy();
     onClose?.();
-    failAll(new Error("rpc connection closed"));
+    failAll(error);
+    return true;
+  };
+
+  const shutdown = (): void => {
+    closeTransport(new Error("rpc connection closed"));
+  };
+
+  const drop = (error: Error): void => {
+    if (!closeTransport(error)) return;
+    for (const listener of disconnectListeners) listener(error);
   };
 
   lines.on("line", (line) => {
-    const text = line.trim();
-    if (text === "") return;
+    const trimmed = line.trim();
+    if (trimmed === "") return;
+    let text = trimmed;
+    if (!started) {
+      const pos = trimmed.indexOf('{"jsonrpc"');
+      if (pos === -1) return;
+      started = true;
+      text = trimmed.slice(pos);
+    }
     let message: {
       id?: unknown;
       method?: unknown;
@@ -111,10 +131,13 @@ export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
   });
 
   stream.on("error", (err) => {
-    if (!closed) failAll(err);
+    drop(err);
   });
   stream.on("end", () => {
-    if (!closed) failAll(new Error("rpc connection closed"));
+    drop(new Error("rpc connection closed"));
+  });
+  stream.on("close", () => {
+    drop(new Error("rpc connection closed"));
   });
 
   const send = (value: unknown): void => {
@@ -155,6 +178,9 @@ export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
           await call(routes.unsubscribe, { subscription: raw });
         },
       };
+    },
+    onDisconnect(listener) {
+      disconnectListeners.add(listener);
     },
     close: shutdown,
   };

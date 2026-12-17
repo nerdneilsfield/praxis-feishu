@@ -65,7 +65,7 @@ allow = ["read", "message", "control", "decide"]
 | --- | --- |
 | `PRAXIS_FEISHU_STATE_DIR` | Unix socket，路径是 `<目录>/daemon.sock`。NDJSON，每行一条 JSON-RPC。第一条调用是 `initialize`。 |
 | `PRAXIS_FEISHU_SOCKET` | socket 路径，覆盖 `PRAXIS_FEISHU_STATE_DIR`。协议相同。 |
-| `PRAXIS_FEISHU_REMOTE` | `ssh -T <主机> praxis daemon proxy`。不对端打开 shell。子进程的标准输入和标准输出就是同一份 NDJSON。 |
+| `PRAXIS_FEISHU_REMOTE` | `ssh -T -- <主机>` 先加载用户环境文件（`~/.profile`、`~/.local/bin/env`、`~/.cargo/env`），再经远端登录 shell 执行 `praxis daemon proxy`（bash/zsh 在需要时回退交互 shell）。子进程的标准输入和标准输出就是同一份 NDJSON。 |
 
 可选：`PRAXIS_FEISHU_DOMAIN`（`lark`，或完整 URL；不设置则连接飞书）、`PRAXIS_FEISHU_STATE_FILE`（默认 `~/.praxis-feishu/state.json`）。模型用 Daemon 自己的配置。本进程不发送 `base_url` 或 `config`。
 

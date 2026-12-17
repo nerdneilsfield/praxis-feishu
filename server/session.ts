@@ -15,7 +15,7 @@ import type {
   SessionShow,
   Store,
 } from "./contracts.js";
-import { logError } from "./log.js";
+import { logError, logInfo } from "./log.js";
 import { createTurnCards, type TurnCards } from "./live-replies.js";
 import type { RpcClient, RpcSubscription } from "./rpc.js";
 import { initializeRpc, RpcCallError } from "./rpc.js";
@@ -61,6 +61,8 @@ export interface SessionDeps {
   cards: CardBuilders;
   version: string;
   turns?: TurnCards;
+  reconnect?: () => Promise<RpcClient>;
+  reconnectDelayMs?: number;
 }
 
 interface DecisionCard {
@@ -83,10 +85,26 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const early = new Map<string, WatchEvent[]>();
   const followed = new Set<string>();
   const subs: Array<{ unsubscribe(): Promise<void> }> = [];
+  let rpc = deps.rpc;
   let pendingStarts = 0;
   let started = false;
+  let connected = true;
+  let closing = false;
+  let reconnecting = false;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const initialDelayMs = deps.reconnectDelayMs ?? 1000;
+  let delayMs = initialDelayMs;
   let saving: Promise<void> = Promise.resolve();
   const chatChain = new Map<string, Promise<void>>();
+
+  const disconnectedMessage = (withRetryHint: boolean): string => {
+    if (deps.reconnect) {
+      return withRetryHint
+        ? "与 Praxis daemon 的连接已断开，正在重连，请稍后再试。"
+        : "与 Praxis daemon 的连接已断开，正在重连";
+    }
+    return withRetryHint ? "与 Praxis daemon 的连接已断开。" : "与 Praxis daemon 的连接已断开";
+  };
 
   const persist = (): Promise<void> => {
     const snap: PersistedState = {
@@ -113,13 +131,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const listWorkspaces = async (): Promise<string[]> => {
     const params: WorkspaceListParams = { origin };
-    const result = await deps.rpc.call<WorkspaceListResult>("workspace/list", params);
+    const result = await rpc.call<WorkspaceListResult>("workspace/list", params);
     return result.workspaces;
   };
 
   const sessionShow = (sessionId: string, workspace: string): Promise<SessionShow> => {
     const params: SessionIdParams = { session_id: sessionId, workspace, origin };
-    return deps.rpc.call<SessionShow>("session/show", params);
+    return rpc.call<SessionShow>("session/show", params);
   };
 
   const applyControl = async (sessionId: string, kind: ControlKind, value: string): Promise<string> => {
@@ -128,7 +146,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       : kind === "effort" ? { set_effort: value }
       : { set_mode: value as "build" | "plan" };
     const params: ControlApplyParams = { session_id: sessionId, control, origin };
-    return (await deps.rpc.call<ControlApplyResult>("control/apply", params)).report;
+    return (await rpc.call<ControlApplyResult>("control/apply", params)).report;
   };
 
   const choiceCard = async (kind: ControlKind, sessionId: string, workspace: string) => {
@@ -154,7 +172,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const listModels = (workspace: string): Promise<ModelsListResult> => {
     const params: ModelsListParams = { workspace, origin };
-    return deps.rpc.call<ModelsListResult>("models/list", params);
+    return rpc.call<ModelsListResult>("models/list", params);
   };
 
   /** page 省略时打开含当前模型的那一页。 */
@@ -198,7 +216,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     let live = false;
     let sub: RpcSubscription;
     try {
-      sub = await deps.rpc.subscribe(
+      sub = await rpc.subscribe(
       "session/subscribe",
       { session_id: sessionId, after: 0, origin },
       (payload) => {
@@ -337,7 +355,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         client_msg_id: messageId,
         ...(images && images.length > 0 ? { images } : {}),
       };
-      const result = await deps.rpc.call<TurnStartResult>("turn/start", params);
+      const result = await rpc.call<TurnStartResult>("turn/start", params);
       void setBinding(chatId, workspace, result.session_id);
       await takeEarly(chatId, result.session_id);
       if (result.duplicate) return;
@@ -365,9 +383,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await deps.feishu.sendCard(incoming.chatId, deps.cards.help());
         return;
       }
+      if (!connected) {
+        await tell(incoming.chatId, disconnectedMessage(true));
+        return;
+      }
       if (command.kind === "status") {
         const params: DaemonStatusParams = { origin };
-        const status = await deps.rpc.call<DaemonStatusResult>("daemon/status", params);
+        const status = await rpc.call<DaemonStatusResult>("daemon/status", params);
         const show = binding && sessionId ? await sessionShow(sessionId, binding.workspace) : undefined;
         await deps.feishu.sendCard(incoming.chatId, deps.cards.status(status, show));
         return;
@@ -413,7 +435,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           turn_id: busy.get(sessionId) ?? null,
           origin,
         };
-        await deps.rpc.call("turn/cancel", params);
+        await rpc.call("turn/cancel", params);
         await tell(incoming.chatId, "已请求取消。");
         return;
       }
@@ -434,7 +456,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           client_msg_id: incoming.messageId,
           ...(images.length > 0 ? { images } : {}),
         };
-        const result = await deps.rpc.call<InboxSteerResult>("inbox/steer", params);
+        const result = await rpc.call<InboxSteerResult>("inbox/steer", params);
         await tell(incoming.chatId, result.retained ? "已留下。当前没有进行中的回合，不会因此开始新回合。" : "已插入当前回合。");
         return;
       }
@@ -455,7 +477,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           client_msg_id: incoming.messageId,
           ...(images.length > 0 ? { images } : {}),
         };
-        await deps.rpc.call("inbox/redirect", params);
+        await rpc.call("inbox/redirect", params);
         await tell(incoming.chatId, "已改道。");
         return;
       }
@@ -474,7 +496,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           workspace: target.workspace,
           ...(images.length > 0 ? { images } : {}),
         };
-        const queued = await deps.rpc.call<InboxQueueResult>("inbox/queue", params);
+        const queued = await rpc.call<InboxQueueResult>("inbox/queue", params);
         if (queued.turn_id) await openTurn(incoming.chatId, target.session_id, queued.turn_id);
         else await tell(incoming.chatId, "已进入收件箱，当前回合结束后开始。");
         return;
@@ -495,9 +517,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const open = action.action === "decide" ? decisions.get(action.decisionId) : undefined;
     const kind = open?.kind ?? "write";
     try {
+      if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live" && action.action !== "select_workspace") {
+        return { toast: { type: "error", content: disconnectedMessage(false) } };
+      }
       if (action.action === "cancel") {
         const params: TurnCancelParams = { session_id: action.sessionId, turn_id: action.turnId, origin };
-        await deps.rpc.call("turn/cancel", params);
+        await rpc.call("turn/cancel", params);
         return { toast: { type: "info", content: "已请求取消" } };
       }
       if (action.action === "reply_refresh") {
@@ -542,7 +567,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (kind === "question" && action.accepted) {
         params.answers = questionAnswers(open?.questions ?? [], incoming.formValue ?? {});
       }
-      await deps.rpc.call<DecisionAnswerResult>("decision/answer", params);
+      await rpc.call<DecisionAnswerResult>("decision/answer", params);
       await updateDecision(incoming.messageId, kind, decisionText(kind, action.accepted));
       return { toast: { type: "success", content: decisionToast(kind, action.accepted) } };
     } catch (err) {
@@ -555,25 +580,93 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   };
 
+  const scheduleReconnect = (): void => {
+    if (closing || connected || reconnecting || reconnectTimer || !deps.reconnect) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void attemptReconnect();
+    }, delayMs);
+  };
+
+  const attachDisconnect = (client: RpcClient): void => {
+    client.onDisconnect?.((err) => {
+      if (closing || client !== rpc) return;
+      connected = false;
+      subs.length = 0;
+      followed.clear();
+      logError("rpc.disconnected", err);
+      if (deps.reconnect) scheduleReconnect();
+    });
+  };
+
+  const attemptReconnect = async (): Promise<void> => {
+    if (closing || connected || reconnecting || !deps.reconnect) return;
+    reconnecting = true;
+    let next: RpcClient | null = null;
+    try {
+      next = await deps.reconnect();
+      if (closing) {
+        next.close();
+        return;
+      }
+      await initializeRpc(next, deps.version);
+      const sub = await next.subscribe(
+        "events/watch",
+        { after: state.cursor, origin },
+        onWatch,
+      );
+      if (closing) {
+        next.close();
+        return;
+      }
+      rpc = next;
+      subs.push(sub);
+      connected = true;
+      delayMs = initialDelayMs;
+      attachDisconnect(next);
+      logInfo("rpc.reconnected");
+      reconnecting = false;
+      await Promise.allSettled([...busy.keys()].map((id) => follow(id)));
+    } catch (err) {
+      next?.close();
+      reconnecting = false;
+      if (!closing) {
+        logError("rpc.reconnect.failed", err, { retryInMs: delayMs });
+        delayMs = Math.min(delayMs * 2, 30_000);
+        scheduleReconnect();
+      }
+    } finally {
+      reconnecting = false;
+    }
+  };
+
   return {
     handleText,
     handleCardAction,
     async startup() {
       if (started) return;
-      await initializeRpc(deps.rpc, deps.version);
-      const sub = await deps.rpc.subscribe(
+      await initializeRpc(rpc, deps.version);
+      const sub = await rpc.subscribe(
         "events/watch",
         { after: state.cursor, origin },
         onWatch,
       );
       subs.push(sub);
+      attachDisconnect(rpc);
       started = true;
     },
     async close() {
+      closing = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       turns.close();
       await Promise.allSettled(subs.map((sub) => sub.unsubscribe()));
       subs.length = 0;
+      followed.clear();
       started = false;
+      rpc.close();
     },
   };
 }
