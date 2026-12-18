@@ -63,8 +63,8 @@ const cardActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("open_queue"), sessionId: z.string().min(1).optional() }),
   z.object({ action: z.literal("dismiss_inbox"), sessionId: z.string().min(1), seq: z.number().int().nonnegative() }),
   z.object({ action: z.literal("clear_queue"), sessionId: z.string().min(1) }),
-  z.object({ action: z.literal("toggle_auto_grant"), sessionId: z.string().min(1).optional(), field: z.enum(["network", "gpu"]), value: z.boolean() }),
-  z.object({ action: z.literal("model_page"), sessionId: z.string().min(1).optional(), page: z.number().int().min(0), filter: z.string() }),
+  z.object({ action: z.literal("toggle_auto_grant"), sessionId: z.string().min(1), field: z.enum(["network", "gpu"]), value: z.boolean() }),
+  z.object({ action: z.literal("model_page"), sessionId: z.string().min(1), page: z.number().int().min(0), filter: z.string() }),
   z.object({ action: z.literal("set_control"), sessionId: z.string().min(1).optional(), kind: controlKind, value: z.string().min(1) }),
 ]);
 

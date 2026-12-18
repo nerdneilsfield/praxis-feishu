@@ -97,7 +97,7 @@ export interface CardBuilders {
     diff: string;
     questions?: DecisionQuestion[];
   }): FeishuCard;
-  settingsDone(text: string): FeishuCard;
+  settingsDone(text: string, sessionId?: string): FeishuCard;
   decisionDone(title: string, text: string): FeishuCard;
   workspacePicker(input: {
     workspaces: string[];
@@ -155,7 +155,7 @@ export interface CardBuilders {
     items: PendingInboxItem[];
   }): FeishuCard;
   permissions(input: {
-    sessionId?: string;
+    sessionId: string;
     permissions: SessionPermissions;
   }): FeishuCard;
   help(page?: HelpPage): FeishuCard;
@@ -267,9 +267,9 @@ export type CardAction =
   | { action: "open_queue"; sessionId?: string }
   | { action: "dismiss_inbox"; sessionId: string; seq: number }
   | { action: "clear_queue"; sessionId: string }
-  | { action: "toggle_auto_grant"; sessionId?: string; field: "network" | "gpu"; value: boolean }
+  | { action: "toggle_auto_grant"; sessionId: string; field: "network" | "gpu"; value: boolean }
   | { action: "set_control"; sessionId?: string; kind: ControlKind; value: string }
-  | { action: "model_page"; sessionId?: string; page: number; filter: string };
+  | { action: "model_page"; sessionId: string; page: number; filter: string };
 
 export interface IncomingText {
   messageId: string;

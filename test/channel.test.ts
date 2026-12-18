@@ -411,6 +411,9 @@ describe("cardAction 监听", () => {
       { action: "decide" },
       { action: "decide", sessionId: "", decisionId: "d", accepted: true },
       { action: "cancel", sessionId: "s" },
+      { action: "reply_refresh", turnId: "t" },
+      { action: "toggle_auto_grant", field: "gpu", value: true },
+      { action: "model_page", page: 1, filter: "" },
       { action: "select_workspace", workspace: "" },
       { action: "navigate", destination: "history" },
       { action: "send_key", paneKey: "p", stateStartedAt: 1, key: "down" },
@@ -540,7 +543,7 @@ describe("stop 幂等", () => {
     await feishu.start(session);
     for (const val of [
       { action: "select_session", sessionId: "s1", workspace: "/tmp/ws" },
-      { action: "toggle_auto_grant", field: "gpu", value: true },
+      { action: "toggle_auto_grant", sessionId: "s1", field: "gpu", value: true },
       { action: "dismiss_inbox", sessionId: "s1", seq: 7 },
     ]) {
       const res = await fake.handlers["cardAction"]?.(cardEvt(val)) as { toast: { type: string } };

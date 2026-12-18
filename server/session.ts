@@ -18,7 +18,6 @@ import type {
   PersistedState,
   SessionContextInfo,
   SessionController,
-  SessionPermissions,
   SessionShow,
   SessionUsageInfo,
   Store,
@@ -1473,59 +1472,42 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }
         return render(await queueCard(incoming.chatId), `已清空 ${entries.length} 条`);
       }
-      if (action.action === "toggle_auto_grant") {
-        const binding = state.sessions[incoming.chatId];
-        if (!binding?.session_id) return { toast: { type: "info", content: "还没有会话" } };
-        if (action.sessionId && action.sessionId !== binding.session_id) {
-          return { toast: { type: "warning", content: "已切换到其他会话，请重新打开设置卡片" } };
-        }
-        const show = await sessionShow(binding.session_id, binding.workspace);
-        const cur: SessionPermissions = show.permissions ?? { mode: "workspace-write", approval: "never" };
-        const next: SessionPermissions = {
-          mode: "workspace-write",
-          approval: "never",
-          network: action.field === "network" ? action.value : (cur.network ?? false),
-          gpu: action.field === "gpu" ? action.value : (cur.gpu ?? false),
-          ...(cur.writable_roots ? { writable_roots: cur.writable_roots } : {}),
-        };
-        const report = await applyControlOp(binding.session_id, {
-          set_permissions: {
-            sandbox: next.mode,
-            approval: next.approval,
-            network: next.network ?? null,
-            gpu: next.gpu ?? null,
-            writable_roots: next.writable_roots ?? null,
-          },
-        });
-        return render(deps.cards.permissions({ sessionId: binding.session_id, permissions: next }), report);
-      }
-      if (action.action === "model_page") {
-        const binding = state.sessions[incoming.chatId];
-        if (!binding?.session_id) return { toast: { type: "info", content: "还没有会话" } };
-        if (action.sessionId && action.sessionId !== binding.session_id) {
-          return { toast: { type: "warning", content: "已切换到其他会话，请重新打开设置卡片" } };
-        }
-        return render(await modelCard(binding.session_id, binding.workspace, action.filter, action.page), `第 ${action.page + 1} 页`, "info");
-      }
-      if (action.action === "set_control") {
-        if (action.kind === "behavior") {
-          const report = await applyControl("", "behavior", action.value);
-          return render(deps.cards.settingsDone(report), report);
-        }
-        const binding = state.sessions[incoming.chatId];
-        const sessionId = binding?.session_id;
-        if (!sessionId || !binding) return { toast: { type: "info", content: "还没有会话" } };
-        if (action.sessionId && action.sessionId !== sessionId) {
-          return { toast: { type: "warning", content: "已切换到其他会话，请重新打开设置卡片" } };
-        }
-        const report = await applyControl(sessionId, action.kind, action.value);
-        if (action.kind === "permissions") {
-          const show = await sessionShow(sessionId, binding.workspace).catch(() => null);
-          if (show?.permissions) {
-            return render(deps.cards.permissions({ sessionId, permissions: show.permissions }), formatPermissionsLabel(show.permissions));
-          }
-        }
+      if (action.action === "set_control" && action.kind === "behavior") {
+        const report = await applyControl("", "behavior", action.value);
         return render(deps.cards.settingsDone(report), report);
+      }
+      if (action.action === "toggle_auto_grant" || action.action === "model_page" || action.action === "set_control") {
+        const sessionId = current?.session_id;
+        if (!sessionId || action.sessionId !== sessionId) {
+          return { toast: { type: "warning", content: "会话已切换或卡片已失效，请重新打开设置" } };
+        }
+        if (action.action === "model_page") {
+          return render(await modelCard(sessionId, current.workspace, action.filter, action.page), `第 ${action.page + 1} 页`, "info");
+        }
+        let report: string;
+        if (action.action === "toggle_auto_grant") {
+          const { permissions } = await sessionShow(sessionId, current.workspace);
+          report = await applyControlOp(sessionId, {
+            set_permissions: {
+              sandbox: "workspace-write",
+              approval: "never",
+              network: action.field === "network" ? action.value : (permissions?.network ?? false),
+              gpu: action.field === "gpu" ? action.value : (permissions?.gpu ?? false),
+              writable_roots: permissions?.writable_roots ?? null,
+            },
+          });
+        } else {
+          report = await applyControl(sessionId, action.kind, action.value);
+        }
+        const show = await sessionShow(sessionId, current.workspace).catch(() => null);
+        const kind = action.action === "toggle_auto_grant" ? "permissions" : action.kind;
+        if (kind === "permissions" && show?.permissions) {
+          return render(deps.cards.permissions({ sessionId, permissions: show.permissions }), formatPermissionsLabel(show.permissions));
+        }
+        const text = show && (kind === "model" || kind === "mode" || kind === "effort")
+          ? `${report}\n当前 ${kind}：${show[kind] ?? "默认"}`
+          : report;
+        return render(deps.cards.settingsDone(text, sessionId), report);
       }
       const params: DecisionAnswerParams = {
         session_id: action.sessionId,

@@ -748,7 +748,7 @@ describe("session", () => {
       const modelPage = await ctx.session.handleCardAction({
         messageId: "om_card",
         chatId: "oc",
-        action: { action: "model_page", page: 2, filter: "" },
+        action: { action: "model_page", sessionId: "sess-1", page: 2, filter: "" },
       });
       expect(ctx.feishu.updates).toEqual([]);
       expect(JSON.stringify(modelPage.card?.data)).toContain("第 3/3 页");
@@ -775,11 +775,12 @@ describe("session", () => {
       const ctx = await bound();
       await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/mode plan" });
       await ctx.session.handleText({ messageId: "om_3", chatId: "oc", text: "/effort low" });
-      await ctx.session.handleCardAction({
+      const saved = await ctx.session.handleCardAction({
         messageId: "om_card",
         chatId: "oc",
-        action: { action: "set_control", kind: "model", value: "m05" },
+        action: { action: "set_control", sessionId: "sess-1", kind: "model", value: "m05" },
       });
+      expect(JSON.stringify(saved.card?.data)).toContain("m12");
       const applied = ctx.rpc.calls.filter((c) => c.method === "control/apply").map((c) => (c.params as { control: unknown }).control);
       expect(applied).toEqual([{ set_mode: "plan" }, { set_effort: "low" }, { set_model: "m05" }]);
 
@@ -1464,7 +1465,7 @@ describe("session", () => {
       await ctx.session.handleCardAction({
         messageId: "om_p_card",
         chatId: "oc",
-        action: { action: "toggle_auto_grant", field: "gpu", value: true },
+        action: { action: "toggle_auto_grant", sessionId: "sess-1", field: "gpu", value: true },
       });
       const lastApplied = ctx.rpc.calls.filter((c) => c.method === "control/apply").at(-1)?.params as { control: unknown };
       expect(lastApplied.control).toEqual({
@@ -1633,6 +1634,10 @@ describe("session", () => {
         chatId: "oc",
         action: { action: "select_session", sessionId: "sess-b", workspace: "/tmp/ws" },
       });
+      const unscoped = await ctx.session.handleCardAction({
+        messageId: "om_old_model", chatId: "oc", action: { action: "set_control", kind: "model", value: "m2" },
+      });
+      expect(unscoped.toast.type).toBe("warning");
       const resPerm = await ctx.session.handleCardAction({
         messageId: "om_old_perm",
         chatId: "oc",

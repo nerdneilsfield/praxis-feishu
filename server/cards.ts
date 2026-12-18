@@ -367,10 +367,11 @@ export function createCardBuilders(): CardBuilders {
       ]);
     },
 
-    settingsDone(text) {
+    settingsDone(text, sessionId) {
       return menuCard("praxis · 已设置", "green", [
-        md(text), button("继续设置", { action: "open_help", page: "settings" }),
-        button("当前状态", { action: "open_status" }),
+        md(sessionId ? `会话 \`${sessionId.slice(0, 8)}\`\n${text}` : text),
+        button("继续设置", { action: "open_help", page: sessionId ? "settings" : "turns" }),
+        button("当前状态", { action: "open_status", sessionId }),
       ]);
     },
 
@@ -642,7 +643,7 @@ export function createCardBuilders(): CardBuilders {
       const netOn = p.network === true;
       const gpuOn = p.gpu === true;
       const elements: Array<Record<string, unknown>> = [
-        md(`当前权限：**${formatPermissionsLabel(p)}**`),
+        md(`会话 \`${input.sessionId.slice(0, 8)}\` · 当前权限：**${formatPermissionsLabel(p)}**`),
       ];
       if (p.writable_roots && p.writable_roots.length > 0) {
         elements.push(md(`当前额外可写目录：${p.writable_roots.map((dir) => `\`${dir}\``).join(", ")}`));
@@ -653,7 +654,7 @@ export function createCardBuilders(): CardBuilders {
         { label: "自动 (auto)", value: "auto" },
         { label: "完全访问 (full-access)", value: "full-access" },
       ];
-      const sid = input.sessionId ? { sessionId: input.sessionId } : {};
+      const sid = { sessionId: input.sessionId };
       for (const option of presets) {
         elements.push(button(
           option.label,
@@ -682,7 +683,8 @@ export function createCardBuilders(): CardBuilders {
     choice(input) {
       const { pager } = input;
       const sid = input.sessionId ? { sessionId: input.sessionId } : {};
-      const elements: Array<Record<string, unknown>> = [md(`当前：**${input.current ?? "默认"}**${pager?.filter ? ` · 筛选：\`${pager.filter}\`` : ""}`)];
+      const target = input.sessionId ? `会话 \`${input.sessionId.slice(0, 8)}\` · ` : "";
+      const elements: Array<Record<string, unknown>> = [md(`${target}当前：**${input.current ?? "默认"}**${pager?.filter ? ` · 筛选：\`${pager.filter}\`` : ""}`)];
       for (const option of input.options) {
         elements.push(button(
           option.label,
