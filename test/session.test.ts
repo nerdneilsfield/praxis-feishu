@@ -500,18 +500,15 @@ describe("session", () => {
       { question: "Pick some", options: [{ label: "X" }, { label: "Y" }], multi: true },
       { question: "Say it", multi: false },
     ];
-    rpc.emit({
-      type: "event",
-      session_id: "sess-1",
-      workspace: "/tmp/ws",
-      project: "/tmp/ws",
-      seq: 6,
-      cursor: 6,
-      turn_id: "turn-1",
-      kind: "decision_opened",
-      payload: { decision_id: "dec-q", kind: "question", summary: "Pick one", paths: [], diff: "", questions },
-    });
-    await waitFor(() => feishu.cards.some((card) => JSON.stringify(card).includes("dec-q")));
+    const ask = async (decisionId: string, seq: number) => {
+      rpc.emit({
+        type: "event", session_id: "sess-1", workspace: "/tmp/ws", project: "/tmp/ws",
+        seq, cursor: seq, turn_id: "turn-1", kind: "decision_opened",
+        payload: { decision_id: decisionId, kind: "question", summary: "Pick one", paths: [], diff: "", questions },
+      });
+      await waitFor(() => feishu.cards.some(card => JSON.stringify(card).includes(decisionId)));
+    };
+    await ask("dec-q", 6);
     const opened = JSON.stringify(feishu.cards.at(-1));
     expect(opened).toContain("回答问题");
     expect(opened).toContain("Pick one");
@@ -534,16 +531,23 @@ describe("session", () => {
       accepted: false,
       origin,
     });
-    const submitted = await session.handleCardAction({
-      messageId: "om_card",
-      chatId: "oc",
+    const stale = await session.handleCardAction({
+      messageId: "om_card", chatId: "oc",
       action: { action: "decide", sessionId: "sess-1", decisionId: "dec-q", accepted: true },
+    });
+    expect(stale.toast.content).toBe("已经有人回答了");
+    expect(rpc.calls.filter(call => call.method === "decision/answer")).toHaveLength(1);
+    await ask("dec-next", 7);
+    const submitted = await session.handleCardAction({
+      messageId: "om_next",
+      chatId: "oc",
+      action: { action: "decide", sessionId: "sess-1", decisionId: "dec-next", accepted: true },
       formValue: { q0: "B", q0t: "note", q1: ["X", "Y"], q1t: "", q2t: "plain" },
     });
     expect(submitted.toast.content).toBe("已回答");
     expect(rpc.calls.filter((call) => call.method === "decision/answer").at(-1)?.params).toEqual({
       session_id: "sess-1",
-      decision_id: "dec-q",
+      decision_id: "dec-next",
       accepted: true,
       origin,
       answers: [

@@ -1347,6 +1347,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const action: CardAction = incoming.action;
     const open = action.action === "decide" ? decisions.get(decisionKey(action.sessionId, action.decisionId)) : undefined;
     const kind = open?.kind ?? "write";
+    const alreadyResolved = async (sessionId: string): Promise<CardResponse> => {
+      if (open) open.result ??= "已处理";
+      const text = open ? `已经有人回答了 · ${open.result}` : "已经有人回答了";
+      await updateDecision(incoming.messageId, kind, sessionId, text);
+      return { toast: { type: "info", content: "已经有人回答了" } };
+    };
     const failure = (content: string): CardResponse => ({
       toast: { type: "error", content },
       ...(action.action.startsWith("open_") || action.action === "select_session"
@@ -1651,6 +1657,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           : report;
         return render(deps.cards.settingsDone(text, sessionId), report);
       }
+      if (open?.result) return await alreadyResolved(action.sessionId);
       const params: DecisionAnswerParams = {
         session_id: action.sessionId,
         decision_id: action.decisionId,
@@ -1667,10 +1674,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       return { toast: { type: "success", content: decisionToast(kind, action.accepted) } };
     } catch (err) {
       if (action.action === "decide" && err instanceof RpcCallError && err.dataCode === "already_resolved") {
-        if (open) open.result ??= "已处理";
-        const text = open ? `已经有人回答了 · ${open.result}` : "已经有人回答了";
-        await updateDecision(incoming.messageId, kind, action.sessionId, text);
-        return { toast: { type: "info", content: "已经有人回答了" } };
+        return alreadyResolved(action.sessionId);
       }
       logError("session.card.failed", err, { messageId: incoming.messageId });
       return failure(err instanceof Error ? err.message : "处理失败");

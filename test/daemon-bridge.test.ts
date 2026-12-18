@@ -1,7 +1,7 @@
 // 用真实的 praxis daemon 和假的飞书端口跑一轮消息和一次写入确认。
 // 二进制默认是本机为联调检出的 6ce526e。没有这份二进制时跳过，发布工作流不依赖它。
 import { execFile } from "node:child_process";
-import { createServer, type Server, type Socket } from "node:net";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,7 +12,10 @@ import { daemonSocketPath, startBridge } from "../index.server.js";
 import type { BridgeConfig, CardAction, FeishuChannel, FeishuPort, SessionController } from "../server/contracts.js";
 import { createFileStore } from "../server/store.js";
 import { openPraxisLink } from "../server/herdr.js";
-import { initializeRpc } from "../server/rpc.js";
+import { createSession } from "../server/session.js";
+import { createCardBuilders } from "../server/cards.js";
+import type { SessionsListResult, UnreadStatus } from "../server/rpc-types.js";
+import { attachRpc, initializeRpc } from "../server/rpc.js";
 
 const exec = promisify(execFile);
 const PRAXIS = process.env.PRAXIS_BIN ?? "/tmp/praxis-feishu-daemon/target/debug/praxis";
@@ -205,12 +208,30 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(JSON.stringify(page.card?.data)).toContain("stub answer");
     await session.handleText({ messageId: "om_outline", chatId: "oc_dm", text: "/outline" });
     const pick = callbackValues(sent.at(-1)?.card).find(item => item.action === "reply_page")!;
+    const observer = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+    stops.push(async () => observer.close());
+    await initializeRpc(observer, "0");
+    const origin = { channel: "feishu", user: "ou_owner" };
+    const summary = async (remote = false) => {
+      const result = await observer.call<SessionsListResult>("sessions/list", { all: true, ...(remote ? { origin } : {}) });
+      return result.sessions.find(s => s.session_id === pick.sessionId)!;
+    };
+    const unread = await summary();
+    expect(unread.unread_count).toBe(1);
+    expect(unread.first_unread_seq).toBeGreaterThan(0);
+    expect(await summary(true)).toMatchObject({ unread_count: 0, first_unread_seq: null });
     const selected = await session.handleCardAction({
       messageId: "om_outline", chatId: "oc_dm",
       action: { action: "reply_page", sessionId: String(pick.sessionId), turnId: String(pick.turnId),
         page: 0, outlineBefore: Number(pick.outlineBefore) },
     });
     expect(JSON.stringify(selected.card?.data)).toContain("stub answer");
+    // 飞书账号与本地用户没有共享读点。预览、打开及被拒的远端标记都不能消费本地结果。
+    const read = { session_id: pick.sessionId, through_seq: unread.first_unread_seq! };
+    await expect(observer.call("session/markRead", { ...read, origin })).rejects.toMatchObject({ dataCode: "denied" });
+    expect((await summary()).unread_count).toBe(1);
+    expect((await observer.call<UnreadStatus>("session/markRead", read)).unread_count).toBe(0);
+    expect((await observer.call<UnreadStatus>("session/markRead", { ...read, through_seq: read.through_seq - 1 })).unread_count).toBe(0);
     const back = callbackValues(selected.card?.data).find(item => item.action === "open_outline")!;
     const returned = await session.handleCardAction({
       messageId: "om_outline", chatId: "oc_dm",
@@ -246,6 +267,8 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(second.toast.content).toBe("已经有人回答了");
     expect(JSON.stringify(updated.at(-1)?.card)).toContain("已经有人回答了");
     expect(JSON.stringify(updated.at(-1)?.card)).toContain("已允许写入");
+    await waitFor("next unread result", async () => (await summary()).unread_count === 1);
+    expect((await summary()).first_unread_seq).toBeGreaterThan(read.through_seq);
     const preview = await click(callbackValues(selected.card?.data).find(v => v.boundary === "before") as CardAction);
     expect(JSON.stringify(preview.card)).toContain("新会话，文件不回退");
     expect(JSON.stringify(preview.card)).toContain("hello");
@@ -254,7 +277,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(JSON.stringify(branch.card)).toContain('"default_value":"hello"');
   }, 60_000);
 
-  test("a question decision is answered through the form and the program sees it", async () => {
+  test("reconnect preserves the original job, form, reply and artifact targets", async () => {
     const root = await mkdtemp(join(tmpdir(), "px-feishu-"));
     const home = join(root, "home");
     const workspace = await realpath(await mkdtemp(join(root, "ws-")));
@@ -335,7 +358,6 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
 
     const sent: Array<{ text?: string; card?: unknown }> = [];
     const updated: Array<{ messageId: string; card: unknown }> = [];
-    let session!: SessionController;
     let cardN = 0;
     const files: [string, Buffer][] = [];
     const port: FeishuPort = {
@@ -352,25 +374,22 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
         updated.push({ messageId, card });
       },
     };
-    const channel: FeishuChannel = {
-      port,
-      async start(created) {
-        session = created;
-      },
-      async stop() {},
-    };
-    const stopBridge = await startBridge({
-      feishuAppId: "app",
-      feishuAppSecret: "secret",
-      ownerOpenId: "ou_owner",
-      socketPath: daemonSocketPath(state),
-      stateFile: bridgeState,
-    }, { channel, store: createFileStore(bridgeState) });
-    stops.push(stopBridge);
+    const socketPath = daemonSocketPath(state);
+    const socket = createConnection(socketPath);
+    const session = await createSession({
+      ownerOpenId: "ou_owner", version: "0", store: createFileStore(bridgeState),
+      feishu: port, cards: createCardBuilders(), rpc: attachRpc(socket),
+      reconnect: () => openPraxisLink({ socketPath }), reconnectDelayMs: 50,
+    });
+    stops.push(() => session.close());
+    await session.startup();
 
     await session.handleText({ messageId: "om_ask", chatId: "oc_dm", text: "ask me" });
     await waitFor("question card", () => sent.some((item) => JSON.stringify(item.card ?? "").includes("Pick one")));
-    const decision = sent.map((item) => item.card).find((card) => JSON.stringify(card ?? "").includes("Pick one"));
+    const cards = sent.filter(item => item.card);
+    const questionIndex = cards.findIndex(item => JSON.stringify(item.card).includes("Pick one"));
+    const decision = cards[questionIndex]?.card;
+    const questionMessageId = `om_card_${questionIndex + 1}`;
     const opened = JSON.stringify(decision);
     expect(opened).toContain("回答问题");
     expect(opened).toContain('"tag":"select_static"');
@@ -385,11 +404,29 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(opened).toContain('"initial_option":"north"');
     const table = sent.find(item => JSON.stringify(item).includes("Metrics"));
     expect(JSON.stringify(table)).toContain('"c1":"60"');
-    const panelIndex = sent.filter(item => item.card).findIndex(item => JSON.stringify(item).includes("Results"));
-    const panel = sent.filter(item => item.card)[panelIndex]?.card;
+    const panelIndex = cards.findIndex(item => JSON.stringify(item).includes("Results"));
+    const panel = cards[panelIndex]?.card;
     await waitFor("panel update during form entry", () => updated.some(item => JSON.stringify(item.card).includes("second")));
     const refreshed = updated.find(item => item.messageId === `om_card_${panelIndex + 1}` && JSON.stringify(item.card).includes("second"));
     expect(refreshed).toBeDefined();
+    await session.handleText({ messageId: "om_jobs", chatId: "oc_dm", text: "/jobs" });
+    const list = sent.at(-1)?.card;
+    expect(JSON.stringify(list)).toContain("bridge-job");
+    const click = (card: unknown, action: string) => session.handleCardAction({
+      messageId: "om_jobs", chatId: "oc_dm",
+      action: callbackValues(card).find(item => item.action === action) as CardAction,
+    });
+    await session.handleText({ messageId: "om_files", chatId: "oc_dm", text: "/artifacts" });
+    const artifacts = sent.at(-1)?.card;
+    expect(JSON.stringify(artifacts)).toContain("结果.csv");
+    expect(files).toHaveLength(0);
+    const cancel = sent.flatMap(item => callbackValues(item.card)).find(v => v.action === "cancel") as CardAction;
+    socket.destroy();
+    await new Promise(resolve => socket.once("close", resolve));
+    expect((await click(list, "job_log")).toast.content).toContain("重连");
+    await waitFor("original job after reconnect", async () =>
+      JSON.stringify((await click(list, "job_log")).card ?? "").includes("job-ready"));
+    expect(sent.filter(item => JSON.stringify(item).includes("Pick one"))).toHaveLength(1);
     const stale = await session.handleCardAction({
       messageId: refreshed!.messageId, chatId: "oc_dm", action: callbackValues(panel)[0] as CardAction,
     });
@@ -400,7 +437,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(detail.toast.content).toBe("已打开详情");
     expect(sent.at(-1)?.text).toBe("Results\nsecond");
     const answered = await session.handleCardAction({
-      messageId: "om_ask_card",
+      messageId: questionMessageId,
       chatId: "oc_dm",
       action: {
         action: "decide",
@@ -413,32 +450,18 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(answered.toast.content).toBe("已回答");
     await waitFor("model saw the answer", () => stub.bodies.some((body) => body.includes("hello") && body.includes("note")));
     await waitFor("finished card", () => [...sent, ...updated].some((item) => JSON.stringify(item).includes("answered ok")));
+    expect(stub.bodies).toHaveLength(2);
     expect(stub.bodies.at(-1)).toContain("'choices': ['stable-b']");
     expect(stub.bodies.at(-1)).toContain("'values': {'score': 60, 'region': 'north', 'title': '记录'}");
     const repeated = await session.handleCardAction({
-      messageId: "om_ask_card", chatId: "oc_dm", action: value as CardAction,
-      formValue: { q0: "A", q2f2: "重复" },
+      messageId: questionMessageId, chatId: "oc_dm", action: value as CardAction,
     });
     expect(repeated.toast.content).toContain("已经有人回答");
     expect(updated.some((item) => JSON.stringify(item.card).includes("已回答"))).toBe(true);
     expect(updated.some(item => JSON.stringify(item.card).includes("处理中 1/2"))).toBe(true);
     expect(sent.filter(item => item.text?.includes("warn · bridge-notice"))).toHaveLength(1);
 
-    await session.handleText({ messageId: "om_jobs", chatId: "oc_dm", text: "/jobs" });
-    const list = sent.at(-1)?.card;
-    expect(JSON.stringify(list)).toContain("bridge-job");
-    const click = (card: unknown, action: string) => session.handleCardAction({
-      messageId: "om_jobs", chatId: "oc_dm",
-      action: callbackValues(card).find(item => item.action === action) as CardAction,
-    });
-    await session.handleText({ messageId: "om_files", chatId: "oc_dm", text: "/artifacts" });
-    const artifacts = sent.at(-1)?.card;
-    expect(JSON.stringify(artifacts)).toContain("结果.csv");
-    expect(files).toHaveLength(0);
-    const download = await click(artifacts, "download_artifact");
-    expect(download.toast.type, download.toast.content).toBe("success");
-    expect(files[0]?.[0]).toBe("结果.csv");
-    expect(files[0]?.[1].equals(Buffer.from("old".repeat(100000)))).toBe(true);
+    expect([...sent, ...updated].filter(item => JSON.stringify(item.card ?? "").includes("answered ok"))).toHaveLength(1);
     await session.handleText({ messageId: "om_outline", chatId: "oc_dm", text: "/outline" });
     const reply = await click(sent.at(-1)?.card, "reply_page");
     const preview = await session.handleCardAction({
@@ -451,6 +474,13 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(JSON.stringify(fork.card)).not.toContain("send_draft");
     await session.handleText({ messageId: "om_new", chatId: "oc_dm", text: "/new" });
     expect(JSON.stringify(sent.at(-1)?.card)).toContain("已新建并切换到会话");
+    const oldCancel = await session.handleCardAction({ messageId: "om_old", chatId: "oc_dm", action: cancel });
+    expect(oldCancel.toast.content).toContain("已结束");
+    expect(files).toHaveLength(0);
+    const download = await click(artifacts, "download_artifact");
+    expect(download.toast.type, download.toast.content).toBe("success");
+    expect(files[0]?.[0]).toBe("结果.csv");
+    expect(files[0]?.[1].equals(Buffer.from("old".repeat(100000)))).toBe(true);
     const log = await click(list, "job_log");
     expect(JSON.stringify(log.card)).toContain("job-ready");
     const stopped = await click(log.card, "job_stop");

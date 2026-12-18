@@ -1102,6 +1102,12 @@ sessions: SessionSummary[]
  * via the `definition` "SessionSummary".
  */
 export interface SessionSummary {
+/**
+ * This session alone, excluding descendants. Unknown if any request is unpriced.
+ */
+own_cost_usd?: (number | null)
+first_unread_seq?: (number | null)
+unread_count: number
 session_id: string
 workspace: string
 /**
@@ -1146,6 +1152,23 @@ origin?: (Origin | null)
 from_turn: string
 to_turn?: (string | null)
 path?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MarkReadParams".
+ */
+export interface MarkReadParams {
+session_id: string
+through_seq: number
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "UnreadStatus".
+ */
+export interface UnreadStatus {
+first_unread_seq?: (number | null)
+unread_count: number
 }
 /**
  * Result for `session/reply`.
@@ -1622,6 +1645,9 @@ target: string
 on_kinds: string
 wake: boolean
 once: boolean
+source_id?: (string | null)
+prompt?: (string | null)
+scoped?: boolean
 }
 /**
  * Parameters for `session/unwatch`.
@@ -1982,6 +2008,8 @@ target: string
 on: string[]
 wake?: (boolean | null)
 once?: (boolean | null)
+source_id?: (string | null)
+prompt?: (string | null)
 }
 /**
  * Result for `session/watch`.
@@ -2056,6 +2084,46 @@ origin?: (Origin | null)
  */
 export interface ScheduleListResult {
 schedules: ScheduleInfo[]
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleRunsParams".
+ */
+export interface ScheduleRunsParams {
+schedule_id?: (string | null)
+session_id?: (string | null)
+caller?: (string | null)
+before?: (number | null)
+limit?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleRunsResult".
+ */
+export interface ScheduleRunsResult {
+items: ScheduleRun[]
+next_before?: (number | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleRun".
+ */
+export interface ScheduleRun {
+id: number
+schedule_id: string
+session_id: string
+prompt: string
+scheduled_at: number
+queued_at: number
+seq: number
+delivered_at?: (string | null)
+turn_id?: (string | null)
+status: string
+result?: (string | null)
+elapsed_seconds?: (number | null)
+tokens?: (number | null)
+cost_usd?: (number | null)
 }
 /**
  * Parameters for `schedule/remove`.
