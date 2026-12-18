@@ -182,11 +182,10 @@ export function createFeishuChannel(
   // start() 先赋值再注册回调。
   let session: SessionController;
 
-  // 用户已在同卡导航时，不用超时操作的迟到结果覆盖新页面。
-  const deferred = new Map<string, Promise<CardResponse>>();
+  // 同一消息只让最后一次点击返回页面，包含超时前后的回调。
+  const latest = new Map<string, Promise<CardResponse>>();
 
   function raceWithLoading(pending: Promise<CardResponse>, messageId: string, chatId: string): Promise<CardResponse> {
-    deferred.delete(messageId);
     // safe 永不 reject：session 抛错记为失败 toast；超时后后台继续，不取消。
     const safe = pending.then(
       (res) => res,
@@ -195,16 +194,16 @@ export function createFeishuChannel(
         return FAILED_RESPONSE;
       },
     );
+    latest.set(messageId, safe);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<CardResponse>((resolve) => {
       timer = setTimeout(() => {
         logInfo("feishu.card.action.timeout", { messageId, timeoutMs: CARD_ACTION_TIMEOUT_MS });
         resolve(LOADING_RESPONSE);
         // 只有超时分支负责 PATCH。正常回调直接携带 raw 卡片。
-        deferred.set(messageId, safe);
         void safe.then(async ({ card, toast }) => {
-          if (deferred.get(messageId) !== safe) return;
-          deferred.delete(messageId);
+          if (latest.get(messageId) !== safe) return;
+          latest.delete(messageId);
           if (card) await port.updateCard(messageId, card.data);
           else if (toast.type === "error" || toast.type === "warning") await port.sendText(chatId, toast.content);
         }).catch((err: unknown) => logError("feishu.card.deferred.failed", err, { messageId }));
@@ -212,6 +211,9 @@ export function createFeishuChannel(
     });
     return Promise.race([safe, timeout]).then((res) => {
       if (timer !== undefined) clearTimeout(timer);
+      if (res === LOADING_RESPONSE) return res;
+      if (latest.get(messageId) !== safe) return { toast: { type: "info" as const, content: "已切换页面" } };
+      latest.delete(messageId);
       return res;
     });
   }

@@ -482,7 +482,7 @@ describe("cardAction 监听", () => {
     }
   });
 
-  test("返回帮助后，慢查询不会覆盖新的页面", async () => {
+  test.each([0, 1000, 2600])("返回帮助后，慢查询不会覆盖新的页面（%i ms）", async (delay) => {
     vi.useFakeTimers();
     try {
       const { feishu, fake } = setup();
@@ -492,11 +492,12 @@ describe("cardAction 监听", () => {
       await feishu.start(makeSession({ handleCardAction: vi.fn().mockReturnValueOnce(slow).mockResolvedValue(home) }));
       const click = fake.handlers["cardAction"]!;
       const first = click(cardEvt({ action: "open_workspace" }));
-      await vi.advanceTimersByTimeAsync(2600);
-      await first;
+      await vi.advanceTimersByTimeAsync(delay);
       expect(await click(cardEvt({ action: "open_help", page: "home" }))).toEqual(home);
+      if (delay > 0) await vi.advanceTimersByTimeAsync(2600);
       finish({ card: { type: "raw", data: { schema: "2.0" } }, toast: { type: "success", content: "工作区" } });
       await vi.advanceTimersByTimeAsync(0);
+      expect(await first).not.toHaveProperty("card");
       expect(fake.updated).toEqual([]);
       await feishu.stop();
     } finally {
