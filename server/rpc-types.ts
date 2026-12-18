@@ -1339,6 +1339,139 @@ mime: string
 data: string
 }
 /**
+ * Parameters for `session/export`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionExportParams".
+ */
+export interface SessionExportParams {
+session_id: string
+/**
+ * Destination bundle path on the daemon host.
+ */
+output: string
+/**
+ * Whether to embed reachable image and artifact bytes in the bundle.
+ */
+include_artifacts?: boolean
+/**
+ * Optional turn id limiting export scope through that turn inclusive.
+ */
+through_turn?: (string | null)
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/export`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionExportResult".
+ */
+export interface SessionExportResult {
+output: string
+session_id: string
+source_workspace: string
+event_count: number
+message_count: number
+included_images: number
+missing_images: string[]
+included_artifacts: number
+missing_artifacts: string[]
+excluded: ExportExcludedCounts
+sensitive_content_warning: string
+}
+/**
+ * Counts of live/non-portable items deliberately excluded from a portable export.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExportExcludedCounts".
+ */
+export interface ExportExcludedCounts {
+pending_decisions?: number
+active_jobs?: number
+pending_inbox?: number
+watches?: number
+schedules?: number
+permissions?: number
+}
+/**
+ * Parameters for `session/importPreview`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionImportPreviewParams".
+ */
+export interface SessionImportPreviewParams {
+/**
+ * Source portable bundle path on the daemon host.
+ */
+source: string
+/**
+ * Target workspace directory where the new session would be created.
+ */
+workspace: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/importPreview`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionImportPreviewResult".
+ */
+export interface SessionImportPreviewResult {
+format: string
+version: number
+source_session_id: string
+source_workspace: string
+source_workspace_available: boolean
+target_workspace: string
+session_count: number
+event_count: number
+message_count: number
+included_images: number
+missing_images: string[]
+included_artifacts: number
+missing_artifacts: string[]
+excluded: ExportExcludedCounts
+sensitive_content_warning: string
+unknown_fields_ignored?: string[]
+}
+/**
+ * Parameters for `session/import`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionImportParams".
+ */
+export interface SessionImportParams {
+/**
+ * Source portable bundle path on the daemon host.
+ */
+source: string
+/**
+ * Target workspace directory where the new session is created.
+ */
+workspace: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/import`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionImportResult".
+ */
+export interface SessionImportResult {
+session_id: string
+source_session_id: string
+source_workspace: string
+target_workspace: string
+event_count: number
+imported_images: number
+missing_images: string[]
+imported_artifacts: number
+missing_artifacts: string[]
+excluded: ExportExcludedCounts
+unknown_fields_ignored?: string[]
+}
+/**
  * Parameters for `models/list`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
