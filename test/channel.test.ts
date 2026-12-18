@@ -508,4 +508,20 @@ describe("stop 幂等", () => {
     const { feishu } = setup();
     await expect(feishu.stop()).resolves.toBeUndefined();
   });
+
+  test("新卡片动作 select_session / toggle_auto_grant / dismiss_inbox 可通过 schema 校验", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    for (const val of [
+      { action: "select_session", sessionId: "s1", workspace: "/tmp/ws" },
+      { action: "toggle_auto_grant", field: "gpu", value: true },
+      { action: "dismiss_inbox", sessionId: "s1", seq: 7 },
+    ]) {
+      const res = await fake.handlers["cardAction"]?.(cardEvt(val)) as { toast: { type: string } };
+      expect(res.toast.type).toBe("success");
+    }
+    expect(session.handleCardAction).toHaveBeenCalledTimes(3);
+    await feishu.stop();
+  });
 });

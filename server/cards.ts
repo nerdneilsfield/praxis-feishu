@@ -1,10 +1,68 @@
 import * as path from "node:path";
-import type { CardBuilders, DecisionQuestion, FeishuCard, ReplyStatus, SessionShow } from "./contracts.js";
+import type {
+  CardBuilders,
+  DecisionQuestion,
+  FeishuCard,
+  ReplyStatus,
+  SessionPermissions,
+  SessionShow,
+} from "./contracts.js";
 import { excerpt } from "./history.js";
-import type { DaemonStatusResult } from "./rpc-types.js";
+import type { DaemonStatusResult, SessionSummary } from "./rpc-types.js";
 
 export function workspaceName(workspace: string): string {
   return path.basename(workspace) || workspace;
+}
+
+export function permissionsPreset(p: SessionPermissions): "read-only" | "default" | "auto" | "full-access" | null {
+  if (p.mode === "off") return "full-access";
+  if (p.mode === "read-only") return "read-only";
+  if (p.mode === "workspace-write") {
+    return p.approval === "never" ? "auto" : "default";
+  }
+  return null;
+}
+
+export function formatPermissionsLabel(p: SessionPermissions): string {
+  const preset = permissionsPreset(p);
+  const base = preset === "read-only" ? "只读 (read-only)"
+    : preset === "default" ? "默认 (default)"
+    : preset === "auto" ? "自动 (auto)"
+    : preset === "full-access" ? "完全访问 (full-access)"
+    : `${p.mode} · ${p.approval}`;
+  if (p.mode === "off") return base;
+  const extras: string[] = [];
+  if (p.network === true) extras.push("网络");
+  if (p.gpu === true) extras.push("GPU");
+  if (p.writable_roots && p.writable_roots.length > 0) extras.push(`+${p.writable_roots.length}目录`);
+  return extras.length > 0 ? `${base} · ${extras.join(" · ")}` : base;
+}
+
+function sessionLabel(session: Pick<SessionSummary, "session_id" | "name" | "title">): string {
+  const short = session.session_id.slice(0, 8);
+  const main = session.name?.trim() || session.title?.trim() || short;
+  return `${main} (\`${short}\`)`;
+}
+
+function sessionBadge(session: SessionSummary): string {
+  const parts: string[] = [];
+  if (session.waiting) parts.push("⚠️ 等待决定");
+  else if (session.state === "running") parts.push("🔵 运行中");
+  else if (session.failed) parts.push("🔴 失败");
+  else parts.push("空闲");
+  if (session.pending > 0) parts.push(`${session.pending} 待交付`);
+  if (session.children > 0) parts.push(`${session.children} 子会话`);
+  return parts.join(" · ");
+}
+
+function navButtons(): Array<Record<string, unknown>> {
+  return [
+    button("全部会话", { action: "open_sessions" }),
+    button("总览", { action: "open_overview" }),
+    button("当前状态", { action: "open_status" }),
+    button("历史记录", { action: "open_history" }),
+    button("待交付队列", { action: "open_queue" }),
+  ];
 }
 
 // 飞书 Card JSON 2.0。按钮值放在 behaviors，不放顶层 value。
@@ -46,6 +104,12 @@ function card(title: string, template: string, elements: Array<Record<string, un
     body: { elements },
   };
 }
+
+const STATUS_LABEL: Record<ReplyStatus, string> = {
+  running: "进行中",
+  done: "已完成",
+  failed: "失败",
+};
 
 const STATUS_TITLE: Record<ReplyStatus, string> = {
   running: "praxis · 进行中",
@@ -221,8 +285,11 @@ function statusCard(input: DaemonStatusResult, show?: SessionShow): FeishuCard {
 
 export function createCardBuilders(): CardBuilders {
   return {
-    reply(text, status, running, reasoning) {
+    reply(text, status, running, reasoning, meta) {
       const elements: Array<Record<string, unknown>> = [];
+      if (status === "running" && meta?.activity) {
+        elements.push(md(`> ${excerpt(meta.activity, 200)}`));
+      }
       if (reasoning) elements.push(reasoningPanel(reasoning));
       elements.push(md(excerpt(text || "…", CARD_TEXT_LIMIT)));
       if (status === "running" && running) {
@@ -230,12 +297,13 @@ export function createCardBuilders(): CardBuilders {
         const { at } = running;
         if (!running.live) elements.push(md("手动刷新：点“刷新”更新内容，本轮结束时自动更新。"));
         elements.push(
-          button("刷新", { action: "reply_refresh", turnId: running.turnId, at }, "primary"),
+          button("刷新", { action: "reply_refresh", sessionId: running.sessionId, turnId: running.turnId, at }, "primary"),
           button(running.live ? "改为手动刷新" : "改为实时刷新", { action: "reply_live", live: !running.live, at }),
           button("取消", { action: "cancel", sessionId: running.sessionId, turnId: running.turnId }, "danger"),
         );
       }
-      return card(STATUS_TITLE[status], STATUS_TEMPLATE[status], elements);
+      const title = meta?.label ? `praxis · ${meta.label} · ${STATUS_LABEL[status]}` : STATUS_TITLE[status];
+      return card(title, STATUS_TEMPLATE[status], elements);
     },
 
     decision(input) {
@@ -278,7 +346,265 @@ export function createCardBuilders(): CardBuilders {
     workspaceSwitched(workspace) {
       return card("praxis · 已切换工作区", "green", [
         md(`已切换到 ${workspaceName(workspace)}\n\`${workspace}\``),
+        button("在此工作区新建会话", { action: "new_session", workspace }, "primary"),
+        button("查看全部会话", { action: "open_sessions", workspace }),
       ]);
+    },
+
+    sessionPicker(input) {
+      const elements: Array<Record<string, unknown>> = [];
+      if (input.prompt) elements.push(md(input.prompt));
+      const filterLabel = input.workspaceFilter ? workspaceName(input.workspaceFilter) : "全部工作区";
+      elements.push(md(`筛选：**${filterLabel}** · 第 ${input.page + 1}/${input.pages} 页`));
+      if (input.sessions.length === 0) {
+        elements.push(md("（当前没有符合条件的会话，可直接新建一个会话）"));
+      } else {
+        for (const session of input.sessions) {
+          const isCurrent = session.session_id === input.currentSessionId;
+          const isWatched = input.watchedIds?.includes(session.session_id) ?? false;
+          const ws = workspaceName(session.workspace);
+          const title = sessionLabel(session);
+          const badge = sessionBadge(session);
+          const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : ""].filter(Boolean).join(" ");
+          elements.push(md(`${tags ? `${tags} ` : ""}**${title}**\n${ws} · ${badge}`));
+          const shortLabel = session.name?.trim() || session.session_id.slice(0, 8);
+          if (!isCurrent) {
+            elements.push(button(
+              `切换到 ${shortLabel}`,
+              { action: "select_session", sessionId: session.session_id, workspace: session.workspace },
+              session.waiting || session.state === "running" ? "primary" : "default",
+            ));
+          }
+          elements.push(button(
+            isWatched ? `取消关注 ${shortLabel}` : `关注 ${shortLabel}`,
+            { action: "toggle_watch", sessionId: session.session_id, workspace: session.workspace },
+          ));
+        }
+      }
+      if (input.pages > 1) {
+        if (input.page > 0) {
+          elements.push(button("上一页", {
+            action: "sessions_page",
+            page: input.page - 1,
+            ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
+          }));
+        }
+        if (input.page < input.pages - 1) {
+          elements.push(button("下一页", {
+            action: "sessions_page",
+            page: input.page + 1,
+            ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
+          }));
+        }
+      }
+      const createWs = input.workspaceFilter ?? input.currentWorkspace ?? input.workspaces[0];
+      if (createWs) {
+        elements.push(button(`新建会话 (${workspaceName(createWs)})`, { action: "new_session", workspace: createWs }, "primary"));
+      }
+      if (input.workspaceFilter) {
+        elements.push(button("查看全部工作区会话", { action: "open_sessions" }));
+      }
+      elements.push(button("刷新", {
+        action: "sessions_page",
+        page: input.page,
+        ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
+      }));
+      return card("praxis · 选择会话", "grey", elements);
+    },
+
+    sessionSwitched(input) {
+      const label = input.name?.trim() || input.title?.trim() || input.sessionId.slice(0, 8);
+      const actionText = input.created ? "已新建并切换到会话" : "已切换到会话";
+      const statusText = input.busy ? " · **进行中（已接管实时进展）**" : "";
+      const watchText = input.watched ? " · 已关注" : "";
+      return card("praxis · 当前会话", "green", [
+        md(`${actionText}：**${label}** (\`${input.sessionId.slice(0, 8)}\`)${statusText}${watchText}\n工作区：${workspaceName(input.workspace)} (\`${input.workspace}\`)`),
+        button("查看历史", { action: "open_history" }, "primary"),
+        button("当前状态", { action: "open_status" }),
+        button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId: input.sessionId, workspace: input.workspace }),
+        button("待交付队列", { action: "open_queue" }),
+        button("切换会话", { action: "open_sessions" }),
+      ]);
+    },
+
+    overview(input) {
+      const { status, sessions, currentSessionId } = input;
+      const { process: proc, counts } = status;
+      const waiting = sessions.filter((s) => s.waiting);
+      const running = sessions.filter((s) => !s.waiting && s.state === "running");
+      const idle = sessions.filter((s) => !s.waiting && s.state !== "running");
+      const template = waiting.length > 0 ? "orange" : running.length > 0 ? "blue" : "green";
+      const headerLines = [
+        `Daemon v${status.version} · 运行 ${statusDuration(status.uptime_ms)} · 活跃 ${statusDuration(status.busy_ms)}`,
+        `内存 ${statusBytes(proc.resident_bytes)} · CPU ${proc.cpu_percent.toFixed(1)}% · 子进程 ${proc.children.count} 个`,
+        `工作区 ${counts.workspaces} · 会话：已加载 ${counts.sessions_loaded} · 运行 ${counts.sessions_running} · 等待 ${counts.sessions_waiting} · 定时 ${counts.schedules_pending}`,
+      ];
+      const elements: Array<Record<string, unknown>> = [md(headerLines.join("\n"))];
+      if (status.usage.length > 0) {
+        const table = [
+          "| 窗口 | 请求 | Token | 费用 |",
+          "| --- | ---: | ---: | ---: |",
+          ...status.usage.map((row) => {
+            const tokens = row.input_tokens + row.output_tokens;
+            const cost = row.cost_usd == null ? "—" : `$${row.cost_usd.toFixed(4)}`;
+            return `| ${row.window} | ${row.requests} | ${statusTokens(tokens)} | ${cost} |`;
+          }),
+        ].join("\n");
+        elements.push(md(table));
+      }
+      const switchable = [...waiting, ...running, ...idle.slice(0, 6)];
+      if (switchable.length === 0) {
+        elements.push(md("**会话**：暂无历史会话"));
+      } else {
+        elements.push(md(`**会话概览**（等待 ${waiting.length} · 运行 ${running.length} · 空闲 ${idle.length}）`));
+        for (const s of switchable) {
+          const isCurrent = s.session_id === currentSessionId;
+          const isWatched = input.watchedIds?.includes(s.session_id) ?? false;
+          const ws = workspaceName(s.workspace);
+          const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : ""].filter(Boolean).join(" ");
+          elements.push(md(`${tags ? `${tags} ` : ""}${sessionLabel(s)} · ${ws} · ${sessionBadge(s)}`));
+          if (!isCurrent) {
+            elements.push(button(
+              `切换 · ${s.name?.trim() || s.session_id.slice(0, 8)}`,
+              { action: "select_session", sessionId: s.session_id, workspace: s.workspace },
+              s.waiting ? "primary" : "default",
+            ));
+          }
+        }
+        if (idle.length > 6) {
+          elements.push(md(`另有 ${idle.length - 6} 个空闲会话，点“全部会话”翻页查看。`));
+        }
+      }
+      elements.push(button("刷新总览", { action: "open_overview" }, "primary"));
+      elements.push(button("全部会话", { action: "open_sessions" }));
+      return card("praxis · 总览", template, elements);
+    },
+
+    sessionStatus(input) {
+      const { show, workspace, sessionId, busy, turnId, context, usage, pendingCount } = input;
+      const title = show.name?.trim() || sessionId.slice(0, 8);
+      const perm = show.permissions
+        ? formatPermissionsLabel(show.permissions)
+        : show.sandbox ?? "workspace-write";
+      const lines = [
+        `会话：**${title}** (\`${sessionId}\`)`,
+        `工作区：${workspaceName(workspace)} (\`${workspace}\`)`,
+        `状态：${busy ? `运行中${turnId ? ` · 回合 ${turnId}` : ""}` : "空闲"} · 待交付 ${pendingCount ?? show.pending ?? 0} · seq ${show.last_seq ?? 0}`,
+        `模型 ${show.model ?? "默认"} · 模式 ${show.mode} · effort ${show.effort ?? "默认"}`,
+        `权限：${perm}`,
+      ];
+      if (show.permissions?.writable_roots && show.permissions.writable_roots.length > 0) {
+        lines.push(`额外可写目录：${show.permissions.writable_roots.map((p) => `\`${p}\``).join(", ")}`);
+      }
+      if (context && context.input_budget) {
+        lines.push(`上下文：~${statusTokens(context.estimated_tokens ?? 0)} / ${statusTokens(context.input_budget)} (window ${statusTokens(context.context_window ?? 0)})`);
+      }
+      const reqCount = Array.isArray(usage?.requests) ? usage.requests.length : (usage?.requests ?? 0);
+      if (usage && reqCount > 0) {
+        const cost = usage.cost_usd == null ? "—" : `$${usage.cost_usd.toFixed(4)}`;
+        lines.push(`累计用量：${reqCount} 次 · 输入 ${statusTokens(usage.input_tokens ?? 0)} · 输出 ${statusTokens(usage.output_tokens ?? 0)} · 费用 ${cost}`);
+      }
+      if (show.goal) {
+        lines.push(`目标：${show.goal.text}${show.goal.done ? " (已完成)" : ""}`);
+      }
+      if (show.auto) {
+        const used = show.auto.turns_used ?? 0;
+        const max = show.auto.budget?.turns;
+        lines.push(`自主模式：已运行 ${used}${max ? `/${max}` : ""} 回合`);
+      }
+      return card("praxis · 当前会话状态", busy ? "blue" : "grey", [
+        md(lines.join("\n")),
+        button("查看历史", { action: "open_history" }, "primary"),
+        button("待交付队列", { action: "open_queue" }),
+        button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId, workspace }),
+        button("切换会话", { action: "open_sessions" }),
+        button("刷新", { action: "open_status" }),
+      ]);
+    },
+
+    history(input) {
+      const elements: Array<Record<string, unknown>> = [];
+      const header = input.title?.trim()
+        ? `**${input.title}** (\`${input.sessionId.slice(0, 8)}\`)`
+        : `会话 \`${input.sessionId.slice(0, 8)}\``;
+      elements.push(md(header));
+      if (input.items.length === 0) {
+        elements.push(md("（暂无对话记录）"));
+      } else {
+        const blocks = input.items.map((item) => {
+          const roleLabel = item.role === "user" ? "👤 你"
+            : item.role === "assistant" ? "🤖 助手"
+            : item.role === "tool" ? "🔧 工具"
+            : "ℹ️ 系统";
+          const ts = item.at ? ` · ${item.at.slice(0, 19).replace("T", " ")}` : "";
+          return `**${roleLabel}** #${item.seq}${ts}\n${excerpt(item.text, 500)}`;
+        });
+        elements.push(md(excerpt(blocks.join("\n\n---\n\n"), CARD_TEXT_LIMIT)));
+      }
+      if (input.hasMore && input.nextBeforeSeq !== undefined) {
+        elements.push(button("更早记录", { action: "open_history", beforeSeq: input.nextBeforeSeq }, "primary"));
+      }
+      elements.push(button("回到最新", { action: "open_history" }));
+      elements.push(button("当前状态", { action: "open_status" }));
+      return card("praxis · 会话历史", "grey", elements);
+    },
+
+    queue(input) {
+      const elements: Array<Record<string, unknown>> = [
+        md(`会话 \`${input.sessionId.slice(0, 8)}\` · 待交付消息 ${input.items.length} 条`),
+      ];
+      if (input.items.length === 0) {
+        elements.push(md("（队列为空）"));
+      } else {
+        for (const item of input.items) {
+          const kindLabel = item.kind === "steer" ? "补充" : item.kind === "redirect" ? "改向" : "排队";
+          const paused = item.paused ? " · 已暂停" : "";
+          elements.push(md(`**#${item.seq}** · ${kindLabel}${paused}\n${excerpt(item.text, 400)}`));
+          elements.push(button(`删除 #${item.seq}`, { action: "dismiss_inbox", sessionId: input.sessionId, seq: item.seq }, "danger"));
+        }
+        elements.push(button("清空全部", { action: "clear_queue", sessionId: input.sessionId }, "danger"));
+      }
+      elements.push(button("刷新队列", { action: "open_queue" }));
+      return card("praxis · 待交付队列", "grey", elements);
+    },
+
+    permissions(input) {
+      const p = input.permissions;
+      const preset = permissionsPreset(p);
+      const netOn = p.network === true;
+      const gpuOn = p.gpu === true;
+      const elements: Array<Record<string, unknown>> = [
+        md(`当前权限：**${formatPermissionsLabel(p)}**`),
+      ];
+      if (p.writable_roots && p.writable_roots.length > 0) {
+        elements.push(md(`当前额外可写目录：${p.writable_roots.map((dir) => `\`${dir}\``).join(", ")}`));
+      }
+      const presets: Array<{ label: string; value: string }> = [
+        { label: "只读 (read-only)", value: "read-only" },
+        { label: "默认 (default)", value: "default" },
+        { label: "自动 (auto)", value: "auto" },
+        { label: "完全访问 (full-access)", value: "full-access" },
+      ];
+      const sid = input.sessionId ? { sessionId: input.sessionId } : {};
+      for (const option of presets) {
+        elements.push(button(
+          option.label,
+          { action: "set_control", ...sid, kind: "permissions", value: option.value },
+          option.value === preset ? "primary" : "default",
+        ));
+      }
+      elements.push(button(
+        netOn ? "自动模式 + 关闭网络" : "自动模式 + 开启网络",
+        { action: "toggle_auto_grant", ...sid, field: "network", value: !netOn },
+        netOn ? "primary" : "default",
+      ));
+      elements.push(button(
+        gpuOn ? "自动模式 + 关闭 GPU" : "自动模式 + 开启 GPU",
+        { action: "toggle_auto_grant", ...sid, field: "gpu", value: !gpuOn },
+        gpuOn ? "primary" : "default",
+      ));
+      elements.push(md("需指定额外可写目录请发送文本命令：\n`/permissions auto --network --gpu --writable /data/dir`"));
+      return card("praxis · 权限设置", "grey", elements);
     },
 
     status(input, show) {
@@ -287,18 +613,19 @@ export function createCardBuilders(): CardBuilders {
 
     choice(input) {
       const { pager } = input;
+      const sid = input.sessionId ? { sessionId: input.sessionId } : {};
       const elements: Array<Record<string, unknown>> = [md(`当前：**${input.current ?? "默认"}**${pager?.filter ? ` · 筛选：\`${pager.filter}\`` : ""}`)];
       for (const option of input.options) {
         elements.push(button(
           option.label,
-          { action: "set_control", kind: input.kind, value: option.value },
+          { action: "set_control", ...sid, kind: input.kind, value: option.value },
           option.value === input.current ? "primary" : "default",
         ));
       }
       if (pager && pager.pages > 1) {
         elements.push(md(`第 ${pager.page + 1}/${pager.pages} 页`));
-        if (pager.page > 0) elements.push(button("上一页", { action: "model_page", page: pager.page - 1, filter: pager.filter }));
-        if (pager.page < pager.pages - 1) elements.push(button("下一页", { action: "model_page", page: pager.page + 1, filter: pager.filter }));
+        if (pager.page > 0) elements.push(button("上一页", { action: "model_page", ...sid, page: pager.page - 1, filter: pager.filter }));
+        if (pager.page < pager.pages - 1) elements.push(button("下一页", { action: "model_page", ...sid, page: pager.page + 1, filter: pager.filter }));
       }
       return card(input.title, "grey", elements);
     },
@@ -306,18 +633,22 @@ export function createCardBuilders(): CardBuilders {
     help() {
       return card("praxis · 帮助", "grey", [
         md([
-          "直接发文本或图片：空闲时开始回合，忙时进入 Daemon 收件箱。",
+          "直接发文本或图片：空闲时开始回合，忙时按 `/behavior`（默认排队 / 可选补充或改向）交付。",
+          "`/sessions` · `/new` · `/fork [名]`：查看全部会话、切换、新建或派生分支。",
+          "`/watch` · `/unwatch [id]`：关注或取消关注指定会话进度（即使切换到其他会话仍接收通知）。",
           "`/workspace`：选择或切换工作区。",
-          "`/steer 内容`：插入当前回合；没有进行中的回合时只留下，不开始新回合。",
-          "`/redirect 内容`：改道当前回合。空闲时无效。",
-          "`/cancel`：取消当前回合。",
-          "`/model [名称]`：不带名称时列出可用模型并点选；带名称直接切换。需要 `control` 权限。",
-          "`/mode [build|plan]`：查看或切换模式。需要 `control` 权限。",
-          "`/effort [级别]`：查看或切换推理 effort。需要 `control` 权限。",
-          "`/status`：查看 Daemon 运行状态与用量。",
-          "`/refine`：整理项目记忆。写入前会发确认卡片。",
-          "`/help`：这条说明。",
+          "`/overview` · `/status` · `/logs [行数]`：全局总览、当前会话状态或 Daemon 最近日志。",
+          "`/history [more]`：查看当前会话最近对话摘录并翻页。",
+          "`/queue [clear]` · `/drop <seq>`：查看、删除或清空待交付队列。",
+          "`/behavior [queue|steer|redirect]`：切换会话忙时收到消息的处理方式。",
+          "`/steer 内容` · `/redirect 内容` · `/cancel`：插话、改道或取消当前回合。",
+          "`/model [名]` · `/mode [build|plan]` · `/effort [级]`：切换模型、模式与推理强度。",
+          "`/permissions [auto --network --gpu --writable /path]`：配置沙箱与开放权限。",
+          "`/goal [clear|<文本>]` · `/auto [unlimited] [turns=N time=1h cost=5] [<任务>] | off`：目标与自主模式。",
+          "`/compact` · `/fold` · `/unfold` · `/reload` · `/name <名字>` · `/diff` · `/revert` · `/refine`。",
+          "以 `//` 开头可把斜杠文本原样发给模型；未识别的单斜杠命令会提示错误。",
         ].join("\n")),
+        ...navButtons(),
       ]);
     },
   };

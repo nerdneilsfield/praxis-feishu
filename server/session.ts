@@ -1,5 +1,6 @@
-import { workspaceName } from "./cards.js";
+import { formatPermissionsLabel, workspaceName } from "./cards.js";
 import type {
+  BusyBehavior,
   CardAction,
   ControlKind,
   CardBuilders,
@@ -7,12 +8,17 @@ import type {
   ChatBinding,
   DecisionQuestion,
   FeishuPort,
+  HistoryItem,
   IncomingCardAction,
   IncomingText,
   ModelsListResult,
+  PendingInboxItem,
   PersistedState,
+  SessionContextInfo,
   SessionController,
+  SessionPermissions,
   SessionShow,
+  SessionUsageInfo,
   Store,
 } from "./contracts.js";
 import { logError, logInfo } from "./log.js";
@@ -23,11 +29,14 @@ import type {
   ControlApplyParams,
   ControlApplyResult,
   ControlOp,
+  DaemonLogsParams,
+  DaemonLogsResult,
   DaemonStatusParams,
   DaemonStatusResult,
   DecisionAnswerParams,
   DecisionAnswerResult,
   ImageInput,
+  InboxDismissParams,
   InboxQueueParams,
   InboxQueueResult,
   InboxRedirectParams,
@@ -36,12 +45,27 @@ import type {
   ModelsListParams,
   Origin,
   QuestionAnswer,
+  SessionCreateParams,
+  SessionCreateResult,
+  SessionEvent,
+  SessionForkParams,
+  SessionForkResult,
+  SessionHistoryParams,
+  SessionHistoryResult,
   SessionIdParams,
+  SessionNameParams,
   SessionNotification,
+  SessionPendingResult,
+  SessionRevertResult,
+  SessionsListParams,
+  SessionsListResult,
+  SessionSummary,
   TurnCancelParams,
   TurnStartParams,
   TurnStartResult,
   WatchNotification,
+  WorkspaceDiffParams,
+  WorkspaceDiffResult,
   WorkspaceListParams,
   WorkspaceListResult,
 } from "./rpc-types.js";
@@ -49,7 +73,14 @@ import type {
 // Praxis `REASONING_EFFORTS`（src/config.rs）。RPC 不提供这份列表。
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const MODES = ["build", "plan"];
+const BEHAVIORS: Array<{ label: string; value: BusyBehavior }> = [
+  { label: "排队 (queue)", value: "queue" },
+  { label: "补充到当前回合 (steer)", value: "steer" },
+  { label: "取消并改向 (redirect)", value: "redirect" },
+];
 const MODEL_PAGE_SIZE = 10;
+const SESSION_PAGE_SIZE = 6;
+const HISTORY_PAGE_SIZE = 10;
 
 type WatchEvent = Extract<WatchNotification, { type: "event" }>;
 
@@ -74,6 +105,7 @@ interface DecisionCard {
 export async function createSession(deps: SessionDeps): Promise<SessionController> {
   const origin: Origin = { channel: "feishu", user: deps.ownerOpenId };
   let state = await deps.store.load();
+  state.watched ??= {};
   const turns = deps.turns ?? createTurnCards({ feishu: deps.feishu, cards: deps.cards, live: state.liveRefresh });
   const bySession = new Map<string, string>();
   for (const [chatId, binding] of Object.entries(state.sessions)) {
@@ -83,8 +115,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const busy = new Map<string, string>();
   const decisions = new Map<string, DecisionCard>();
   const early = new Map<string, WatchEvent[]>();
-  const followed = new Set<string>();
-  const subs: Array<{ unsubscribe(): Promise<void> }> = [];
+  const historyCursors = new Map<string, number | undefined>();
+  const sessionNames = new Map<string, string>();
+  const following = new Set<string>();
+  const subsBySession = new Map<string, RpcSubscription>();
+  let watchSub: RpcSubscription | null = null;
   let rpc = deps.rpc;
   let pendingRpc: RpcClient | null = null;
   let pendingStarts = 0;
@@ -117,10 +152,60 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       sessions: Object.fromEntries(
         Object.entries(state.sessions).map(([chatId, binding]) => [chatId, { ...binding }]),
       ),
+      watched: Object.fromEntries(
+        Object.entries(state.watched).map(([chatId, ids]) => [chatId, [...ids]]),
+      ),
       liveRefresh: state.liveRefresh,
+      behavior: state.behavior ?? "queue",
     };
     saving = saving.then(() => deps.store.save(snap), () => deps.store.save(snap));
     return saving;
+  };
+
+  const rememberSession = (sessionId: string, name?: string | null, title?: string | null): void => {
+    const named = name?.trim();
+    if (named) {
+      sessionNames.set(sessionId, named);
+      return;
+    }
+    const titled = title?.trim();
+    if (titled && !sessionNames.has(sessionId)) {
+      sessionNames.set(sessionId, titled);
+    }
+  };
+
+  const sessionLabel = (sessionId: string): string => sessionNames.get(sessionId) ?? sessionId.slice(0, 8);
+
+  const isWatched = (chatId: string, sessionId: string): boolean => (
+    (state.watched[chatId] ?? []).includes(sessionId)
+  );
+
+  const chatsForSession = (sessionId: string): string[] => {
+    const out: string[] = [];
+    const bound = bySession.get(sessionId);
+    if (bound) out.push(bound);
+    for (const [chatId, ids] of Object.entries(state.watched)) {
+      if (ids.includes(sessionId) && !out.includes(chatId)) out.push(chatId);
+    }
+    return out;
+  };
+
+  const unfollow = (sessionId: string): void => {
+    const sub = subsBySession.get(sessionId);
+    if (!sub) return;
+    subsBySession.delete(sessionId);
+    void sub.unsubscribe().catch(() => undefined);
+  };
+
+  const setWatched = async (chatId: string, sessionId: string, on: boolean): Promise<void> => {
+    const cur = state.watched[chatId] ?? [];
+    const next = on
+      ? (cur.includes(sessionId) ? cur : [...cur, sessionId])
+      : cur.filter((id) => id !== sessionId);
+    if (next.length === 0) delete state.watched[chatId];
+    else state.watched[chatId] = next;
+    await persist();
+    if (!on && chatsForSession(sessionId).length === 0) unfollow(sessionId);
   };
 
   const setBinding = (chatId: string, workspace: string, sessionId: string | null): Promise<void> => {
@@ -130,6 +215,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
     state.sessions[chatId] = { workspace, session_id: sessionId };
     if (sessionId) bySession.set(sessionId, chatId);
+    if (prev?.session_id && prev.session_id !== sessionId && chatsForSession(prev.session_id).length === 0) {
+      unfollow(prev.session_id);
+    }
+    historyCursors.delete(chatId);
     return persist();
   };
 
@@ -139,24 +228,74 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return result.workspaces;
   };
 
-  const sessionShow = (sessionId: string, workspace: string): Promise<SessionShow> => {
-    const params: SessionIdParams = { session_id: sessionId, workspace, origin };
-    return rpc.call<SessionShow>("session/show", params);
+  const listSessions = async (workspace?: string | null): Promise<SessionSummary[]> => {
+    const params: SessionsListParams = workspace
+      ? { workspace, origin }
+      : { all: true, origin };
+    const result = await rpc.call<SessionsListResult>("sessions/list", params);
+    const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
+    for (const s of sessions) {
+      rememberSession(s.session_id, s.name, s.title);
+      if (s.state === "running" && s.turn_id) busy.set(s.session_id, s.turn_id);
+    }
+    return [...sessions].sort((a, b) => {
+      const rank = (s: SessionSummary): number => (s.waiting ? 0 : s.state === "running" ? 1 : 2);
+      const diff = rank(a) - rank(b);
+      if (diff !== 0) return diff;
+      return b.last_seq - a.last_seq;
+    });
   };
 
-  const applyControl = async (sessionId: string, kind: ControlKind, value: string): Promise<string> => {
-    if (kind === "mode" && !MODES.includes(value)) throw new Error("用法：/mode build 或 /mode plan");
-    const control: ControlOp = kind === "model" ? { set_model: value }
-      : kind === "effort" ? { set_effort: value }
-      : { set_mode: value as "build" | "plan" };
+  const sessionShow = async (sessionId: string, workspace: string): Promise<SessionShow> => {
+    const params: SessionIdParams = { session_id: sessionId, workspace, origin };
+    const show = await rpc.call<SessionShow>("session/show", params);
+    rememberSession(sessionId, show?.name, null);
+    return show;
+  };
+
+  const applyControlOp = async (sessionId: string, control: ControlOp): Promise<string> => {
     const params: ControlApplyParams = { session_id: sessionId, control, origin };
     return (await rpc.call<ControlApplyResult>("control/apply", params)).report;
   };
 
+  const applyControl = async (sessionId: string, kind: ControlKind, value: string): Promise<string> => {
+    if (kind === "behavior") {
+      if (value !== "queue" && value !== "steer" && value !== "redirect") {
+        throw new Error("用法：/behavior [queue|steer|redirect]");
+      }
+      state.behavior = value;
+      await persist();
+      return `忙时行为已设为 ${value}`;
+    }
+    if (kind === "permissions") {
+      return applyControlOp(sessionId, parsePermissionsControl(value));
+    }
+    if (kind === "mode" && !MODES.includes(value)) throw new Error("用法：/mode build 或 /mode plan");
+    const control: ControlOp = kind === "model" ? { set_model: value }
+      : kind === "effort" ? { set_effort: value }
+      : { set_mode: value as "build" | "plan" };
+    return applyControlOp(sessionId, control);
+  };
+
   const choiceCard = async (kind: ControlKind, sessionId: string, workspace: string) => {
+    if (kind === "behavior") {
+      return deps.cards.choice({
+        kind,
+        title: "praxis · 忙时消息处理",
+        current: state.behavior ?? "queue",
+        options: BEHAVIORS,
+      });
+    }
     const show = await sessionShow(sessionId, workspace);
+    if (kind === "permissions") {
+      return deps.cards.permissions({
+        sessionId,
+        permissions: show.permissions ?? { mode: "workspace-write", approval: "on-request" },
+      });
+    }
     if (kind === "mode") {
       return deps.cards.choice({
+        sessionId,
         kind,
         title: "praxis · 模式",
         current: show.mode,
@@ -165,6 +304,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
     if (kind === "effort") {
       return deps.cards.choice({
+        sessionId,
         kind,
         title: "praxis · effort",
         current: show.effort,
@@ -172,6 +312,120 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       });
     }
     return modelCard(sessionId, workspace, "");
+  };
+
+  const sessionPickerCard = async (
+    chatId: string,
+    workspaceFilter: string | null,
+    page: number,
+    prompt?: string,
+  ) => {
+    const binding = state.sessions[chatId] ?? null;
+    const [sessions, workspaces] = await Promise.all([
+      listSessions(workspaceFilter),
+      listWorkspaces(),
+    ]);
+    const paged = pageOf(sessions, SESSION_PAGE_SIZE, page);
+    return deps.cards.sessionPicker({
+      sessions: paged.items,
+      workspaces,
+      currentSessionId: binding?.session_id ?? null,
+      currentWorkspace: binding?.workspace ?? null,
+      watchedIds: state.watched[chatId] ?? [],
+      workspaceFilter,
+      page: paged.page,
+      pages: paged.pages,
+      prompt,
+    });
+  };
+
+  const overviewCard = async (chatId: string) => {
+    const params: DaemonStatusParams = { origin };
+    const [status, sessions] = await Promise.all([
+      rpc.call<DaemonStatusResult>("daemon/status", params),
+      listSessions().catch(() => [] as SessionSummary[]),
+    ]);
+    return deps.cards.overview({
+      status,
+      sessions,
+      currentSessionId: state.sessions[chatId]?.session_id ?? null,
+      watchedIds: state.watched[chatId] ?? [],
+    });
+  };
+
+  const sessionStatusCard = async (chatId: string) => {
+    const binding = state.sessions[chatId] ?? null;
+    if (!binding?.session_id) {
+      const params: DaemonStatusParams = { origin };
+      const status = await rpc.call<DaemonStatusResult>("daemon/status", params);
+      return deps.cards.status(status);
+    }
+    const sessionId = binding.session_id;
+    const idParams: SessionIdParams = { session_id: sessionId, workspace: binding.workspace, origin };
+    const [showRes, ctxRes, usageRes, pendingRes] = await Promise.allSettled([
+      sessionShow(sessionId, binding.workspace),
+      rpc.call<SessionContextInfo>("session/context", idParams),
+      rpc.call<SessionUsageInfo>("session/usage", idParams),
+      rpc.call<SessionPendingResult>("session/pending", idParams),
+    ]);
+    if (showRes.status === "rejected") throw showRes.reason;
+    const show = showRes.value;
+    const turnId = busy.get(sessionId) ?? (show.last_turn?.state === "running" ? show.last_turn.turn_id : null);
+    return deps.cards.sessionStatus({
+      show,
+      workspace: binding.workspace,
+      sessionId,
+      busy: busy.has(sessionId) || show.last_turn?.state === "running",
+      turnId,
+      watched: isWatched(chatId, sessionId),
+      context: ctxRes.status === "fulfilled" ? ctxRes.value : undefined,
+      usage: usageRes.status === "fulfilled" ? usageRes.value : undefined,
+      pendingCount: pendingRes.status === "fulfilled" && Array.isArray(pendingRes.value?.pending)
+        ? pendingRes.value.pending.length
+        : show.pending,
+    });
+  };
+
+  const historyCard = async (chatId: string, beforeSeq?: number) => {
+    const binding = state.sessions[chatId];
+    if (!binding?.session_id) throw new Error("还没有会话。先选择或新建一个会话。");
+    const params: SessionHistoryParams = { session_id: binding.session_id, after: 0, origin };
+    const [hist, show] = await Promise.all([
+      rpc.call<SessionHistoryResult>("session/history", params),
+      sessionShow(binding.session_id, binding.workspace).catch(() => null),
+    ]);
+    const allItems = extractHistoryItems(Array.isArray(hist?.events) ? hist.events : []);
+    const filtered = beforeSeq !== undefined ? allItems.filter((item) => item.seq < beforeSeq) : allItems;
+    const start = Math.max(0, filtered.length - HISTORY_PAGE_SIZE);
+    const items = filtered.slice(start);
+    const hasMore = start > 0;
+    const nextBeforeSeq = items[0]?.seq;
+    historyCursors.set(chatId, nextBeforeSeq);
+    return deps.cards.history({
+      sessionId: binding.session_id,
+      title: show?.name ?? null,
+      items,
+      hasMore,
+      nextBeforeSeq,
+    });
+  };
+
+  const queueCard = async (chatId: string) => {
+    const binding = state.sessions[chatId];
+    if (!binding?.session_id) throw new Error("还没有会话。");
+    const res = await rpc.call<SessionPendingResult>("session/pending", {
+      session_id: binding.session_id,
+      workspace: binding.workspace,
+      origin,
+    } satisfies SessionIdParams);
+    const entries = Array.isArray(res?.pending) ? res.pending : [];
+    const items: PendingInboxItem[] = entries.map((entry) => ({
+      seq: entry.seq,
+      kind: entry.kind,
+      text: entry.text,
+      paused: (entry as { paused?: boolean }).paused,
+    }));
+    return deps.cards.queue({ sessionId: binding.session_id, items });
   };
 
   const listModels = (workspace: string): Promise<ModelsListResult> => {
@@ -186,6 +440,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const models = filterModels(list.models, filter);
     const { items, page: at, pages } = pageOf(models, MODEL_PAGE_SIZE, page ?? Math.floor(Math.max(models.findIndex((m) => m.key === current), 0) / MODEL_PAGE_SIZE));
     return deps.cards.choice({
+      sessionId,
       kind: "model",
       title: "praxis · 模型",
       current,
@@ -197,9 +452,30 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const resolveBinding = async (chatId: string): Promise<ChatBinding | null> => {
     const existing = state.sessions[chatId];
     if (existing) return existing;
-    const workspaces = await listWorkspaces();
+    const [workspaces, sessions] = await Promise.all([
+      listWorkspaces(),
+      listSessions().catch(() => [] as SessionSummary[]),
+    ]);
     if (workspaces.length === 0) {
       await tell(chatId, "还没有可用的工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。");
+      return null;
+    }
+    if (sessions.length > 0) {
+      const paged = pageOf(sessions, SESSION_PAGE_SIZE, 0);
+      await deps.feishu.sendCard(
+        chatId,
+        deps.cards.sessionPicker({
+          sessions: paged.items,
+          workspaces,
+          currentSessionId: null,
+          currentWorkspace: null,
+          watchedIds: state.watched[chatId] ?? [],
+          workspaceFilter: null,
+          page: paged.page,
+          pages: paged.pages,
+          prompt: "当前未绑定会话，请先选择一个已有会话或新建会话；选好后再发一次。",
+        }),
+      );
       return null;
     }
     if (workspaces.length === 1) {
@@ -215,68 +491,158 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   };
 
   const follow = async (sessionId: string): Promise<void> => {
-    if (followed.has(sessionId)) return;
-    followed.add(sessionId);
+    if (subsBySession.has(sessionId) || following.has(sessionId)) return;
+    following.add(sessionId);
     let live = false;
-    let sub: RpcSubscription;
+    let currentTurnId: string | null = busy.get(sessionId) ?? null;
     try {
-      sub = await rpc.subscribe(
-      "session/subscribe",
-      { session_id: sessionId, after: 0, origin },
-      (payload) => {
-        const note = payload as SessionNotification;
-        if (note.type === "state") {
-          if (note.caught_up) live = true;
-          return;
-        }
-        if (!live || !note.turn_id) return;
-        if (note.type === "delta") turns.onDelta(note.turn_id, note.delta);
-        else if (note.type === "reasoning_delta") turns.onReasoningDelta(note.turn_id, note.delta);
-      },
-    );
-    } catch (err) {
-      followed.delete(sessionId);
-      throw err;
+      const sub = await rpc.subscribe(
+        "session/subscribe",
+        { session_id: sessionId, after: 0, origin },
+        (payload) => {
+          const note = payload as SessionNotification;
+          if (note.type === "state") {
+            if (note.turn_id) currentTurnId = note.turn_id;
+            if (note.caught_up) live = true;
+            return;
+          }
+          if (!live) return;
+          const turnId = note.turn_id ?? currentTurnId;
+          if (!turnId) return;
+          if (note.type === "delta") turns.onDelta(sessionId, turnId, note.delta);
+          else if (note.type === "reasoning_delta") turns.onReasoningDelta(sessionId, turnId, note.delta);
+          else if (note.type === "tool_call_started") turns.onActivity(sessionId, turnId, "正在调用工具…");
+          else if (note.type === "event") {
+            const activity = activityFromEvent(note.kind, note.payload);
+            if (activity) turns.onActivity(sessionId, turnId, activity);
+          }
+        },
+      );
+      if (closing || !connected || !busy.has(sessionId)) {
+        void sub.unsubscribe().catch(() => undefined);
+        return;
+      }
+      subsBySession.set(sessionId, sub);
+    } finally {
+      following.delete(sessionId);
     }
-    subs.push(sub);
   };
 
   const openTurn = async (chatId: string, sessionId: string, turnId: string): Promise<void> => {
     busy.set(sessionId, turnId);
     await follow(sessionId);
-    if (!turns.isSealed(turnId)) {
-      await turns.onStarted({ sessionId, turnId, chatId });
+    if (!turns.isSealed(sessionId, turnId)) {
+      await turns.onStarted({ sessionId, turnId, chatId, label: sessionLabel(sessionId) });
     }
   };
 
-  const applyWatch = async (chatId: string, note: WatchEvent): Promise<void> => {
+  const sendDecisionCard = async (chatId: string, sessionId: string, payload: unknown): Promise<void> => {
+    const decisionId = payloadString(payload, "decision_id");
+    if (!decisionId || decisions.has(decisionId)) return;
+    const kind = payloadString(payload, "kind") || "write";
+    const questions = kind === "question" ? payloadQuestions(payload) : [];
+    const messageId = await deps.feishu.sendCard(chatId, deps.cards.decision({
+      sessionId,
+      decisionId,
+      kind,
+      summary: payloadString(payload, "summary"),
+      paths: payloadStrings(payload, "paths"),
+      diff: payloadString(payload, "diff"),
+      questions,
+    }));
+    decisions.set(decisionId, { messageId, kind, questions });
+  };
+
+  const syncPendingDecisions = async (chatId: string, sessionId: string): Promise<void> => {
+    const hist = await rpc.call<SessionHistoryResult>("session/history", {
+      session_id: sessionId,
+      after: 0,
+      origin,
+    } satisfies SessionHistoryParams).catch(() => null);
+    const events = Array.isArray(hist?.events) ? hist.events : [];
+    const pending = new Map<string, unknown>();
+    for (const ev of events) {
+      const decisionId = payloadString(ev.payload, "decision_id");
+      if (!decisionId) continue;
+      if (ev.kind === "decision_opened") pending.set(decisionId, ev.payload);
+      else if (ev.kind === "decision_resolved") pending.delete(decisionId);
+    }
+    for (const payload of pending.values()) {
+      await sendDecisionCard(chatId, sessionId, payload);
+    }
+  };
+
+  const attachIfRunning = async (chatId: string, sessionId: string): Promise<void> => {
+    const sessions = await listSessions().catch(() => [] as SessionSummary[]);
+    const summary = sessions.find((s) => s.session_id === sessionId);
+    const turnId = busy.get(sessionId) ?? (summary?.state === "running" ? summary.turn_id ?? null : null);
+    if (turnId) await openTurn(chatId, sessionId, turnId);
+    if (summary?.waiting) await syncPendingDecisions(chatId, sessionId);
+  };
+
+  const reconcileActiveSessions = async (): Promise<void> => {
+    const trackedIds = new Set<string>();
+    for (const binding of Object.values(state.sessions)) {
+      if (binding.session_id) trackedIds.add(binding.session_id);
+    }
+    for (const ids of Object.values(state.watched)) {
+      for (const id of ids) trackedIds.add(id);
+    }
+    if (trackedIds.size === 0) return;
+    const sessions = await listSessions().catch(() => [] as SessionSummary[]);
+    for (const s of sessions) {
+      if (!trackedIds.has(s.session_id)) continue;
+      const targetChat = chatsForSession(s.session_id)[0];
+      if (!targetChat) continue;
+      if (s.state === "running" && s.turn_id) {
+        await openTurn(targetChat, s.session_id, s.turn_id);
+      }
+      if (s.waiting) {
+        await syncPendingDecisions(targetChat, s.session_id);
+      }
+    }
+  };
+
+  const applyWatch = async (targets: string[], note: WatchEvent): Promise<void> => {
+    const primaryChatId = targets[0];
+    if (!primaryChatId) return;
     const sessionId = note.session_id;
     if (note.kind === "turn_started") {
-      await openTurn(chatId, sessionId, note.turn_id);
+      await openTurn(primaryChatId, sessionId, note.turn_id);
       return;
     }
     if (note.kind === "turn_finished" || note.kind === "turn_failed" || note.kind === "turn_cancelled") {
       if (busy.get(sessionId) === note.turn_id) busy.delete(sessionId);
       const ok = note.kind === "turn_finished";
       const text = ok ? payloadString(note.payload, "text") : payloadString(note.payload, "reason") || note.kind;
-      await turns.onFinished({ sessionId, turnId: note.turn_id, chatId, text, ok });
+      await turns.onFinished({
+        sessionId,
+        turnId: note.turn_id,
+        chatId: primaryChatId,
+        text,
+        ok,
+        label: sessionLabel(sessionId),
+      });
+      if (!busy.has(sessionId)) unfollow(sessionId);
+      return;
+    }
+    if (note.kind === "quota_parked") {
+      const reason = payloadString(note.payload, "reason");
+      const rawResume = payloadRecord(note.payload)["resume_at"];
+      const resumeAt = typeof rawResume === "number" && Number.isFinite(rawResume)
+        ? new Date(rawResume).toLocaleString("zh-CN", { hour12: false })
+        : (typeof rawResume === "string" ? rawResume : "");
+      const detail = [reason, resumeAt ? `预计恢复：${resumeAt}` : ""].filter(Boolean).join(" · ");
+      const activeTurn = busy.get(sessionId) ?? note.turn_id;
+      if (activeTurn) {
+        turns.onActivity(sessionId, activeTurn, detail ? `配额暂停：${detail}` : "配额已暂停等待恢复");
+      }
+      const notice = `会话 ${sessionLabel(sessionId)} 已因配额暂停${detail ? `（${detail}）` : ""}。`;
+      await Promise.all(targets.map((chatId) => tell(chatId, notice)));
       return;
     }
     if (note.kind === "decision_opened") {
-      const decisionId = payloadString(note.payload, "decision_id");
-      if (!decisionId || decisions.has(decisionId)) return;
-      const kind = payloadString(note.payload, "kind") || "write";
-      const questions = kind === "question" ? payloadQuestions(note.payload) : [];
-      const messageId = await deps.feishu.sendCard(chatId, deps.cards.decision({
-        sessionId,
-        decisionId,
-        kind,
-        summary: payloadString(note.payload, "summary"),
-        paths: payloadStrings(note.payload, "paths"),
-        diff: payloadString(note.payload, "diff"),
-        questions,
-      }));
-      decisions.set(decisionId, { messageId, kind, questions });
+      await sendDecisionCard(primaryChatId, sessionId, note.payload);
       return;
     }
     if (note.kind === "decision_resolved") {
@@ -335,8 +701,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const note = payload as WatchNotification;
     if (note.type !== "event") return;
     if (note.cursor <= state.cursor) return;
-    const chatId = bySession.get(note.session_id);
-    if (!chatId && pendingStarts > 0) {
+    const chats = chatsForSession(note.session_id);
+    if (chats.length === 0 && pendingStarts > 0) {
       const list = early.get(note.session_id) ?? [];
       list.push(note);
       early.set(note.session_id, list);
@@ -344,9 +710,24 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
     watchChain = watchChain.then(async () => {
       if (note.cursor <= state.cursor) return;
-      const resolvedChat = bySession.get(note.session_id);
+      const targets = chatsForSession(note.session_id);
       try {
-        if (resolvedChat) await applyWatch(resolvedChat, note);
+        if (note.kind === "turn_started") {
+          busy.set(note.session_id, note.turn_id);
+        } else if (
+          (note.kind === "turn_finished" || note.kind === "turn_failed" || note.kind === "turn_cancelled")
+          && busy.get(note.session_id) === note.turn_id
+        ) {
+          busy.delete(note.session_id);
+        }
+        if (targets.length > 0) {
+          await applyWatch(targets, note);
+        } else if (
+          (note.kind === "turn_finished" || note.kind === "turn_failed" || note.kind === "turn_cancelled")
+          && !busy.has(note.session_id)
+        ) {
+          unfollow(note.session_id);
+        }
         await advanceCursor(note.cursor);
       } catch (err) {
         cursorBlocked = true;
@@ -366,7 +747,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       let maxCursor = state.cursor;
       try {
         for (const note of list) {
-          await applyWatch(chatId, note);
+          const targets = chatsForSession(sessionId);
+          await applyWatch(targets.length > 0 ? targets : [chatId], note);
           if (note.cursor > maxCursor) maxCursor = note.cursor;
         }
         early.delete(sessionId);
@@ -453,16 +835,211 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await tell(incoming.chatId, disconnectedMessage(true));
         return;
       }
+      if (command.kind === "unknown") {
+        await tell(
+          incoming.chatId,
+          `未识别的命令 \`${command.command}\`。发送 /help 查看可用命令；如果要把原文发给模型，请用 \`//\` 开头（例如 \`//${command.command.slice(1)}\`）。`,
+        );
+        return;
+      }
+      if (command.kind === "overview") {
+        await deps.feishu.sendCard(incoming.chatId, await overviewCard(incoming.chatId));
+        return;
+      }
       if (command.kind === "status") {
-        const params: DaemonStatusParams = { origin };
-        const status = await rpc.call<DaemonStatusResult>("daemon/status", params);
-        const show = binding && sessionId ? await sessionShow(sessionId, binding.workspace) : undefined;
-        await deps.feishu.sendCard(incoming.chatId, deps.cards.status(status, show));
+        await deps.feishu.sendCard(incoming.chatId, await sessionStatusCard(incoming.chatId));
+        return;
+      }
+      if (command.kind === "sessions") {
+        let filter: string | null = null;
+        if (command.filter) {
+          const workspaces = await listWorkspaces();
+          const matched = workspaces.find((w) => w === command.filter || workspaceName(w) === command.filter || w.toLowerCase().includes(command.filter.toLowerCase()));
+          if (!matched) {
+            await tell(incoming.chatId, `没有匹配工作区“${command.filter}”。`);
+            return;
+          }
+          filter = matched;
+        }
+        await deps.feishu.sendCard(incoming.chatId, await sessionPickerCard(incoming.chatId, filter, 0));
+        return;
+      }
+      if (command.kind === "new") {
+        let workspace = binding?.workspace ?? null;
+        if (!workspace) {
+          const workspaces = await listWorkspaces();
+          if (workspaces.length === 0) {
+            await tell(incoming.chatId, "还没有可用的工作区。请先在电脑上运行 `praxis trust allow`。");
+            return;
+          }
+          if (workspaces.length === 1) {
+            workspace = workspaces[0]!;
+          } else {
+            await deps.feishu.sendCard(
+              incoming.chatId,
+              deps.cards.workspacePicker({ workspaces, current: null, prompt: "请先选择要在哪个工作区新建会话：" }),
+            );
+            return;
+          }
+        }
+        const created = await rpc.call<SessionCreateResult>("session/create", {
+          workspace,
+          origin,
+        } satisfies SessionCreateParams);
+        rememberSession(created.session_id, created.name, null);
+        await setBinding(incoming.chatId, workspace, created.session_id);
+        await deps.feishu.sendCard(
+          incoming.chatId,
+          deps.cards.sessionSwitched({
+            sessionId: created.session_id,
+            workspace,
+            name: created.name ?? null,
+            created: true,
+            watched: isWatched(incoming.chatId, created.session_id),
+          }),
+        );
+        return;
+      }
+      if (command.kind === "watch") {
+        const targetId = command.sessionId ?? sessionId;
+        if (!targetId) {
+          const list = state.watched[incoming.chatId] ?? [];
+          await tell(
+            incoming.chatId,
+            command.on
+              ? (list.length > 0
+                ? `当前已关注：${list.map((id) => `\`${sessionLabel(id)}\``).join("、")}。用法：/watch <session_id>`
+                : "当前未绑定会话。请先用 /sessions 选择，或指定 /watch <session_id>。")
+              : "当前未绑定会话。用法：/unwatch <session_id>",
+          );
+          return;
+        }
+        await setWatched(incoming.chatId, targetId, command.on);
+        if (command.on) {
+          await attachIfRunning(incoming.chatId, targetId);
+        }
+        await tell(
+          incoming.chatId,
+          command.on
+            ? `已关注会话 ${sessionLabel(targetId)}（\`${targetId.slice(0, 8)}\`），切换到其他会话时仍会接收它的进度通知。`
+            : `已取消关注会话 ${sessionLabel(targetId)}（\`${targetId.slice(0, 8)}\`）。`,
+        );
+        return;
+      }
+      if (command.kind === "logs") {
+        const res = await rpc.call<DaemonLogsResult>("daemon/logs", {
+          lines: command.lines,
+          origin,
+        } satisfies DaemonLogsParams);
+        if (!res.exists || !Array.isArray(res.lines) || res.lines.length === 0) {
+          await tell(incoming.chatId, `暂无日志记录（${res.path || "未配置日志文件"}）。`);
+          return;
+        }
+        const body = res.lines.join("\n");
+        const clipped = body.length > 3400 ? `...\n${body.slice(-3400)}` : body;
+        await tell(incoming.chatId, `\`\`\`\n${clipped}\n\`\`\``);
+        return;
+      }
+      if (command.kind === "revert") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        const res = await rpc.call<SessionRevertResult>("session/revert", {
+          session_id: sessionId,
+          workspace: binding.workspace,
+          origin,
+        } satisfies SessionIdParams);
+        await tell(incoming.chatId, res.text || "已撤销上一轮修改。");
+        return;
+      }
+      if (command.kind === "fork") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        const res = await rpc.call<SessionForkResult>("session/fork", {
+          session_id: sessionId,
+          workspace: binding.workspace,
+          origin,
+          ...(command.prompt ? { prompt: command.prompt } : {}),
+        } satisfies SessionForkParams);
+        await setBinding(incoming.chatId, binding.workspace, res.session_id);
+        await deps.feishu.sendCard(
+          incoming.chatId,
+          deps.cards.sessionSwitched({
+            sessionId: res.session_id,
+            workspace: binding.workspace,
+            created: true,
+            watched: isWatched(incoming.chatId, res.session_id),
+          }),
+        );
+        return;
+      }
+      if (command.kind === "history") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。先用 /sessions 选择或发一条消息。");
+          return;
+        }
+        const beforeSeq = command.more ? historyCursors.get(incoming.chatId) : undefined;
+        if (command.more && beforeSeq === undefined) {
+          await tell(incoming.chatId, "请先发送 /history 查看最新记录，或当前已在最前页。");
+          return;
+        }
+        await deps.feishu.sendCard(incoming.chatId, await historyCard(incoming.chatId, beforeSeq));
+        return;
+      }
+      if (command.kind === "queue") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        if (command.clear) {
+          const res = await rpc.call<SessionPendingResult>("session/pending", {
+            session_id: sessionId,
+            workspace: binding.workspace,
+            origin,
+          } satisfies SessionIdParams);
+          const entries = Array.isArray(res?.pending) ? res.pending : [];
+          for (const entry of entries) {
+            await rpc.call("inbox/dismiss", {
+              session_id: sessionId,
+              seq: entry.seq,
+              workspace: binding.workspace,
+              origin,
+            } satisfies InboxDismissParams);
+          }
+          await tell(incoming.chatId, entries.length === 0 ? "队列原本就是空的。" : `已清空 ${entries.length} 条待交付消息。`);
+          return;
+        }
+        await deps.feishu.sendCard(incoming.chatId, await queueCard(incoming.chatId));
+        return;
+      }
+      if (command.kind === "drop") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        await rpc.call("inbox/dismiss", {
+          session_id: sessionId,
+          seq: command.seq,
+          workspace: binding.workspace,
+          origin,
+        } satisfies InboxDismissParams);
+        await tell(incoming.chatId, `已删除待交付消息 #${command.seq}。`);
+        return;
+      }
+      if (command.kind === "behavior") {
+        if (command.value) {
+          await tell(incoming.chatId, await applyControl(sessionId ?? "", "behavior", command.value));
+          return;
+        }
+        await deps.feishu.sendCard(incoming.chatId, await choiceCard("behavior", sessionId ?? "", binding?.workspace ?? ""));
         return;
       }
       if (command.kind === "control") {
         if (!binding || !sessionId) {
-          await tell(incoming.chatId, "还没有会话。先发一条普通消息。");
+          await tell(incoming.chatId, "还没有会话。先用 /sessions 选择或发一条普通消息。");
           return;
         }
         if (command.field === "model" && command.value) {
@@ -481,6 +1058,79 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return;
         }
         await deps.feishu.sendCard(incoming.chatId, await choiceCard(command.field, sessionId, binding.workspace));
+        return;
+      }
+      if (command.kind === "goal") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        if (!command.arg) {
+          const show = await sessionShow(sessionId, binding.workspace);
+          await tell(incoming.chatId, show.goal ? `当前目标：${show.goal.text}${show.goal.done ? " (已完成)" : ""}` : "当前没有设置目标。");
+          return;
+        }
+        if (command.arg === "clear") {
+          await tell(incoming.chatId, await applyControlOp(sessionId, { clear_goal: {} }));
+          return;
+        }
+        await tell(incoming.chatId, await applyControlOp(sessionId, { set_goal: { text: command.arg } }));
+        return;
+      }
+      if (command.kind === "auto") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        if (command.arg === "off") {
+          await tell(incoming.chatId, await applyControlOp(sessionId, { stop_auto: {} }));
+          return;
+        }
+        const parsed = parseAutoArgs(command.arg);
+        await tell(incoming.chatId, await applyControlOp(sessionId, { start_auto: parsed }));
+        return;
+      }
+      if (command.kind === "fold" || command.kind === "unfold" || command.kind === "reload") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        const op: ControlOp = command.kind === "fold"
+          ? { fold: { through: null } }
+          : command.kind === "unfold"
+          ? { unfold: {} }
+          : { reload: {} };
+        await tell(incoming.chatId, await applyControlOp(sessionId, op));
+        return;
+      }
+      if (command.kind === "name") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        const res = await rpc.call<{ name: string }>("session/name", {
+          session_id: sessionId,
+          name: command.name,
+          origin,
+        } satisfies SessionNameParams);
+        rememberSession(sessionId, res.name, null);
+        await tell(incoming.chatId, `会话已命名为：${res.name}`);
+        return;
+      }
+      if (command.kind === "diff") {
+        if (!binding) {
+          await tell(incoming.chatId, "还没有绑定工作区。");
+          return;
+        }
+        const res = await rpc.call<WorkspaceDiffResult>("workspace/diff", {
+          workspace: binding.workspace,
+          origin,
+        } satisfies WorkspaceDiffParams);
+        if (!res.diff) {
+          await tell(incoming.chatId, `工作区干净（${res.status}）。`);
+        } else {
+          await tell(incoming.chatId, `\`\`\`diff\n${res.diff.slice(0, 3500)}\n\`\`\``);
+        }
         return;
       }
       if (command.kind === "workspace") {
@@ -547,6 +1197,14 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await tell(incoming.chatId, "已改道。");
         return;
       }
+      if (command.kind === "compact") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。");
+          return;
+        }
+        await startTurn(incoming.chatId, incoming.messageId, binding.workspace, { compact: {} }, sessionId);
+        return;
+      }
       const target = await resolveBinding(incoming.chatId);
       if (!target) return;
       if (command.kind === "refine") {
@@ -554,6 +1212,33 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return;
       }
       if (target.session_id && busy.has(target.session_id)) {
+        const mode = state.behavior ?? "queue";
+        if (mode === "steer") {
+          const params: InboxSteerParams = {
+            session_id: target.session_id,
+            text: command.text,
+            turn_id: busy.get(target.session_id) ?? null,
+            origin,
+            client_msg_id: incoming.messageId,
+            ...(images.length > 0 ? { images } : {}),
+          };
+          const res = await rpc.call<InboxSteerResult>("inbox/steer", params);
+          await tell(incoming.chatId, res.retained ? "已留下。当前没有进行中的回合。" : "已补充到当前回合。");
+          return;
+        }
+        if (mode === "redirect") {
+          const params: InboxRedirectParams = {
+            session_id: target.session_id,
+            text: command.text,
+            turn_id: busy.get(target.session_id) ?? null,
+            origin,
+            client_msg_id: incoming.messageId,
+            ...(images.length > 0 ? { images } : {}),
+          };
+          await rpc.call("inbox/redirect", params);
+          await tell(incoming.chatId, "已改向当前回合。");
+          return;
+        }
         const params: InboxQueueParams = {
           session_id: target.session_id,
           text: command.text,
@@ -592,7 +1277,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return { toast: { type: "info", content: "已请求取消" } };
       }
       if (action.action === "reply_refresh") {
-        if (!await turns.refresh(action.turnId)) {
+        if (!await turns.refresh(action.sessionId, action.turnId)) {
           return { toast: { type: "info", content: "这一轮已结束，卡上是最终内容" } };
         }
         return { toast: { type: "success", content: "已刷新" } };
@@ -608,9 +1293,158 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await deps.feishu.updateCard(incoming.messageId, deps.cards.workspaceSwitched(action.workspace));
         return { toast: { type: "success", content: `已切换到 ${workspaceName(action.workspace)}` } };
       }
+      if (action.action === "select_session") {
+        await setBinding(incoming.chatId, action.workspace, action.sessionId);
+        const [show, sessions] = await Promise.all([
+          sessionShow(action.sessionId, action.workspace).catch(() => null),
+          listSessions(action.workspace).catch(() => [] as SessionSummary[]),
+        ]);
+        const summary = sessions.find((s) => s.session_id === action.sessionId);
+        const runningTurn = busy.get(action.sessionId)
+          ?? (summary?.state === "running" ? summary.turn_id ?? null : null)
+          ?? (show?.last_turn?.state === "running" ? show.last_turn.turn_id : null);
+        if (runningTurn) {
+          await openTurn(incoming.chatId, action.sessionId, runningTurn);
+        }
+        if (summary?.waiting) {
+          await syncPendingDecisions(incoming.chatId, action.sessionId);
+        }
+        await deps.feishu.updateCard(
+          incoming.messageId,
+          deps.cards.sessionSwitched({
+            sessionId: action.sessionId,
+            workspace: action.workspace,
+            name: show?.name ?? summary?.name ?? null,
+            title: summary?.title,
+            busy: Boolean(runningTurn),
+            watched: isWatched(incoming.chatId, action.sessionId),
+          }),
+        );
+        return { toast: { type: "success", content: "已切换会话" } };
+      }
+      if (action.action === "toggle_watch") {
+        const next = !isWatched(incoming.chatId, action.sessionId);
+        await setWatched(incoming.chatId, action.sessionId, next);
+        if (next) {
+          await attachIfRunning(incoming.chatId, action.sessionId);
+        }
+        return { toast: { type: "success", content: next ? "已关注该会话" : "已取消关注" } };
+      }
+      if (action.action === "new_session") {
+        const created = await rpc.call<SessionCreateResult>("session/create", {
+          workspace: action.workspace,
+          origin,
+        } satisfies SessionCreateParams);
+        rememberSession(created.session_id, created.name, null);
+        await setBinding(incoming.chatId, action.workspace, created.session_id);
+        await deps.feishu.updateCard(
+          incoming.messageId,
+          deps.cards.sessionSwitched({
+            sessionId: created.session_id,
+            workspace: action.workspace,
+            name: created.name ?? null,
+            created: true,
+            watched: isWatched(incoming.chatId, created.session_id),
+          }),
+        );
+        return { toast: { type: "success", content: "已新建会话" } };
+      }
+      if (action.action === "sessions_page") {
+        await deps.feishu.updateCard(
+          incoming.messageId,
+          await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page),
+        );
+        return { toast: { type: "info", content: `第 ${action.page + 1} 页` } };
+      }
+      if (action.action === "open_sessions") {
+        await deps.feishu.updateCard(
+          incoming.messageId,
+          await sessionPickerCard(incoming.chatId, action.workspace ?? null, 0),
+        );
+        return { toast: { type: "success", content: "已打开会话列表" } };
+      }
+      if (action.action === "open_overview") {
+        await deps.feishu.updateCard(incoming.messageId, await overviewCard(incoming.chatId));
+        return { toast: { type: "success", content: "已刷新总览" } };
+      }
+      if (action.action === "open_status") {
+        await deps.feishu.updateCard(incoming.messageId, await sessionStatusCard(incoming.chatId));
+        return { toast: { type: "success", content: "已刷新状态" } };
+      }
+      if (action.action === "open_history") {
+        await deps.feishu.updateCard(incoming.messageId, await historyCard(incoming.chatId, action.beforeSeq));
+        return { toast: { type: "success", content: "已加载历史" } };
+      }
+      if (action.action === "open_queue") {
+        await deps.feishu.updateCard(incoming.messageId, await queueCard(incoming.chatId));
+        return { toast: { type: "success", content: "已刷新队列" } };
+      }
+      if (action.action === "dismiss_inbox") {
+        const workspace = state.sessions[incoming.chatId]?.workspace;
+        await rpc.call("inbox/dismiss", {
+          session_id: action.sessionId,
+          seq: action.seq,
+          workspace: workspace ?? null,
+          origin,
+        } satisfies InboxDismissParams);
+        await deps.feishu.updateCard(incoming.messageId, await queueCard(incoming.chatId));
+        return { toast: { type: "success", content: `已删除 #${action.seq}` } };
+      }
+      if (action.action === "clear_queue") {
+        const workspace = state.sessions[incoming.chatId]?.workspace;
+        const res = await rpc.call<SessionPendingResult>("session/pending", {
+          session_id: action.sessionId,
+          workspace: workspace ?? null,
+          origin,
+        } satisfies SessionIdParams);
+        const entries = Array.isArray(res?.pending) ? res.pending : [];
+        for (const entry of entries) {
+          await rpc.call("inbox/dismiss", {
+            session_id: action.sessionId,
+            seq: entry.seq,
+            workspace: workspace ?? null,
+            origin,
+          } satisfies InboxDismissParams);
+        }
+        await deps.feishu.updateCard(incoming.messageId, await queueCard(incoming.chatId));
+        return { toast: { type: "success", content: `已清空 ${entries.length} 条` } };
+      }
+      if (action.action === "toggle_auto_grant") {
+        const binding = state.sessions[incoming.chatId];
+        if (!binding?.session_id) return { toast: { type: "info", content: "还没有会话" } };
+        if (action.sessionId && action.sessionId !== binding.session_id) {
+          return { toast: { type: "warning", content: "已切换到其他会话，请重新打开设置卡片" } };
+        }
+        const show = await sessionShow(binding.session_id, binding.workspace);
+        const cur: SessionPermissions = show.permissions ?? { mode: "workspace-write", approval: "never" };
+        const next: SessionPermissions = {
+          mode: "workspace-write",
+          approval: "never",
+          network: action.field === "network" ? action.value : (cur.network ?? false),
+          gpu: action.field === "gpu" ? action.value : (cur.gpu ?? false),
+          ...(cur.writable_roots ? { writable_roots: cur.writable_roots } : {}),
+        };
+        const report = await applyControlOp(binding.session_id, {
+          set_permissions: {
+            sandbox: next.mode,
+            approval: next.approval,
+            network: next.network ?? null,
+            gpu: next.gpu ?? null,
+            writable_roots: next.writable_roots ?? null,
+          },
+        });
+        await deps.feishu.updateCard(
+          incoming.messageId,
+          deps.cards.permissions({ sessionId: binding.session_id, permissions: next }),
+        );
+        return { toast: { type: "success", content: report } };
+      }
       if (action.action === "model_page") {
         const binding = state.sessions[incoming.chatId];
         if (!binding?.session_id) return { toast: { type: "info", content: "还没有会话" } };
+        if (action.sessionId && action.sessionId !== binding.session_id) {
+          return { toast: { type: "warning", content: "已切换到其他会话，请重新打开设置卡片" } };
+        }
         await deps.feishu.updateCard(
           incoming.messageId,
           await modelCard(binding.session_id, binding.workspace, action.filter, action.page),
@@ -618,9 +1452,28 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return { toast: { type: "info", content: `第 ${action.page + 1} 页` } };
       }
       if (action.action === "set_control") {
-        const sessionId = state.sessions[incoming.chatId]?.session_id;
-        if (!sessionId) return { toast: { type: "info", content: "还没有会话" } };
+        if (action.kind === "behavior") {
+          const report = await applyControl("", "behavior", action.value);
+          await deps.feishu.updateCard(incoming.messageId, deps.cards.decisionDone("praxis · 已设置", report));
+          return { toast: { type: "success", content: report } };
+        }
+        const binding = state.sessions[incoming.chatId];
+        const sessionId = binding?.session_id;
+        if (!sessionId || !binding) return { toast: { type: "info", content: "还没有会话" } };
+        if (action.sessionId && action.sessionId !== sessionId) {
+          return { toast: { type: "warning", content: "已切换到其他会话，请重新打开设置卡片" } };
+        }
         const report = await applyControl(sessionId, action.kind, action.value);
+        if (action.kind === "permissions") {
+          const show = await sessionShow(sessionId, binding.workspace).catch(() => null);
+          if (show?.permissions) {
+            await deps.feishu.updateCard(
+              incoming.messageId,
+              deps.cards.permissions({ sessionId, permissions: show.permissions }),
+            );
+            return { toast: { type: "success", content: formatPermissionsLabel(show.permissions) } };
+          }
+        }
         await deps.feishu.updateCard(incoming.messageId, deps.cards.decisionDone("praxis · 已设置", report));
         return { toast: { type: "success", content: report } };
       }
@@ -654,12 +1507,17 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }, delayMs);
   };
 
+  const clearSubscriptions = (): void => {
+    watchSub = null;
+    subsBySession.clear();
+    following.clear();
+  };
+
   const attachDisconnect = (client: RpcClient): void => {
     client.onDisconnect?.((err) => {
       if (closing || client !== rpc) return;
       connected = false;
-      subs.length = 0;
-      followed.clear();
+      clearSubscriptions();
       logError("rpc.disconnected", err);
       if (deps.reconnect) scheduleReconnect();
     });
@@ -704,7 +1562,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       rpc = next;
       pendingRpc = null;
-      subs.push(sub);
+      watchSub = sub;
       connected = true;
       cursorBlocked = false;
       deferredCursor = 0;
@@ -714,6 +1572,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       reconnecting = false;
       watchReady = true;
       for (const payload of bufferedWatch) onWatch(payload);
+      await reconcileActiveSessions();
       await Promise.allSettled([...busy.keys()].map((id) => follow(id)));
     } catch (err) {
       pendingRpc = null;
@@ -735,14 +1594,14 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     async startup() {
       if (started) return;
       await initializeRpc(rpc, deps.version);
-      const sub = await rpc.subscribe(
+      watchSub = await rpc.subscribe(
         "events/watch",
         { after: state.cursor, origin },
         onWatch,
       );
-      subs.push(sub);
       attachDisconnect(rpc);
       started = true;
+      await reconcileActiveSessions();
     },
     async close() {
       closing = true;
@@ -755,9 +1614,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         pendingRpc = null;
       }
       turns.close();
-      await Promise.allSettled(subs.map((sub) => sub.unsubscribe()));
-      subs.length = 0;
-      followed.clear();
+      const activeSubs = [
+        ...(watchSub ? [watchSub] : []),
+        ...subsBySession.values(),
+      ];
+      clearSubscriptions();
+      await Promise.allSettled(activeSubs.map((sub) => sub.unsubscribe()));
       started = false;
       rpc.close();
     },
@@ -766,23 +1628,93 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
 type Command =
   | { kind: "help" }
+  | { kind: "overview" }
   | { kind: "status" }
   | { kind: "workspace" }
+  | { kind: "sessions"; filter: string }
+  | { kind: "new" }
+  | { kind: "watch"; sessionId: string | null; on: boolean }
+  | { kind: "logs"; lines: number }
+  | { kind: "revert" }
+  | { kind: "fork"; prompt: string | null }
+  | { kind: "history"; more: boolean }
+  | { kind: "queue"; clear: boolean }
+  | { kind: "drop"; seq: number }
+  | { kind: "behavior"; value: string }
   | { kind: "control"; field: ControlKind; value: string }
   | { kind: "cancel" }
   | { kind: "steer"; text: string }
   | { kind: "redirect"; text: string }
+  | { kind: "goal"; arg: string }
+  | { kind: "auto"; arg: string }
+  | { kind: "compact" }
+  | { kind: "fold" }
+  | { kind: "unfold" }
+  | { kind: "reload" }
+  | { kind: "name"; name: string }
+  | { kind: "diff" }
   | { kind: "refine" }
+  | { kind: "unknown"; command: string }
   | { kind: "message"; text: string };
 
 function parseCommand(raw: string): Command {
   const text = raw.trim();
+  if (text.startsWith("//")) {
+    return { kind: "message", text: raw.replace(/^(\s*)\/\//, "$1/") };
+  }
   if (text === "/help") return { kind: "help" };
+  if (text === "/overview") return { kind: "overview" };
   if (text === "/status") return { kind: "status" };
   if (text === "/workspace") return { kind: "workspace" };
+  if (text === "/sessions" || text.startsWith("/sessions ")) {
+    return { kind: "sessions", filter: text.slice("/sessions".length).trim() };
+  }
+  if (text === "/new") return { kind: "new" };
+  if (text === "/watch" || /^\/watch\s+/.test(text)) {
+    const id = text.slice("/watch".length).trim();
+    return { kind: "watch", sessionId: id || null, on: true };
+  }
+  if (text === "/unwatch" || /^\/unwatch\s+/.test(text)) {
+    const id = text.slice("/unwatch".length).trim();
+    return { kind: "watch", sessionId: id || null, on: false };
+  }
+  const logsMatch = /^\/logs(?:\s+(\d+))?$/.exec(text);
+  if (logsMatch) {
+    const requested = logsMatch[1] ? Number(logsMatch[1]) : 40;
+    const lines = Number.isFinite(requested) ? Math.min(Math.max(requested, 1), 200) : 40;
+    return { kind: "logs", lines };
+  }
+  if (text === "/revert") return { kind: "revert" };
+  if (text === "/fork" || /^\/fork\s+/s.test(text)) {
+    const prompt = text.slice("/fork".length).trim();
+    return { kind: "fork", prompt: prompt || null };
+  }
+  if (text === "/history") return { kind: "history", more: false };
+  if (/^\/history\s+more$/.test(text)) return { kind: "history", more: true };
+  if (text === "/queue") return { kind: "queue", clear: false };
+  if (/^\/queue\s+clear$/.test(text)) return { kind: "queue", clear: true };
+  const dropMatch = /^\/(?:drop|delete)\s+#?(\d+)$/.exec(text);
+  if (dropMatch) return { kind: "drop", seq: Number(dropMatch[1]) };
+  const behaviorMatch = /^\/behavior(?:\s+(\S.*))?$/.exec(text);
+  if (behaviorMatch) return { kind: "behavior", value: (behaviorMatch[1] ?? "").trim() };
+  const permMatch = /^\/permissions?(?:\s+(.+))?$/s.exec(text);
+  if (permMatch) return { kind: "control", field: "permissions", value: (permMatch[1] ?? "").trim() };
   const control = /^\/(model|mode|effort)(?:\s+(\S.*))?$/s.exec(text);
   if (control) return { kind: "control", field: control[1] as ControlKind, value: control[2] ?? "" };
   if (text === "/cancel") return { kind: "cancel" };
+  if (text === "/compact") return { kind: "compact" };
+  if (text === "/fold") return { kind: "fold" };
+  if (text === "/unfold") return { kind: "unfold" };
+  if (text === "/reload") return { kind: "reload" };
+  if (text === "/diff") return { kind: "diff" };
+  if (text === "/goal" || text.startsWith("/goal ")) {
+    return { kind: "goal", arg: text.slice("/goal".length).trim() };
+  }
+  if (text === "/auto" || text.startsWith("/auto ")) {
+    return { kind: "auto", arg: text.slice("/auto".length).trim() };
+  }
+  const nameMatch = /^\/name\s+(.+)$/s.exec(text);
+  if (nameMatch) return { kind: "name", name: nameMatch[1]!.trim() };
   if (text === "/refine" || text.startsWith("/refine ")) return { kind: "refine" };
   if (text === "/steer" || (text.startsWith("/steer") && /\s/.test(text.charAt("/steer".length)))) {
     return { kind: "steer", text: text.slice("/steer".length).trim() };
@@ -790,7 +1722,212 @@ function parseCommand(raw: string): Command {
   if (text === "/redirect" || (text.startsWith("/redirect") && /\s/.test(text.charAt("/redirect".length)))) {
     return { kind: "redirect", text: text.slice("/redirect".length).trim() };
   }
+  const slashHead = /^(\/[a-zA-Z0-9_-]+)/.exec(text);
+  if (slashHead) return { kind: "unknown", command: slashHead[1]! };
   return { kind: "message", text: raw };
+}
+
+function splitWords(raw: string): string[] {
+  const words: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  let escape = false;
+  for (const ch of raw) {
+    if (escape) {
+      cur += ch;
+      escape = false;
+      continue;
+    }
+    if (quote === '"' && ch === "\\") {
+      escape = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        words.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (quote) throw new Error("参数引号未闭合");
+  if (cur.length > 0) words.push(cur);
+  return words;
+}
+
+function parsePermissionsControl(raw: string): ControlOp {
+  const USAGE = "用法：/permissions [read-only|default|auto|full-access] [--network|--no-network] [--gpu|--no-gpu] [--writable <path>]...";
+  const tokens = splitWords(raw.trim());
+  if (tokens.length === 0) throw new Error(USAGE);
+  const preset = tokens[0]!;
+  let sandbox: "read-only" | "workspace-write" | "off";
+  let approval: "on-request" | "never";
+  if (preset === "read-only" || preset === "只读") {
+    sandbox = "read-only";
+    approval = "on-request";
+  } else if (preset === "default" || preset === "默认") {
+    sandbox = "workspace-write";
+    approval = "on-request";
+  } else if (preset === "auto" || preset === "自动") {
+    sandbox = "workspace-write";
+    approval = "never";
+  } else if (preset === "full-access" || preset === "完全访问") {
+    sandbox = "off";
+    approval = "on-request";
+  } else {
+    throw new Error(USAGE);
+  }
+  let network: boolean | null = null;
+  let gpu: boolean | null = null;
+  let writableRoots: string[] | null = null;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === "--network") network = true;
+    else if (token === "--no-network") network = false;
+    else if (token === "--gpu") gpu = true;
+    else if (token === "--no-gpu") gpu = false;
+    else if (token === "--writable") {
+      const next = tokens[++i];
+      if (!next) throw new Error(USAGE);
+      (writableRoots ??= []).push(next);
+    } else if (token.startsWith("--writable=")) {
+      const path = token.slice("--writable=".length);
+      if (!path) throw new Error(USAGE);
+      (writableRoots ??= []).push(path);
+    } else {
+      throw new Error(USAGE);
+    }
+  }
+  return {
+    set_permissions: {
+      sandbox,
+      approval,
+      ...(network !== null ? { network } : {}),
+      ...(gpu !== null ? { gpu } : {}),
+      ...(writableRoots !== null ? { writable_roots: writableRoots } : {}),
+    },
+  };
+}
+
+function parseDurationMs(raw: string): number {
+  const m = /^(\d+)(ms|s|m|h)$/.exec(raw.trim());
+  if (!m) throw new Error(`无效时长 "${raw}"（示例：30m、2h、45s）`);
+  const value = Number(m[1]);
+  const unit = m[2]!;
+  if (value <= 0) throw new Error("时长必须大于 0");
+  return unit === "ms" ? value : unit === "s" ? value * 1000 : unit === "m" ? value * 60_000 : value * 3_600_000;
+}
+
+function parseAutoArgs(raw: string): {
+  turns?: number | null;
+  time_ms?: number | null;
+  cost_usd?: number | null;
+  goal?: string | null;
+  unlimited?: boolean;
+} {
+  const out: {
+    turns?: number | null;
+    time_ms?: number | null;
+    cost_usd?: number | null;
+    goal?: string | null;
+    unlimited?: boolean;
+  } = {};
+  if (!raw.trim()) return out;
+  const goalWords: string[] = [];
+  for (const token of splitWords(raw)) {
+    if (token === "unlimited") {
+      out.unlimited = true;
+    } else if (token.startsWith("turns=")) {
+      const val = token.slice("turns=".length);
+      if (val === "0" || val === "none") {
+        out.turns = 0;
+      } else {
+        const turns = Number(val);
+        if (!Number.isInteger(turns) || turns < 1) throw new Error("turns 必须是非负整数或 none");
+        out.turns = turns;
+      }
+    } else if (token.startsWith("time=")) {
+      const val = token.slice("time=".length);
+      out.time_ms = val === "0" || val === "none" ? 0 : parseDurationMs(val);
+    } else if (token.startsWith("cost=")) {
+      const val = token.slice("cost=".length);
+      if (val === "0" || val === "none") {
+        out.cost_usd = 0;
+      } else {
+        const cost = Number(val);
+        if (!Number.isFinite(cost) || cost <= 0) throw new Error("cost 必须是非负数或 none");
+        out.cost_usd = cost;
+      }
+    } else {
+      goalWords.push(token);
+    }
+  }
+  if (goalWords.length > 0) out.goal = goalWords.join(" ");
+  return out;
+}
+
+function activityFromEvent(kind: string, payload: unknown): string | null {
+  if (kind === "execution_started") {
+    const tool = payloadString(payload, "tool") || "exec";
+    const cmd = payloadString(payload, "command");
+    return cmd ? `正在运行 ${tool}: ${cmd.slice(0, 60)}` : `正在运行 ${tool}`;
+  }
+  if (kind === "execution_finished") {
+    const tool = payloadString(payload, "tool") || "exec";
+    const code = payloadRecord(payload)["exitCode"] ?? payloadRecord(payload)["exit_code"];
+    return code !== undefined ? `${tool} 已结束 (exit ${String(code)})` : `${tool} 已完成`;
+  }
+  if (kind === "model_retry") {
+    const reason = payloadString(payload, "reason");
+    const attempt = payloadRecord(payload)["attempt"];
+    return `模型重试${attempt !== undefined ? ` #${String(attempt)}` : ""}${reason ? `：${reason.slice(0, 60)}` : ""}`;
+  }
+  if (kind === "quota_parked") {
+    const reason = payloadString(payload, "reason");
+    return reason ? `配额暂停：${reason.slice(0, 60)}` : "配额已暂停等待恢复";
+  }
+  if (kind === "decision_opened") return "等待确认 / 回答问题";
+  if (kind === "context_compact") return "正在压缩上下文";
+  return null;
+}
+
+function extractHistoryItems(events: SessionEvent[]): HistoryItem[] {
+  const items: HistoryItem[] = [];
+  for (const ev of events) {
+    if (ev.kind === "user_message") {
+      const raw = payloadRecord(ev.payload)["content"];
+      const text = typeof raw === "string"
+        ? raw
+        : Array.isArray(raw)
+        ? raw.map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")).join("")
+        : "";
+      if (text.trim()) items.push({ seq: ev.seq, at: ev.at, role: "user", text });
+    } else if (ev.kind === "turn_finished") {
+      const text = payloadString(ev.payload, "text");
+      if (text.trim()) items.push({ seq: ev.seq, at: ev.at, role: "assistant", text });
+    } else if (ev.kind === "turn_failed" || ev.kind === "turn_cancelled") {
+      const reason = payloadString(ev.payload, "reason") || ev.kind;
+      items.push({ seq: ev.seq, at: ev.at, role: "system", text: reason });
+    } else if (ev.kind === "execution_finished") {
+      const rec = payloadRecord(ev.payload);
+      const tool = typeof rec["tool"] === "string" ? rec["tool"] : "exec";
+      const code = rec["exitCode"] ?? rec["exit_code"];
+      const cmd = typeof rec["command"] === "string" ? rec["command"] : "";
+      const summary = cmd ? `${tool}: ${cmd.slice(0, 120)}${code !== undefined ? ` (exit ${String(code)})` : ""}` : `${tool} 完成`;
+      items.push({ seq: ev.seq, at: ev.at, role: "tool", text: summary });
+    }
+  }
+  return items;
 }
 
 export function filterModels<T extends { key: string; id: string }>(models: T[], filter: string): T[] {

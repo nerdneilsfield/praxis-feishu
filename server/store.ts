@@ -13,8 +13,10 @@ const stateSchema = z.object({
   version: z.literal(5),
   cursor: z.number().int().nonnegative(),
   sessions: z.record(z.string(), bindingSchema),
+  watched: z.record(z.string(), z.array(z.string())).default({}),
   // 状态文件缺省是实时刷新。
   liveRefresh: z.boolean().default(true),
+  behavior: z.enum(["queue", "steer", "redirect"]).default("queue"),
 });
 
 let tmpSeq = 0;

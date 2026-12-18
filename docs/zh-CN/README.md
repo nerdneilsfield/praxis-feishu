@@ -18,7 +18,7 @@ npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/d
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<版本>/praxis-feishu-<版本>.tgz
 ```
 
-需要 Praxis 0.4。本 bridge 用到 `workspace/list`、消息里的 `images`、详细的 `daemon/status`、`models/list` 和 `control/apply`，0.4 的 Daemon 都提供。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
+需要 Praxis 0.4.5+ 以获得完整的远程控制与多会话支持（`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/context`、`session/usage`、`session/pending`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
 
 ## Daemon 配置
 
@@ -36,7 +36,7 @@ user = "<owner 的 open_id>"
 allow = ["read", "message", "control", "decide"]
 ```
 
-`command` 要在 Daemon 的 `PATH` 里，或者写成绝对路径。Daemon 随自己启动这个进程，停止时发 SIGTERM，日志写在 `state/bridge-feishu.log`。进程退出后不会自动再拉起。也可以自己运行 `praxis-feishu`，聊天行为相同。
+`command` 要在 Daemon 的 `PATH` 里，或者写成绝对路径。Praxis 0.4.5+ 会随 Daemon 启动这个进程，异常退出后按 2s–60s 指数退避自动拉起，停止时发 SIGTERM，日志以追加模式写在 `state/bridge-feishu.log`。也可以自己运行 `praxis-feishu`，聊天行为相同。
 
 本进程发出的 `origin.channel` 固定是 `feishu`，所以 `channel` 写 `feishu`。`user` 与 `PRAXIS_FEISHU_OWNER_OPEN_ID` 是同一个 open_id。bot 可用本机所有已信任的项目，用 `/workspace` 切换；在对应项目目录执行 `praxis trust allow`。带 `origin` 的请求不能修改信任。
 
@@ -44,9 +44,9 @@ allow = ["read", "message", "control", "decide"]
 
 | 权限 | 本 bridge 用它做的事 |
 | --- | --- |
-| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`daemon/status`、`session/show`、`models/list` |
-| `message` | 普通消息回合、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel` |
-| `control` | `/refine`（`turn/start` 的非消息回合）、`/model`、`/mode`、`/effort`（`control/apply`） |
+| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/context`、`session/usage`、`session/pending`、`models/list` |
+| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel` |
+| `control` | `/refine`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload`、`/drop`、`/queue clear` |
 | `decide` | `decision/answer` |
 
 ## 环境变量
@@ -77,15 +77,31 @@ allow = ["read", "message", "control", "decide"]
 
 空闲时，普通文字或图片开始一个回合；已有回合时调用 `inbox/queue`。图片消息或带图的富文本消息会从飞书下载图片资源，随消息以 `images` 发送；没有其他文字的纯图片消息会附带 `请看这张图片。`，因为 Praxis 拒绝空消息。
 
-未绑定工作区的聊天收到普通文字时：只有一个已信任工作区会直接绑定并继续；有多个时回复选择卡并提示“选好后再发一次”（该消息不发给 Daemon）；没有时提示先在电脑上运行 `praxis trust allow`。
+未绑定会话的聊天收到普通文字时：若已有会话则弹出选择卡；否则只有一个已信任工作区会直接绑定并继续，有多个时回复工作区选择卡并提示“选好后再发一次”（该消息不发给 Daemon），没有时提示先在电脑上运行 `praxis trust allow`。
+
+未识别的 `/` 命令会直接提示报错而不会发送给模型；需要发送以 `/` 开头的原文时请用 `//` 开头（例如 `//path`）。
 
 | 命令 | 作用 |
 | --- | --- |
-| `/workspace` | 发出已信任工作区的选择卡，点击后切换当前聊天绑定的工作区并清空会话。 |
-| `/model [文字]` | 用 `models/list` 的结果发一张模型卡，每页 10 个，“上一页/下一页”在同一张卡上翻页，首次打开时停在当前模型所在的页；点一个模型调用 `control/apply` 的 `set_model`。`/model <id>` 在文字恰好等于某个模型的 key 或 id 时直接切换，否则按 key 或 id 的子串（不区分大小写）筛选后显示卡片。 |
-| `/mode [build\|plan]` | 不带参数时用 `session/show` 显示当前模式，并给每个取值一个按钮；带参数直接设置。 |
+| `/overview` | 显示 Daemon 总览卡（进程健康状况，运行中 / 等待审批 / 空闲会话及快速切换按钮）。 |
+| `/sessions [筛选]` | 分页列出全部已信任工作区的会话（可按工作区名或路径过滤），显示当前/关注标记与切换、关注按钮。 |
+| `/new` | 在当前工作区新建并绑定一个会话（未绑定工作区时弹出选择卡）。 |
+| `/fork [prompt]` | 从当前会话派生分叉（可选传入首条消息）并切换过去。 |
+| `/watch [session_id]` / `/unwatch [session_id]` | 关注或取消关注会话；与当前发送目标解耦，切换到其他会话后仍会接收已关注会话的回复卡、进度和审批卡片。 |
+| `/workspace` | 发出已信任工作区的选择卡，点击后切换当前聊天绑定的工作区并清空当前会话绑定。 |
+| `/model [文字]` | 用 `models/list` 发模型卡（每页 10 个，按钮绑定原会话，防切换后误改）。精确匹配 key/id 直接切换，其余按子串筛选。 |
+| `/mode [build\|plan]` | 显示按钮或直接设置当前会话模式。 |
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | 同 `/mode`，用于推理 effort。 |
-| `/status` | 带 bridge 的 `origin` 调用 `daemon/status`，回复一张卡片：进程启动时间、活跃时长、内存、CPU、计数、活跃会话、各窗口用量表，以及会话的模型、模式和 effort。 |
+| `/permissions [预设] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <目录>]` | 打开权限设置卡（含四个预设及网络 / GPU 开关，按钮绑定原会话）或直接通过参数设置。 |
+| `/behavior [queue\|steer\|redirect]` | 设置会话运行中收到普通消息的默认处理方式（排队、补充或改向）。 |
+| `/history [more]` | 分页查看会话历史摘要。 |
+| `/queue [clear]` / `/drop <#seq>` | 查看、删除单条或清空待交付收件箱队列。 |
+| `/goal [文字\|clear]` | 查看、设置或清除当前会话目标。 |
+| `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [目标]` | 开启、原地修改或关闭 Auto 模式（支持 `unlimited`、`0`/`none` 清除单项限制及行内直接给目标）。 |
+| `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <名字>` | 压缩上下文、折叠/展开输出、重载工作区配置、查看工作区 diff 或命名会话。 |
+| `/logs [N]` | 通过 `daemon/logs` 查看最近 `N` 行日志（默认 40，上限 200）。 |
+| `/revert` | 通过 `session/revert` 撤销上一轮文件改动（需要确认时推送审批卡）。 |
+| `/status` | 已绑定会话时显示会话状态、有效权限、上下文预算、累计用量（请求数、Token 与费用）、目标与 Auto 进度；未绑定时显示 Daemon 状态。 |
 | `/steer <文字>` | 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。 |
 | `/redirect <文字>` | 调用 `inbox/redirect`；这个聊天没有进行中的回合时在本地被拒绝。 |
 | `/cancel` | 调用 `turn/cancel`。 |
@@ -96,11 +112,13 @@ allow = ["read", "message", "control", "decide"]
 
 `client_msg_id` 是飞书的 `message_id`。`origin` 是 `{"channel":"feishu","user":"<owner open_id>"}`。写入确认先到的回答生效。之后再点，卡片改成已经有人回答。
 
-回复卡在文字到来时最多每秒更新一次，回合结束时再立即更新一次，并另发一条完成文字。卡片回调在 3 秒内返回；更慢的工作随后再更新卡片。
+回复卡按 `(sessionId, turnId)` 隔离并显示会话名及实时的工具执行、重试、配额暂停和审批状态。文字到来时最多每秒更新一次，回合结束时再立即更新一次，并另发一条完成文字。卡片回调在 3 秒内返回；更慢的工作随后再更新卡片。
 
 进行中的回复卡有“刷新”、“改为手动刷新”/“改为实时刷新”和“取消”三个按钮。手动刷新时，卡只在回合开始、点“刷新”或切换模式、回合结束时更新；期间收到的文字先留着，下次刷新时一并显示。这个模式对所有回复卡和之后的回合生效，并保存在状态文件里。在已结束的回合的卡上点“刷新”，会提示卡上已经是最终内容。
 
-状态文件是版本 5，保存 watch 游标、`chat_id` 到 `{ workspace, session_id }` 的对应和回复卡的刷新模式。更旧的文件会被拒绝，不迁移。
+在启动或 RPC 重连时，bridge 会通过 `sessions/list` 与 `session/history` 对已绑定和已关注的会话做对账，自动补建进行中回合的回复卡以及未决审批卡片。
+
+状态文件是版本 5，保存 watch 游标、`chat_id` 到 `{ workspace, session_id }` 的绑定、`watched` 关注列表、回复卡刷新模式 `liveRefresh` 与忙时交付策略 `behavior`。更旧的文件会被拒绝，不迁移。
 
 ## 开发
 

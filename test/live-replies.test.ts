@@ -28,8 +28,8 @@ describe("turn cards", () => {
     const turns = createTurnCards({ feishu, cards: createCardBuilders() });
     await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
     expect(sent).toEqual(["card"]);
-    turns.onDelta("t", "one");
-    turns.onDelta("t", " two");
+    turns.onDelta("s", "t", "one");
+    turns.onDelta("s", "t", " two");
     await vi.advanceTimersByTimeAsync(999);
     expect(updated).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
@@ -60,16 +60,16 @@ describe("turn cards", () => {
     await turns.setLive(false);
     expect(writes).toHaveLength(2);
     expect(writes[1]).toContain("手动刷新");
-    turns.onDelta("t", "partial");
+    turns.onDelta("s", "t", "partial");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(writes).toHaveLength(2);
-    expect(await turns.refresh("t")).toBe(true);
+    expect(await turns.refresh("s", "t")).toBe(true);
     expect(writes).toHaveLength(3);
     expect(writes[2]).toContain("partial");
     expect(writes[2]).not.toBe(writes[1]);
     await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: "final", ok: true });
     expect(writes.at(-1)).toContain("final");
-    expect(await turns.refresh("t")).toBe(false);
+    expect(await turns.refresh("s", "t")).toBe(false);
     turns.close();
   });
 
@@ -87,8 +87,8 @@ describe("turn cards", () => {
     };
     const turns = createTurnCards({ feishu, cards: createCardBuilders() });
     await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
-    turns.onReasoningDelta("t", "think ");
-    turns.onReasoningDelta("t", "more");
+    turns.onReasoningDelta("s", "t", "think ");
+    turns.onReasoningDelta("s", "t", "more");
     await vi.advanceTimersByTimeAsync(1000);
     expect(updated).toHaveLength(1);
     expect(updated[0]).toContain("collapsible_panel");
@@ -99,6 +99,45 @@ describe("turn cards", () => {
     expect(updated.at(-1)).toContain("collapsible_panel");
     expect(updated.at(-1)).toContain("think more");
     expect(updated.at(-1)).toContain("final answer");
+    turns.close();
+  });
+
+  test("isolates identical turnId across sessions and renders activity metadata", async () => {
+    vi.useFakeTimers();
+    const updates: Array<{ id: string; card: string }> = [];
+    let nextId = 0;
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard() {
+        nextId += 1;
+        return `om_${nextId}`;
+      },
+      async updateCard(id, card) {
+        updates.push({ id, card: JSON.stringify(card) });
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders() });
+    await turns.onStarted({ sessionId: "sess-a", turnId: "t1", chatId: "c", label: "alpha" });
+    await turns.onStarted({ sessionId: "sess-b", turnId: "t1", chatId: "c", label: "beta" });
+
+    turns.onDelta("sess-a", "t1", "from-a");
+    turns.onDelta("sess-b", "t1", "from-b");
+    turns.onActivity("sess-b", "t1", "正在运行 shell: npm test");
+    await vi.advanceTimersByTimeAsync(1000);
+
+    const aUpdates = updates.filter((u) => u.id === "om_1");
+    const bUpdates = updates.filter((u) => u.id === "om_2");
+    expect(aUpdates.at(-1)?.card).toContain("from-a");
+    expect(aUpdates.at(-1)?.card).not.toContain("from-b");
+    expect(bUpdates.at(-1)?.card).toContain("from-b");
+    expect(bUpdates.at(-1)?.card).toContain("正在运行 shell: npm test");
+    expect(bUpdates.at(-1)?.card).toContain("beta");
+
+    await turns.onFinished({ sessionId: "sess-a", turnId: "t1", chatId: "c", text: "done-a", ok: true, label: "alpha" });
+    expect(turns.isSealed("sess-a", "t1")).toBe(true);
+    expect(turns.isSealed("sess-b", "t1")).toBe(false);
+    await turns.onFinished({ sessionId: "sess-b", turnId: "t1", chatId: "c", text: "done-b", ok: true, label: "beta" });
+    expect(turns.isSealed("sess-b", "t1")).toBe(true);
     turns.close();
   });
 });

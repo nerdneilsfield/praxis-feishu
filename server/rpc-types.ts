@@ -58,6 +58,8 @@ start_auto: {
 turns?: (number | null)
 time_ms?: (number | null)
 cost_usd?: (number | null)
+goal?: (string | null)
+unlimited?: boolean
 }
 } | {
 stop_auto: {
@@ -87,6 +89,9 @@ set_mode: Mode
 set_permissions: {
 sandbox: SandboxMode
 approval: Approval
+network?: (boolean | null)
+gpu?: (boolean | null)
+writable_roots?: (string[] | null)
 }
 })
 /**
@@ -1189,6 +1194,7 @@ status: WorkspaceDiffStatus
 export interface WorkspaceCompleteParams {
 workspace: string
 prefix: string
+recursive?: (boolean | null)
 origin?: (Origin | null)
 }
 /**

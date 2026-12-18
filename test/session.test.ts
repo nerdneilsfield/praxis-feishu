@@ -18,6 +18,9 @@ function memoryStore(): Store & { state: ReturnType<typeof emptyState> } {
       state.version = next.version;
       state.cursor = next.cursor;
       state.sessions = structuredClone(next.sessions);
+      state.watched = structuredClone(next.watched);
+      state.liveRefresh = next.liveRefresh;
+      state.behavior = next.behavior;
     },
   };
 }
@@ -46,6 +49,8 @@ function recordingFeishu() {
 function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
   const calls: Array<{ method: string; params: unknown }> = [];
   const watches: Array<(payload: unknown) => void> = [];
+  const sessionSubs = new Map<string, Array<(payload: unknown) => void>>();
+  const unsubscribed: Array<{ method: string; sessionId?: string }> = [];
   const disconnectListeners: Array<(error: Error) => void> = [];
   let closed = false;
   const client: RpcClient = {
@@ -70,7 +75,22 @@ function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
     async subscribe(method, params, onNotification) {
       calls.push({ method, params });
       if (method === "events/watch") watches.push(onNotification);
-      return { id: "1", async unsubscribe() {} };
+      const sessionId = (params as { session_id?: string } | undefined)?.session_id;
+      if (method === "session/subscribe" && sessionId) {
+        const list = sessionSubs.get(sessionId) ?? [];
+        list.push(onNotification);
+        sessionSubs.set(sessionId, list);
+      }
+      return {
+        id: "1",
+        async unsubscribe() {
+          unsubscribed.push({ method, sessionId });
+          if (method === "session/subscribe" && sessionId) {
+            const list = sessionSubs.get(sessionId) ?? [];
+            sessionSubs.set(sessionId, list.filter((fn) => fn !== onNotification));
+          }
+        },
+      };
     },
     onDisconnect(listener) {
       disconnectListeners.push(listener);
@@ -82,11 +102,15 @@ function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
   return {
     client,
     calls,
+    unsubscribed,
     get closed() {
       return closed;
     },
     emit(note: WatchNotification) {
       for (const watch of watches) watch(note);
+    },
+    emitSession(sessionId: string, note: unknown) {
+      for (const listener of sessionSubs.get(sessionId) ?? []) listener(note);
     },
     disconnect(err = new Error("rpc connection closed")) {
       for (const listener of disconnectListeners) listener(err);
@@ -1073,5 +1097,509 @@ describe("session", () => {
     await turnPromise;
     expect(store.state.cursor).toBe(0);
     await session.close();
+  });
+
+  describe("sessions, status, history, queue, behavior, permissions & controls", () => {
+    const sampleSessions = [
+      {
+        session_id: "sess-idle-1",
+        workspace: "/tmp/ws-a",
+        project: "/tmp/ws-a",
+        last_seq: 10,
+        state: "idle",
+        turn_id: null,
+        pending: 0,
+        parent: null,
+        name: "alpha",
+        group: null,
+        title: "fix alpha",
+        failed: false,
+        children: 0,
+        waiting: false,
+        depth: 0,
+        unattended: 0,
+        limited: false,
+      },
+      {
+        session_id: "sess-run-2",
+        workspace: "/tmp/ws-b",
+        project: "/tmp/ws-b",
+        last_seq: 20,
+        state: "running",
+        turn_id: "turn-live",
+        pending: 1,
+        parent: null,
+        name: "beta",
+        group: null,
+        title: "train model",
+        failed: false,
+        children: 0,
+        waiting: false,
+        depth: 0,
+        unattended: 0,
+        limited: false,
+      },
+    ];
+
+    test("/sessions, select_session (attaching live progress), and /new", async () => {
+      const ctx = await setup({
+        "workspace/list": () => ({ workspaces: ["/tmp/ws-a", "/tmp/ws-b"] }),
+        "sessions/list": () => ({ sessions: sampleSessions }),
+        "session/show": (p) => {
+          const { session_id } = p as { session_id: string };
+          return session_id === "sess-run-2"
+            ? { model: "m1", effort: "high", mode: "build", name: "beta", last_turn: { turn_id: "turn-live", state: "running" } }
+            : { model: "m1", effort: "high", mode: "build", name: "created" };
+        },
+        "session/create": () => ({ session_id: "sess-new-3", name: "gamma" }),
+      });
+
+      await ctx.session.handleText({ messageId: "om_1", chatId: "oc", text: "/sessions" });
+      const pickerJson = JSON.stringify(ctx.feishu.cards.at(-1));
+      expect(pickerJson).toContain("praxis · 选择会话");
+      expect(pickerJson).toContain("sess-run-2");
+      expect(pickerJson).toContain("sess-idle-1");
+
+      // Selecting a running session binds it and immediately opens live progress tracking.
+      const res = await ctx.session.handleCardAction({
+        messageId: "om_picker",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-run-2", workspace: "/tmp/ws-b" },
+      });
+      expect(res.toast.type).toBe("success");
+      expect(ctx.store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws-b", session_id: "sess-run-2" });
+      expect(ctx.rpc.calls.some((c) => c.method === "session/subscribe")).toBe(true);
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("praxis · beta · 进行中");
+      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).toContain("进行中（已接管实时进展）");
+
+      // /new creates a new session in the bound workspace and binds to it.
+      await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/new" });
+      expect(ctx.store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws-b", session_id: "sess-new-3" });
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("已新建并切换到会话");
+    });
+
+    test("/overview and /status show daemon overview and bound session details", async () => {
+      const ctx = await setup({
+        "workspace/list": () => ({ workspaces: ["/tmp/ws-a"] }),
+        "sessions/list": () => ({ sessions: sampleSessions }),
+        "daemon/status": () => ({
+          pid: 1, version: "0.4.4", build: "b", build_match: true, started_at: 1, uptime_ms: 1000, busy_ms: 500,
+          process: { resident_bytes: 1024, virtual_bytes: 2048, cpu_time_ms: 10, cpu_percent: 1.5, children: { count: 1, resident_bytes: 0, virtual_bytes: 0, cpu_time_ms: 0 } },
+          counts: { workspaces: 1, trusted_projects: 1, sessions_loaded: 2, sessions_running: 1, sessions_auto: 0, sessions_waiting: 0, schedules_pending: 0, subscribers: 1 },
+          usage: [], sessions: [],
+        }),
+        "session/show": () => ({
+          model: "gpt-6", effort: "high", mode: "build", name: "alpha",
+          permissions: { mode: "workspace-write", approval: "never", network: true, gpu: true, writable_roots: ["/data"] },
+          goal: { text: "ship it", done: false },
+          pending: 2, last_seq: 15,
+        }),
+        "session/context": () => ({ estimated_tokens: 12000, input_budget: 100000, context_window: 128000 }),
+        "session/usage": () => ({ requests: 4, input_tokens: 8000, output_tokens: 2000, cost_usd: 0.25 }),
+        "session/pending": () => ({ session_id: "sess-idle-1", pending: [{ seq: 11, kind: "queue", text: "next" }] }),
+      });
+      await ctx.session.handleCardAction({
+        messageId: "om_pick",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-idle-1", workspace: "/tmp/ws-a" },
+      });
+
+      await ctx.session.handleText({ messageId: "om_ov", chatId: "oc", text: "/overview" });
+      const ov = JSON.stringify(ctx.feishu.cards.at(-1));
+      expect(ov).toContain("praxis · 总览");
+      expect(ov).toContain("select_session");
+
+      await ctx.session.handleText({ messageId: "om_st", chatId: "oc", text: "/status" });
+      const st = JSON.stringify(ctx.feishu.cards.at(-1));
+      expect(st).toContain("praxis · 当前会话状态");
+      expect(st).toContain("自动 (auto) · 网络 · GPU · +1目录");
+      expect(st).toContain("12,000 / 100,000");
+      expect(st).toContain("ship it");
+    });
+
+    test("/history paginates excerpts and /queue manages pending inbox items", async () => {
+      const events = Array.from({ length: 14 }, (_, i) => ({
+        seq: i + 1,
+        cursor: i + 1,
+        at: `2026-12-18T10:${String(i).padStart(2, "0")}:00+08:00`,
+        turn_id: `t${i + 1}`,
+        kind: i % 2 === 0 ? "user_message" : "turn_finished",
+        payload: i % 2 === 0 ? { content: `q-${i + 1}` } : { text: `a-${i + 1}` },
+      }));
+      let pending = [
+        { seq: 21, kind: "queue", text: "first queued" },
+        { seq: 22, kind: "queue", text: "second queued" },
+      ];
+      const dismissed: number[] = [];
+      const ctx = await setup({
+        "session/history": () => ({ events }),
+        "session/pending": () => ({ session_id: "sess-1", pending }),
+        "inbox/dismiss": (p) => {
+          const { seq } = p as { seq: number };
+          dismissed.push(seq);
+          pending = pending.filter((x) => x.seq !== seq);
+          return { seq };
+        },
+      });
+      await ctx.session.handleText({ messageId: "om_0", chatId: "oc", text: "hello" });
+
+      await ctx.session.handleText({ messageId: "om_h1", chatId: "oc", text: "/history" });
+      const firstPage = JSON.stringify(ctx.feishu.cards.at(-1));
+      expect(firstPage).toContain("a-14");
+      expect(firstPage).not.toContain("q-1\\n");
+      expect(firstPage).toContain("更早记录");
+
+      await ctx.session.handleText({ messageId: "om_h2", chatId: "oc", text: "/history more" });
+      const olderPage = JSON.stringify(ctx.feishu.cards.at(-1));
+      expect(olderPage).toContain("q-1");
+
+      await ctx.session.handleText({ messageId: "om_q", chatId: "oc", text: "/queue" });
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("first queued");
+
+      await ctx.session.handleCardAction({
+        messageId: "om_q_card",
+        chatId: "oc",
+        action: { action: "dismiss_inbox", sessionId: "sess-1", seq: 21 },
+      });
+      expect(dismissed).toEqual([21]);
+      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).not.toContain("first queued");
+      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).toContain("second queued");
+
+      await ctx.session.handleText({ messageId: "om_qc", chatId: "oc", text: "/queue clear" });
+      expect(dismissed).toEqual([21, 22]);
+    });
+
+    test("/behavior switches busy-turn routing between queue, steer, and redirect", async () => {
+      const ctx = await setup({
+        "inbox/redirect": () => ({ seq: 9, turn_id: "turn-1" }),
+      });
+      await ctx.session.handleText({ messageId: "om_1", chatId: "oc", text: "start" });
+
+      await ctx.session.handleText({ messageId: "om_b1", chatId: "oc", text: "/behavior steer" });
+      expect(ctx.store.state.behavior).toBe("steer");
+      await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "extra detail" });
+      expect(ctx.rpc.calls.at(-1)?.method).toBe("inbox/steer");
+
+      await ctx.session.handleText({ messageId: "om_b2", chatId: "oc", text: "/behavior redirect" });
+      expect(ctx.store.state.behavior).toBe("redirect");
+      await ctx.session.handleText({ messageId: "om_3", chatId: "oc", text: "change course" });
+      expect(ctx.rpc.calls.at(-1)?.method).toBe("inbox/redirect");
+    });
+
+    test("/permissions, toggle_auto_grant, /goal, /auto, /compact, and /diff", async () => {
+      let curPerms = { mode: "workspace-write", approval: "on-request", network: false, gpu: false, writable_roots: [] as string[] };
+      const ctx = await setup({
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build", permissions: curPerms }),
+        "control/apply": (p) => {
+          const { control } = p as { control: Record<string, unknown> };
+          if (control["set_permissions"]) curPerms = control["set_permissions"] as typeof curPerms;
+          return { report: "ok" };
+        },
+        "workspace/diff": () => ({ diff: "+line", status: "changes" }),
+      });
+      await ctx.session.handleText({ messageId: "om_0", chatId: "oc", text: "hi" });
+
+      await ctx.session.handleText({ messageId: "om_p1", chatId: "oc", text: "/permissions" });
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("praxis · 权限设置");
+
+      await ctx.session.handleCardAction({
+        messageId: "om_p_card",
+        chatId: "oc",
+        action: { action: "toggle_auto_grant", field: "gpu", value: true },
+      });
+      const lastApplied = ctx.rpc.calls.filter((c) => c.method === "control/apply").at(-1)?.params as { control: unknown };
+      expect(lastApplied.control).toEqual({
+        set_permissions: { sandbox: "workspace-write", approval: "never", network: false, gpu: true, writable_roots: [] },
+      });
+
+      await ctx.session.handleText({
+        messageId: "om_p2",
+        chatId: "oc",
+        text: "/permissions auto --network --gpu --writable /data/set",
+      });
+      const cmdApplied = ctx.rpc.calls.filter((c) => c.method === "control/apply").at(-1)?.params as { control: unknown };
+      expect(cmdApplied.control).toEqual({
+        set_permissions: { sandbox: "workspace-write", approval: "never", network: true, gpu: true, writable_roots: ["/data/set"] },
+      });
+
+      await ctx.session.handleText({ messageId: "om_g", chatId: "oc", text: "/goal finish ci" });
+      expect((ctx.rpc.calls.at(-1)?.params as { control: unknown }).control).toEqual({ set_goal: { text: "finish ci" } });
+
+      await ctx.session.handleText({ messageId: "om_a", chatId: "oc", text: "/auto turns=5 time=30m cost=2.5" });
+      expect((ctx.rpc.calls.at(-1)?.params as { control: unknown }).control).toEqual({
+        start_auto: { turns: 5, time_ms: 1_800_000, cost_usd: 2.5 },
+      });
+
+      await ctx.session.handleText({ messageId: "om_c", chatId: "oc", text: "/compact" });
+      expect((ctx.rpc.calls.at(-1)?.params as { turn: unknown }).turn).toEqual({ compact: {} });
+
+      await ctx.session.handleText({ messageId: "om_d", chatId: "oc", text: "/diff" });
+      expect(ctx.feishu.texts.at(-1)).toContain("+line");
+    });
+
+    test("isolates concurrent sessions sharing turn_id and supports /watch, /unwatch, and toggle_watch", async () => {
+      const ctx = await setup({
+        "sessions/list": () => ({
+          sessions: [
+            { session_id: "sess-a", workspace: "/tmp/ws", project: "/tmp/ws", last_seq: 1, state: "idle", title: "A", name: "alpha", pending: 0, failed: false, children: 0, waiting: false, depth: 0, unattended: 0, limited: false },
+            { session_id: "sess-b", workspace: "/tmp/ws", project: "/tmp/ws", last_seq: 2, state: "idle", title: "B", name: "beta", pending: 0, failed: false, children: 0, waiting: false, depth: 0, unattended: 0, limited: false },
+          ],
+        }),
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build" }),
+      });
+
+      await ctx.session.handleCardAction({
+        messageId: "om_s1",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-a", workspace: "/tmp/ws" },
+      });
+      await ctx.session.handleText({ messageId: "om_w1", chatId: "oc", text: "/watch" });
+      expect(ctx.store.state.watched["oc"]).toEqual(["sess-a"]);
+
+      await ctx.session.handleCardAction({
+        messageId: "om_s2",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-b", workspace: "/tmp/ws" },
+      });
+
+      // Both watched sess-a and active sess-b start turns with identical turn_id "t1".
+      ctx.rpc.emit({ type: "event", session_id: "sess-a", workspace: "/tmp/ws", project: "/tmp/ws", seq: 1, cursor: 1, turn_id: "t1", kind: "turn_started", payload: { kind: "message" } });
+      ctx.rpc.emit({ type: "event", session_id: "sess-b", workspace: "/tmp/ws", project: "/tmp/ws", seq: 2, cursor: 2, turn_id: "t1", kind: "turn_started", payload: { kind: "message" } });
+      await waitFor(() => ctx.store.state.cursor >= 2);
+
+      ctx.rpc.emitSession("sess-a", { type: "state", caught_up: true, busy: true, turn_id: "t1" });
+      ctx.rpc.emitSession("sess-b", { type: "state", caught_up: true, busy: true, turn_id: "t1" });
+      ctx.rpc.emitSession("sess-a", { type: "delta", turn_id: "t1", delta: "alpha-stream" });
+      ctx.rpc.emitSession("sess-b", { type: "delta", turn_id: "t1", delta: "beta-stream" });
+      ctx.rpc.emitSession("sess-b", { type: "tool_call_started", turn_id: "t1" });
+      ctx.rpc.emitSession("sess-a", { type: "event", seq: 3, cursor: 3, turn_id: "t1", kind: "execution_started", payload: { tool: "shell", command: "cargo test" } });
+
+      const refreshA = await ctx.session.handleCardAction({
+        messageId: "card_a",
+        chatId: "oc",
+        action: { action: "reply_refresh", sessionId: "sess-a", turnId: "t1" },
+      });
+      expect(refreshA.toast.type).toBe("success");
+      const lastA = JSON.stringify(ctx.feishu.updates.at(-1)?.card);
+      expect(lastA).toContain("alpha-stream");
+      expect(lastA).not.toContain("beta-stream");
+      expect(lastA).toContain("正在运行 shell: cargo test");
+
+      const refreshB = await ctx.session.handleCardAction({
+        messageId: "card_b",
+        chatId: "oc",
+        action: { action: "reply_refresh", sessionId: "sess-b", turnId: "t1" },
+      });
+      expect(refreshB.toast.type).toBe("success");
+      const lastB = JSON.stringify(ctx.feishu.updates.at(-1)?.card);
+      expect(lastB).toContain("beta-stream");
+      expect(lastB).not.toContain("alpha-stream");
+      expect(lastB).toContain("正在调用工具");
+
+      ctx.rpc.emit({ type: "event", session_id: "sess-a", workspace: "/tmp/ws", project: "/tmp/ws", seq: 4, cursor: 4, turn_id: "t1", kind: "turn_finished", payload: { text: "alpha done" } });
+      await waitFor(() => ctx.store.state.cursor >= 4);
+      expect(ctx.rpc.unsubscribed.some((u) => u.sessionId === "sess-a")).toBe(true);
+
+      await ctx.session.handleText({ messageId: "om_uw", chatId: "oc", text: "/unwatch sess-a" });
+      expect(ctx.store.state.watched["oc"]).toBeUndefined();
+
+      // toggle_watch card action toggles watch on and off
+      await ctx.session.handleCardAction({
+        messageId: "om_tw",
+        chatId: "oc",
+        action: { action: "toggle_watch", sessionId: "sess-a", workspace: "/tmp/ws" },
+      });
+      expect(ctx.store.state.watched["oc"]).toEqual(["sess-a"]);
+    });
+
+    test("rejects unknown /commands without dispatching a turn and unescapes // prefix", async () => {
+      const ctx = await setup();
+      await ctx.session.handleText({ messageId: "om_u1", chatId: "oc", text: "/foobar arg" });
+      expect(ctx.rpc.calls.some((c) => c.method === "turn/start")).toBe(false);
+      expect(ctx.feishu.texts.at(-1)).toContain("未识别的命令 `/foobar`");
+
+      await ctx.session.handleText({ messageId: "om_u2", chatId: "oc", text: "//foobar arg" });
+      expect(ctx.rpc.calls.find((c) => c.method === "turn/start")?.params).toMatchObject({
+        turn: { message: "/foobar arg" },
+      });
+    });
+
+    test("/auto unlimited with inline goal, /logs, /revert, and /fork", async () => {
+      const ctx = await setup({
+        "daemon/logs": () => ({ path: "/tmp/praxis.log", exists: true, lines: ["line-1", "line-2"] }),
+        "session/revert": () => ({ text: "reverted last turn" }),
+        "session/fork": () => ({ session_id: "sess-fork" }),
+      });
+      await ctx.session.handleText({ messageId: "om_0", chatId: "oc", text: "hi" });
+
+      await ctx.session.handleText({ messageId: "om_a", chatId: "oc", text: "/auto unlimited fix tests" });
+      expect((ctx.rpc.calls.at(-1)?.params as { control: unknown }).control).toEqual({
+        start_auto: { unlimited: true, goal: "fix tests" },
+      });
+
+      await ctx.session.handleText({ messageId: "om_l", chatId: "oc", text: "/logs 20" });
+      expect(ctx.rpc.calls.at(-1)?.params).toMatchObject({ lines: 20, origin });
+      expect(ctx.feishu.texts.at(-1)).toContain("line-1\nline-2");
+
+      await ctx.session.handleText({ messageId: "om_r", chatId: "oc", text: "/revert" });
+      expect(ctx.rpc.calls.at(-1)?.method).toBe("session/revert");
+      expect(ctx.feishu.texts.at(-1)).toBe("reverted last turn");
+
+      await ctx.session.handleText({ messageId: "om_f", chatId: "oc", text: "/fork check branch" });
+      expect(ctx.rpc.calls.at(-1)?.params).toMatchObject({
+        session_id: "sess-1",
+        workspace: "/tmp/ws",
+        prompt: "check branch",
+        origin,
+      });
+      expect(ctx.store.state.sessions["oc"]?.session_id).toBe("sess-fork");
+    });
+
+    test("blocks stale permission/model card actions after switching sessions (#1)", async () => {
+      const ctx = await setup({
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build", permissions: { mode: "workspace-write", approval: "never" } }),
+        "models/list": () => ({ current: "m1", models: [{ key: "m1", id: "m1" }, { key: "m2", id: "m2" }] }),
+      });
+      await ctx.session.handleCardAction({
+        messageId: "om_s1",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-a", workspace: "/tmp/ws" },
+      });
+      await ctx.session.handleText({ messageId: "om_p", chatId: "oc", text: "/permissions" });
+      const permCard = JSON.stringify(ctx.feishu.cards.at(-1));
+      expect(permCard).toContain(`"sessionId":"sess-a"`);
+
+      await ctx.session.handleCardAction({
+        messageId: "om_s2",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-b", workspace: "/tmp/ws" },
+      });
+      const resPerm = await ctx.session.handleCardAction({
+        messageId: "om_old_perm",
+        chatId: "oc",
+        action: { action: "toggle_auto_grant", sessionId: "sess-a", field: "gpu", value: true },
+      });
+      expect(resPerm.toast.type).toBe("warning");
+      const resModel = await ctx.session.handleCardAction({
+        messageId: "om_old_model",
+        chatId: "oc",
+        action: { action: "set_control", sessionId: "sess-a", kind: "model", value: "m2" },
+      });
+      expect(resModel.toast.type).toBe("warning");
+      expect(ctx.rpc.calls.some((c) => c.method === "control/apply")).toBe(false);
+    });
+
+    test("unfollows running session when switching away or unwatching and clears busy on finish (#8, #12)", async () => {
+      let finished = false;
+      const ctx = await setup({
+        "sessions/list": () => ({
+          sessions: [
+            { session_id: "sess-run", workspace: "/tmp/ws", project: "/tmp/ws", last_seq: 1, state: finished ? "idle" : "running", turn_id: finished ? null : "t-live", title: "Run", name: "runner", pending: 0, failed: false, children: 0, waiting: false, depth: 0, unattended: 0, limited: false },
+          ],
+        }),
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build" }),
+      });
+
+      // Watching an already-running session opens a reply card so live deltas appear (#12).
+      await ctx.session.handleText({ messageId: "om_w", chatId: "oc", text: "/watch sess-run" });
+      expect(ctx.feishu.cards.some((c) => JSON.stringify(c).includes("praxis · runner · 进行中"))).toBe(true);
+      ctx.rpc.emitSession("sess-run", { type: "state", caught_up: true, busy: true, turn_id: "t-live" });
+      ctx.rpc.emitSession("sess-run", { type: "delta", turn_id: "t-live", delta: "live-watch-text" });
+      const refreshed = await ctx.session.handleCardAction({
+        messageId: "card_w",
+        chatId: "oc",
+        action: { action: "reply_refresh", sessionId: "sess-run", turnId: "t-live" },
+      });
+      expect(refreshed.toast.type).toBe("success");
+      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).toContain("live-watch-text");
+
+      // Unwatching a running session unfollows immediately, and turn_finished clears busy (#8).
+      await ctx.session.handleText({ messageId: "om_uw", chatId: "oc", text: "/unwatch sess-run" });
+      expect(ctx.rpc.unsubscribed.some((u) => u.sessionId === "sess-run")).toBe(true);
+      finished = true;
+      ctx.rpc.emit({ type: "event", session_id: "sess-run", workspace: "/tmp/ws", project: "/tmp/ws", seq: 2, cursor: 2, turn_id: "t-live", kind: "turn_finished", payload: { text: "done" } });
+      await waitFor(() => ctx.store.state.cursor >= 2);
+      await ctx.session.handleCardAction({
+        messageId: "om_sel",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-run", workspace: "/tmp/ws" },
+      });
+      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).not.toContain("进行中（已接管实时进展）");
+      await ctx.session.handleText({ messageId: "om_next", chatId: "oc", text: "after finish" });
+      expect(ctx.rpc.calls.some((c) => c.method === "turn/start")).toBe(true);
+    });
+
+    test("syncs unresolved approval cards when selecting waiting session and reconciles on startup (#9, #11)", async () => {
+      const rpc = fakeRpc({
+        "sessions/list": () => ({
+          sessions: [
+            { session_id: "sess-wait", workspace: "/tmp/ws", project: "/tmp/ws", last_seq: 3, state: "running", turn_id: "t-w", title: "Wait", name: "waiter", pending: 0, failed: false, children: 0, waiting: true, depth: 0, unattended: 0, limited: false },
+          ],
+        }),
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build" }),
+        "session/history": () => ({
+          events: [
+            { seq: 1, cursor: 1, turn_id: "t-w", kind: "decision_opened", payload: { decision_id: "dec-old", kind: "write", summary: "old done" } },
+            { seq: 2, cursor: 2, turn_id: "t-w", kind: "decision_resolved", payload: { decision_id: "dec-old", accepted: true } },
+            { seq: 3, cursor: 3, turn_id: "t-w", kind: "decision_opened", payload: { decision_id: "dec-open", kind: "escalate", summary: "need net", diff: "curl" } },
+          ],
+        }),
+      });
+      const feishu = recordingFeishu();
+      const store = memoryStore();
+      await store.save({
+        version: 5,
+        cursor: 10,
+        sessions: { oc: { workspace: "/tmp/ws", session_id: "sess-wait" } },
+        watched: {},
+        liveRefresh: true,
+        behavior: "queue",
+      });
+      const session = await createSession({
+        ownerOpenId: "ou_owner",
+        store,
+        rpc: rpc.client,
+        feishu: feishu.port,
+        cards: createCardBuilders(),
+        version: "0",
+      });
+      await session.startup();
+      expect(rpc.calls.some((c) => c.method === "session/subscribe")).toBe(true);
+      expect(feishu.cards.some((c) => JSON.stringify(c).includes("praxis · waiter · 进行中"))).toBe(true);
+      const decCards = feishu.cards.filter((c) => JSON.stringify(c).includes("need net"));
+      expect(decCards).toHaveLength(1);
+      expect(JSON.stringify(feishu.cards)).not.toContain("old done");
+      await session.close();
+    });
+
+    test("formats numeric resume_at in quota_parked and renders array usage.requests (#13, #14)", async () => {
+      const ctx = await setup({
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build" }),
+        "session/usage": () => ({
+          requests: [{ turn: "t1", seq: 1, purpose: "turn" }, { turn: "t2", seq: 2, purpose: "turn" }],
+          input_tokens: 1500,
+          output_tokens: 300,
+          cost_usd: 0.0123,
+        }),
+      });
+      await ctx.session.handleText({ messageId: "om_0", chatId: "oc", text: "hi" });
+      await ctx.session.handleText({ messageId: "om_st", chatId: "oc", text: "/status" });
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("累计用量：2 次 · 输入 1,500 · 输出 300 · 费用 $0.0123");
+
+      ctx.rpc.emit({
+        type: "event",
+        session_id: "sess-1",
+        workspace: "/tmp/ws",
+        project: "/tmp/ws",
+        seq: 5,
+        cursor: 5,
+        turn_id: "turn-1",
+        kind: "quota_parked",
+        payload: { reason: "rate limit", resume_at: 1797568800000 },
+      });
+      await waitFor(() => ctx.store.state.cursor >= 5);
+      expect(ctx.feishu.texts.at(-1)).toContain("rate limit");
+      expect(ctx.feishu.texts.at(-1)).toContain("预计恢复：");
+    });
   });
 });

@@ -20,7 +20,7 @@ One version, with the same number in the tag and the file name:
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
 ```
 
-Requires Praxis 0.4. The bridge uses `workspace/list`, `images` in a message, the detailed `daemon/status` result, `models/list` and `control/apply`, which the 0.4 daemon provides. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
+Requires Praxis 0.4.5+ for full remote controls (`/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/context`, `session/usage`, `session/pending`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
 
 ## Daemon configuration
 
@@ -38,7 +38,7 @@ user = "<owner open_id>"
 allow = ["read", "message", "control", "decide"]
 ```
 
-`command` must be on the daemon's `PATH`, or be an absolute path. The daemon starts this process with itself, stops it with SIGTERM, and writes `state/bridge-feishu.log`. It does not restart a bridge that exits. You can also start `praxis-feishu` yourself; the chat behavior is the same.
+`command` must be on the daemon's `PATH`, or be an absolute path. Praxis 0.4.5+ starts this process with itself, restarts unexpected exits with 2s–60s exponential backoff, stops it with SIGTERM, and appends logs to `state/bridge-feishu.log`. You can also start `praxis-feishu` yourself; the chat behavior is the same.
 
 `channel` is `feishu` because every request from this process uses that origin channel. `user` is the same open_id as `PRAXIS_FEISHU_OWNER_OPEN_ID`. The bot can use all trusted projects on this machine whose directory exists: from each project directory, run `praxis trust allow`. Switch projects in chat with `/workspace`. A request that carries `origin` cannot change trust.
 
@@ -46,9 +46,9 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `daemon/status`, `session/show`, `models/list` |
-| `message` | a message turn, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
-| `control` | `/refine` (`turn/start` with a non-message turn), `/model`, `/mode`, `/effort` (`control/apply`) |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/context`, `session/usage`, `session/pending`, `models/list` |
+| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
+| `control` | `/refine`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload`, `/drop`, `/queue clear` |
 | `decide` | `decision/answer` |
 
 ## Environment
@@ -79,16 +79,32 @@ The Feishu app needs the bot capability and a long connection. This process open
 
 Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message.
 
-When an unbound chat sends plain text, one trusted workspace is bound directly; multiple trusted workspaces return the picker card without sending the message to the daemon; zero trusted workspaces reply that `praxis trust allow` is needed first.
+When an unbound chat sends plain text, existing sessions open a picker card if any exist; otherwise one trusted workspace is bound directly, multiple trusted workspaces return the picker card without sending the message to the daemon, and zero trusted workspaces reply that `praxis trust allow` is needed first.
+
+Unrecognized slash commands (single `/`) are rejected with a hint rather than sent to the model; start a message with `//` to send literal text beginning with `/`.
 
 | Command | What it does |
 | --- | --- |
-| `/workspace` | Sends a card of trusted workspaces to choose or switch the workspace for this chat (resets its active session). |
-| `/model [text]` | Lists the models from `models/list` as a card of 10 per page. Previous/next buttons update the same card, and it opens on the page of the current model. Tapping one calls `control/apply` with `set_model`. `/model <id>` sets that model when the text is an exact key or id; any other text filters the list by case-insensitive substring of key or id. |
-| `/mode [build\|plan]` | Without an argument, shows the current mode (from `session/show`) and one button per value. With an argument, sets it. |
-| `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | Same as `/mode`, for the reasoning effort. |
-| `/status` | Calls `daemon/status` with the bridge origin and replies with a card: process start time, active turn time, memory and CPU, counts, active sessions, the usage table by window, and the session's model, mode and effort. |
-| `/steer <text>` | Calls `inbox/steer`; does not start a turn when the daemon keeps the message. |
+| `/overview` | Shows the daemon overview card (process health, active/waiting/idle sessions with quick switch buttons). |
+| `/sessions [filter]` | Lists sessions across all trusted workspaces (or filtered by workspace name/path), with current/watched badges, switch/watch toggles, and pagination. |
+| `/new` | Creates and binds a new session in the current workspace (or asks to pick a workspace). |
+| `/fork [prompt]` | Forks the current session (optionally sending `prompt` as the first turn) and switches the chat to it. |
+| `/watch [session_id]` / `/unwatch [session_id]` | Watches or unwatches a session so its live reply cards, tool/retry/quota activity, and pending approval cards still arrive after switching chats. |
+| `/workspace` | Sends a card of trusted workspaces to choose or switch the workspace for this chat (resets its bound session). |
+| `/model [text]` | Lists the models from `models/list` (10 per page, bound to the current session). Sets an exact key/id directly or filters case-insensitively. |
+| `/mode [build\|plan]` | Shows buttons or sets the session mode. |
+| `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | Shows buttons or sets the reasoning effort. |
+| `/permissions [preset] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <dir>]` | Opens the interactive permissions card (presets plus network/GPU toggles, bound to the current session) or applies options directly. |
+| `/behavior [queue\|steer\|redirect]` | Chooses how plain messages are delivered while the bound session is busy. |
+| `/history [more]` | Pages recent conversation and execution excerpts from `session/history`. |
+| `/queue [clear]` / `/drop <#seq>` | Lists, dismisses, or clears pending inbox items for the bound session. |
+| `/goal [text\|clear]` | Inspects, sets, or clears the active session goal. |
+| `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [goal]` | Starts, updates, or stops Auto mode (supports `unlimited`, `0`/`none` to clear a limit, and inline goal text). |
+| `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <name>` | Runs context compaction, tool output folding, workspace reload, `workspace/diff`, or session naming. |
+| `/logs [N]` | Fetches the latest `N` lines (default 40, max 200) from `daemon/logs`. |
+| `/revert` | Reverts the last file-changing turn via `session/revert` (with approval card when confirmation is required). |
+| `/status` | Shows active session status, permissions, context budget, cumulative token/cost usage, goal/auto state, or daemon status when unbound. |
+| `/steer <text>` | Calls `inbox/steer`; does not start a turn when the daemon retains the message. |
 | `/redirect <text>` | Calls `inbox/redirect`; refused here when this chat has no open turn. |
 | `/cancel` | Calls `turn/cancel`. |
 | `/refine` | Asks the daemon to tidy project memory and posts a confirm card before a write. |
@@ -98,11 +114,13 @@ When an unbound chat sends plain text, one trusted workspace is bound directly; 
 
 `client_msg_id` is the Feishu `message_id`. `origin` is `{"channel":"feishu","user":"<owner open_id>"}`. The first decision answer wins. A later click updates the card.
 
-Reply cards update at most once a second while text arrives, then once more when the turn ends, plus a separate completion message. A card callback is answered within 3 seconds; slower work updates the card afterwards.
+Reply cards are keyed by `(sessionId, turnId)` and show session label plus live execution, retry, quota, and approval activity. Updates run at most once a second while deltas arrive, then once more when the turn ends, plus a separate completion message. A card callback is answered within 3 seconds; slower work updates the card afterwards.
 
 A running reply card has 刷新 (Refresh), a toggle between live and manual refresh, and Cancel. In manual mode the card is written only when the turn starts, when you press Refresh or the toggle, and when the turn ends; text that arrives in between is kept and shown on the next refresh. The mode applies to every reply card and later turns, and is saved in the state file. Pressing Refresh on a card whose turn has ended answers that the card already shows the final content.
 
-The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, session_id }`, and the reply-card refresh mode. An older file is refused and is not migrated.
+On startup and RPC reconnect, the bridge reconciles bound and watched sessions via `sessions/list` and `session/history`, restoring live reply cards for active turns and sending cards for unresolved approvals.
+
+The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, session_id }` bindings, `watched` session lists, `liveRefresh`, and busy delivery `behavior`. An older file is refused and is not migrated.
 
 ## Development
 

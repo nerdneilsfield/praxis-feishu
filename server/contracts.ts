@@ -1,6 +1,6 @@
 // 飞书 bridge 和 Praxis Daemon 之间的边界。
 // 回合是否在进行由 events/watch 决定，这里不保存本地消息队列。
-import type { DaemonStatusResult, ImageInput, Mode } from "./rpc-types.js";
+import type { Approval, DaemonStatusResult, ImageInput, Mode, SandboxMode, SessionSummary } from "./rpc-types.js";
 
 export interface FeishuChannel {
   port: FeishuPort;
@@ -20,18 +20,24 @@ export interface ChatBinding {
   session_id: string | null;
 }
 
+export type BusyBehavior = "queue" | "steer" | "redirect";
+
 export interface PersistedState {
   version: 5;
   /** 已处理的 events/watch cursor。重连时作为 after。 */
   cursor: number;
   /** 飞书 chat_id → 绑定的 workspace 与当前 praxis session_id。 */
   sessions: Record<string, ChatBinding>;
+  /** 飞书 chat_id → 额外关注的 session_id 列表（与当前发送目标解耦）。 */
+  watched: Record<string, string[]>;
   /** 回复卡是否实时刷新。false 时只在建卡、点“刷新”、切换模式和回合结束时更新。全局。 */
   liveRefresh: boolean;
+  /** 会话运行中收到普通消息时的默认行为。 */
+  behavior: BusyBehavior;
 }
 
 export function emptyState(): PersistedState {
-  return { version: 5, cursor: 0, sessions: {}, liveRefresh: true };
+  return { version: 5, cursor: 0, sessions: {}, watched: {}, liveRefresh: true, behavior: "queue" };
 }
 
 export interface Store {
@@ -60,12 +66,18 @@ export interface FeishuPort {
 
 export type ReplyStatus = "running" | "done" | "failed";
 
+export interface ReplyMeta {
+  label?: string;
+  activity?: string;
+}
+
 export interface CardBuilders {
   reply(
     text: string,
     status: ReplyStatus,
     running?: { sessionId: string; turnId: string; live: boolean; at: number },
     reasoning?: string,
+    meta?: ReplyMeta,
   ): FeishuCard;
   decision(input: {
     sessionId: string;
@@ -83,10 +95,63 @@ export interface CardBuilders {
     prompt?: string;
   }): FeishuCard;
   workspaceSwitched(workspace: string): FeishuCard;
+  sessionPicker(input: {
+    sessions: SessionSummary[];
+    workspaces: string[];
+    currentSessionId: string | null;
+    currentWorkspace: string | null;
+    watchedIds?: string[];
+    workspaceFilter?: string | null;
+    page: number;
+    pages: number;
+    prompt?: string;
+  }): FeishuCard;
+  sessionSwitched(input: {
+    sessionId: string;
+    workspace: string;
+    name?: string | null;
+    title?: string;
+    created?: boolean;
+    busy?: boolean;
+    watched?: boolean;
+  }): FeishuCard;
+  overview(input: {
+    status: DaemonStatusResult;
+    sessions: SessionSummary[];
+    currentSessionId: string | null;
+    watchedIds?: string[];
+  }): FeishuCard;
+  sessionStatus(input: {
+    show: SessionShow;
+    workspace: string;
+    sessionId: string;
+    busy: boolean;
+    turnId: string | null;
+    watched?: boolean;
+    context?: SessionContextInfo;
+    usage?: SessionUsageInfo;
+    pendingCount?: number;
+  }): FeishuCard;
+  history(input: {
+    sessionId: string;
+    title?: string | null;
+    items: HistoryItem[];
+    hasMore: boolean;
+    nextBeforeSeq?: number;
+  }): FeishuCard;
+  queue(input: {
+    sessionId: string;
+    items: PendingInboxItem[];
+  }): FeishuCard;
+  permissions(input: {
+    sessionId?: string;
+    permissions: SessionPermissions;
+  }): FeishuCard;
   help(): FeishuCard;
   status(input: DaemonStatusResult, show?: SessionShow): FeishuCard;
-  /** 模型 / 模式 / effort 的选择卡：每个选项一个按钮，当前项为主按钮。 */
+  /** 模型 / 模式 / effort / 权限 / 排队行为 的选择卡：每个选项一个按钮，当前项为主按钮。 */
   choice(input: {
+    sessionId?: string;
     kind: ControlKind;
     title: string;
     current: string | null;
@@ -95,13 +160,62 @@ export interface CardBuilders {
   }): FeishuCard;
 }
 
-export type ControlKind = "model" | "mode" | "effort";
+export type ControlKind = "model" | "mode" | "effort" | "permissions" | "behavior";
+
+export interface SessionPermissions {
+  mode: SandboxMode;
+  approval: Approval;
+  network?: boolean | null;
+  gpu?: boolean | null;
+  writable_roots?: string[] | null;
+}
+
+export interface HistoryItem {
+  seq: number;
+  at?: string;
+  role: "user" | "assistant" | "tool" | "system";
+  text: string;
+}
+
+export interface PendingInboxItem {
+  seq: number;
+  kind: string;
+  text: string;
+  paused?: boolean;
+}
+
+export interface SessionContextInfo {
+  estimated_tokens?: number;
+  input_budget?: number;
+  context_window?: number;
+  compacted_through_seq?: number | null;
+  folded_through_seq?: number | null;
+}
+
+export interface SessionUsageInfo {
+  requests?: number | unknown[];
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_input_tokens?: number;
+  cost_usd?: number | null;
+}
 
 /** `session/show` 里本 bridge 用到的字段。 */
 export interface SessionShow {
+  session_id?: string;
+  name?: string | null;
+  workspace?: string;
   model: string | null;
   effort: string | null;
   mode: Mode;
+  context_window?: number;
+  sandbox?: string;
+  permissions?: SessionPermissions;
+  pending?: number;
+  last_seq?: number;
+  last_turn?: { turn_id: string; state: string } | null;
+  goal?: { text: string; done?: boolean; check?: string | null } | null;
+  auto?: { turns_used?: number; budget?: { turns?: number } } | null;
 }
 
 /** `models/list` 里本 bridge 用到的字段。 */
@@ -121,11 +235,23 @@ export interface DecisionQuestion {
 export type CardAction =
   | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean }
   | { action: "cancel"; sessionId: string; turnId: string }
-  | { action: "reply_refresh"; turnId: string }
+  | { action: "reply_refresh"; turnId: string; sessionId?: string }
   | { action: "reply_live"; live: boolean }
   | { action: "select_workspace"; workspace: string }
-  | { action: "set_control"; kind: ControlKind; value: string }
-  | { action: "model_page"; page: number; filter: string };
+  | { action: "select_session"; sessionId: string; workspace: string }
+  | { action: "toggle_watch"; sessionId: string; workspace?: string }
+  | { action: "new_session"; workspace: string }
+  | { action: "sessions_page"; page: number; workspace?: string }
+  | { action: "open_sessions"; workspace?: string }
+  | { action: "open_overview" }
+  | { action: "open_status" }
+  | { action: "open_history"; beforeSeq?: number }
+  | { action: "open_queue" }
+  | { action: "dismiss_inbox"; sessionId: string; seq: number }
+  | { action: "clear_queue"; sessionId: string }
+  | { action: "toggle_auto_grant"; sessionId?: string; field: "network" | "gpu"; value: boolean }
+  | { action: "set_control"; sessionId?: string; kind: ControlKind; value: string }
+  | { action: "model_page"; sessionId?: string; page: number; filter: string };
 
 export interface IncomingText {
   messageId: string;

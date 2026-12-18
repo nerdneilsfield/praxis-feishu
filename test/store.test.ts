@@ -27,7 +27,11 @@ describe("createFileStore", () => {
         oc_dm: { workspace: "/tmp/ws", session_id: "sess-1" },
         oc_new: { workspace: "/tmp/other", session_id: null },
       },
+      watched: {
+        oc_dm: ["sess-2"],
+      },
       liveRefresh: false,
+      behavior: "steer",
     };
     await store.save(state);
     expect(await store.load()).toEqual(state);
