@@ -35,6 +35,24 @@ command: string
 }
 })
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SenderAction".
+ */
+export type SenderAction = ({
+action: "list"
+} | {
+action: "edit"
+seq: number
+text: string
+} | {
+action: "move"
+seq: number
+before?: (number | null)
+} | {
+action: "remove"
+seq: number
+})
+/**
  * An operation the session writer runs without opening a turn.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -125,6 +143,11 @@ export type SandboxMode = ("off" | "workspace-write" | "read-only")
  */
 export type Approval = ("on-request" | "never")
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForkBoundary".
+ */
+export type ForkBoundary = ("before" | "after")
+/**
  * Execution state of a session.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -139,12 +162,17 @@ export type SessionRunState = ("running" | "idle")
  */
 export type TrustStatusKind = ("trusted" | "untrusted" | "unset" | "changed")
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DiffScope".
+ */
+export type DiffScope = ("head" | "staged" | "unstaged" | "untracked" | "commit")
+/**
  * Status of `workspace/diff`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceDiffStatus".
  */
-export type WorkspaceDiffStatus = ("changes" | "clean" | "empty_repository")
+export type WorkspaceDiffStatus = ("changes" | "clean" | "empty_repository" | "not_repository")
 /**
  * How a scheduled prompt repeats.
  *
@@ -646,6 +674,77 @@ replaces?: (number | null)
 duplicate?: (boolean | null)
 }
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SenderInboxParams".
+ */
+export interface SenderInboxParams {
+session_id: string
+target: string
+operation: SenderAction
+}
+/**
+ * Result for `session/pending`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionPendingResult".
+ */
+export interface SessionPendingResult {
+session_id: string
+paused: boolean
+pending: InboxEntry[]
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "InboxEntry".
+ */
+export interface InboxEntry {
+seq: number
+order_seq?: number
+sender_managed?: boolean
+kind: string
+text: string
+target_turn?: (string | null)
+from?: (string | null)
+images?: ImageRef[]
+}
+/**
+ * An image a `user_message` event refers to. The bytes are in
+ * `<state_dir>/blobs/<sha256>.<ext>`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ImageRef".
+ */
+export interface ImageRef {
+sha256: string
+mime: string
+width: number
+height: number
+name?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "InboxMoveParams".
+ */
+export interface InboxMoveParams {
+session_id: string
+workspace?: (string | null)
+origin?: (Origin | null)
+seq: number
+before?: (number | null)
+}
+/**
+ * Parameters for session-scoped queries and actions.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionIdParams".
+ */
+export interface SessionIdParams {
+session_id: string
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+}
+/**
  * Parameters for `inbox/steer`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -843,18 +942,6 @@ effort?: (string | null)
 name?: (string | null)
 }
 /**
- * Parameters for session-scoped queries and actions.
- *
- * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "SessionIdParams".
- */
-export interface SessionIdParams {
-session_id: string
-workspace?: (string | null)
-config?: (string | null)
-origin?: (Origin | null)
-}
-/**
  * Result for `session/revert`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -870,6 +957,8 @@ text: string
  * via the `definition` "SessionForkParams".
  */
 export interface SessionForkParams {
+turn_id?: (string | null)
+boundary?: (ForkBoundary | null)
 session_id: string
 workspace?: (string | null)
 config?: (string | null)
@@ -909,7 +998,19 @@ answer: string
  * via the `definition` "SessionForkResult".
  */
 export interface SessionForkResult {
+turn_id?: (string | null)
+boundary?: (ForkBoundary | null)
+through_seq: number
+draft?: (ForkDraft | null)
 session_id: string
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForkDraft".
+ */
+export interface ForkDraft {
+content: string
+images?: ImageRef[]
 }
 /**
  * Parameters for `session/enqueue`: queue a refine or distill turn behind
@@ -1035,43 +1136,6 @@ limited: boolean
 export interface SessionReplyResult {
 session_id: string
 text: string
-}
-/**
- * Result for `session/pending`.
- *
- * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "SessionPendingResult".
- */
-export interface SessionPendingResult {
-session_id: string
-pending: InboxEntry[]
-}
-/**
- * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "InboxEntry".
- */
-export interface InboxEntry {
-seq: number
-order_seq?: number
-kind: string
-text: string
-target_turn?: (string | null)
-from?: (string | null)
-images?: ImageRef[]
-}
-/**
- * An image a `user_message` event refers to. The bytes are in
- * `<state_dir>/blobs/<sha256>.<ext>`.
- *
- * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "ImageRef".
- */
-export interface ImageRef {
-sha256: string
-mime: string
-width: number
-height: number
-name?: (string | null)
 }
 /**
  * Parameters for `session/history`.
@@ -1292,6 +1356,9 @@ root: string
  * via the `definition` "WorkspaceDiffParams".
  */
 export interface WorkspaceDiffParams {
+scope?: ("head" | "staged" | "unstaged" | "untracked" | "commit")
+revision?: (string | null)
+path?: (string | null)
 workspace: string
 origin?: (Origin | null)
 }
@@ -1302,8 +1369,24 @@ origin?: (Origin | null)
  * via the `definition` "WorkspaceDiffResult".
  */
 export interface WorkspaceDiffResult {
+branch: string
+base: string
+target: string
+files: DiffFile[]
+remaining_bytes: number
 diff: string
 status: WorkspaceDiffStatus
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DiffFile".
+ */
+export interface DiffFile {
+path: string
+kind: string
+added: number
+removed: number
+binary: boolean
 }
 /**
  * Current HEAD and workspace line counts for `workspace/git`.
@@ -1672,6 +1755,7 @@ after?: (number | null)
 before?: (number | null)
 limit: number
 calls: boolean
+view?: (string | null)
 /**
  * Only completed calls with this outcome, before pagination.
  */
@@ -2084,6 +2168,87 @@ job_id: string
 stopped_by?: (string | null)
 caller?: (string | null)
 origin?: (Origin | null)
+}
+/**
+ * Parameters for `artifacts/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ArtifactsListParams".
+ */
+export interface ArtifactsListParams {
+session_id: string
+turn_id?: (string | null)
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `artifacts/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ArtifactsListResult".
+ */
+export interface ArtifactsListResult {
+artifacts: ArtifactInfo[]
+}
+/**
+ * Metadata for a registered session artifact (no file bytes included).
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ArtifactInfo".
+ */
+export interface ArtifactInfo {
+id: string
+session_id: string
+turn_id?: (string | null)
+name?: (string | null)
+mime?: (string | null)
+size: number
+sha256?: (string | null)
+created_at?: (number | null)
+}
+/**
+ * Parameters for `artifacts/get`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ArtifactsGetParams".
+ */
+export interface ArtifactsGetParams {
+session_id?: (string | null)
+ref: string
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `artifacts/read`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ArtifactsReadParams".
+ */
+export interface ArtifactsReadParams {
+session_id?: (string | null)
+ref: string
+offset?: number
+limit?: (number | null)
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Chunk of raw artifact bytes (base64-encoded for byte-exact transfer).
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ArtifactReadResult".
+ */
+export interface ArtifactReadResult {
+id: string
+session_id: string
+name?: (string | null)
+mime?: (string | null)
+size: number
+sha256?: (string | null)
+data: string
+nextOffset: number
+eof: boolean
+capped: boolean
 }
 /**
  * Parameters for `session/subscribe`.

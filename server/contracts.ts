@@ -59,6 +59,7 @@ export class StoreCorruptError extends Error {
 export type FeishuCard = Record<string, unknown>;
 
 export interface FeishuPort {
+  sendFile?(chatId: string, fileName: string, source: Buffer): Promise<void>;
   sendText(chatId: string, text: string): Promise<void>;
   sendCard(chatId: string, card: FeishuCard): Promise<string>;
   updateCard(messageId: string, card: FeishuCard): Promise<void>;
@@ -142,6 +143,9 @@ export interface CardBuilders {
     usage?: SessionUsageInfo;
     pendingCount?: number;
   }): FeishuCard;
+  artifacts(sessionId: string, files: import("./rpc-types.js").ArtifactInfo[], page: number): FeishuCard;
+  forkPreview(sessionId: string, turnId: string, boundary: "before" | "after", question: string): FeishuCard;
+  forkResult(sessionId: string, seq: number, draft?: import("./rpc-types.js").ForkDraft | null): FeishuCard;
   outline(sessionId: string, rows: { seq: number; turnId: string; text: string }[], before?: number, older?: number): FeishuCard;
   history(input: {
     sessionId: string;
@@ -247,6 +251,11 @@ export interface DecisionQuestion {
 export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools";
 
 export type CardAction =
+  | { action: "open_artifacts"; sessionId: string; page: number }
+  | { action: "download_artifact"; sessionId: string; ref: string }
+  | { action: "preview_fork"; sessionId: string; turnId: string; boundary: "before" | "after" }
+  | { action: "confirm_fork"; sessionId: string; turnId: string; boundary: "before" | "after" }
+  | { action: "send_draft"; sessionId: string }
   | { action: "open_jobs"; sessionId: string; page: number }
   | { action: "job_log"; sessionId: string; jobId: string; page: number }
   | { action: "job_stop"; sessionId: string; jobId: string; page: number }

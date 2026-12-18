@@ -34,6 +34,10 @@ const FAILED_RESPONSE: CardResponse = {
 const controlKind = z.enum(["model", "mode", "effort", "permissions", "behavior"]);
 const jobsTarget = { sessionId: z.string().min(1), page: z.number().int().nonnegative() };
 const cardActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("open_artifacts"), ...jobsTarget }),
+  z.object({ action: z.literal("download_artifact"), sessionId: jobsTarget.sessionId, ref: z.string().min(1) }),
+  z.object({ action: z.enum(["preview_fork", "confirm_fork"]), sessionId: jobsTarget.sessionId, turnId: z.string().min(1), boundary: z.enum(["before", "after"]) }),
+  z.object({ action: z.literal("send_draft"), sessionId: jobsTarget.sessionId }),
   z.object({ action: z.literal("open_jobs"), ...jobsTarget }),
   z.object({ action: z.enum(["job_log", "job_stop"]), ...jobsTarget, jobId: z.string().min(1) }),
   z.object({
@@ -92,6 +96,9 @@ export function createFeishuChannel(
   });
 
   const port: FeishuPort = {
+    async sendFile(chatId, fileName, source) {
+      await channel.send(chatId, { file: { source, fileName } });
+    },
     async sendText(chatId, text) {
       const started = Date.now();
       logInfo("feishu.send.started", { kind: "text", chatId: idHint(chatId) });

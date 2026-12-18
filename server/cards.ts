@@ -378,6 +378,11 @@ export function createCardBuilders(): CardBuilders {
           button("取消", { action: "cancel", sessionId: running.sessionId, turnId: running.turnId }, "danger"),
         );
       }
+      if (meta?.sessionId && meta.turnId && !running && status === "done") {
+        const target = { action: "preview_fork", sessionId: meta.sessionId, turnId: meta.turnId };
+        elements.push(button("从此分叉", { ...target, boundary: "after" }),
+          button("从此重新提问", { ...target, boundary: "before" }));
+      }
       if (meta?.outlineBefore !== undefined) {
         elements.push(button("返回回复目录", { action: "open_outline", sessionId: meta.sessionId, beforeSeq: meta.outlineBefore || undefined }));
       }
@@ -612,6 +617,37 @@ export function createCardBuilders(): CardBuilders {
       ], "tools");
     },
 
+    artifacts(sessionId, files, page) {
+      const elements = [md(`会话 \`${sessionId}\` · 共 ${files.length} 个文件`)];
+      for (const file of files.slice(page * 8, page * 8 + 8)) {
+        elements.push(md(`${file.name || file.id} · ${file.mime || "未知类型"} · ${file.size} B\n来源 ${file.session_id} · ${file.turn_id || "会话"}`),
+          button("下载", { action: "download_artifact", sessionId, ref: file.id }));
+      }
+      if (page) elements.push(button("上一页", { action: "open_artifacts", sessionId, page: page - 1 }));
+      if ((page + 1) * 8 < files.length) elements.push(button("下一页", { action: "open_artifacts", sessionId, page: page + 1 }));
+      return card("praxis · 产物清单", "grey", elements);
+    },
+
+    forkPreview(sessionId, turnId, boundary, question) {
+      return card("praxis · 分叉预览", "orange", [
+        md(`原会话 \`${sessionId}\`\n回合 \`${turnId}\` ${boundary === "before" ? "之前（保留问题为草稿）" : "之后（包含本轮答复）"}\n新会话，文件不回退\n${excerpt(question, 3000)}`),
+        button("确认创建并切换", { action: "confirm_fork", sessionId, turnId, boundary }, "primary"),
+        button("返回回复目录", { action: "open_outline", sessionId }),
+      ]);
+    },
+
+    forkResult(sessionId, seq, draft) {
+      const elements = [md(`已切换到新会话 \`${sessionId}\` · 截至 #${seq}`)];
+      if (draft) {
+        if (draft.images?.length) elements.push(md("原图需在聊天中重新附上，表单仅发送文字：" + draft.images.map(i => i.name || i.sha256).join("、")));
+        elements.push({ tag: "form", name: "draft", elements: [
+          { tag: "input", name: "question", input_type: "multiline_text", rows: 5, default_value: draft.content },
+          { ...button("发送文字", { action: "send_draft", sessionId }, "primary"), name: "submit", form_action_type: "submit" },
+        ] });
+      }
+      return card("praxis · 已分叉", "green", elements);
+    },
+
     outline(sessionId, rows, before, older) {
       const elements = rows.map(row => button(`#${row.seq}  ${excerpt(row.text.replace(/\s+/g, " "), 36)}`, {
         action: "reply_page", sessionId, turnId: row.turnId, page: 0, outlineBefore: before ?? 0,
@@ -746,7 +782,7 @@ export function createCardBuilders(): CardBuilders {
       };
       const groups = {
         sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
-        turns: ["消息与回合", "`/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
+        turns: ["消息与回合", "`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
         tools: ["状态与维护", "`/overview` 总览 · `/status` 当前状态 · `/logs [行数]` 日志\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine` 提炼"],
       } as const;

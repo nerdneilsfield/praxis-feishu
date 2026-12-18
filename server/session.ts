@@ -52,6 +52,8 @@ import type {
   SessionEvent,
   SessionForkParams,
   SessionForkResult,
+  ArtifactsListResult,
+  ArtifactReadResult,
   SessionHistoryParams,
   SessionHistoryPageParams,
   SessionHistoryPageResult,
@@ -409,6 +411,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     rpc.call<SessionHistoryPageResult>("session/historyPage", {
       session_id: sessionId, before, limit: HISTORY_PAGE_SIZE, turn_id: turnId, outline, origin,
     } satisfies SessionHistoryPageParams);
+
+  const artifactCard = async (sessionId: string, page: number) => {
+    const result = await rpc.call<ArtifactsListResult>("artifacts/list", { session_id: sessionId, origin });
+    return deps.cards.artifacts(sessionId, result.artifacts, page);
+  };
 
   const outlineCard = async (sessionId: string, before?: number) => {
     const page = await historyPage(sessionId, before, undefined, true);
@@ -1015,6 +1022,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         );
         return;
       }
+      if (command.kind === "artifacts") {
+        if (!sessionId) await tell(incoming.chatId, "还没有会话。");
+        else await deps.feishu.sendCard(incoming.chatId, await artifactCard(sessionId, 0));
+        return;
+      }
       if (command.kind === "outline" || command.kind === "jobs") {
         if (!sessionId) await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
         else await deps.feishu.sendCard(incoming.chatId, command.kind === "jobs" ? await listJobs(sessionId, 0) : await outlineCard(sessionId));
@@ -1342,7 +1354,41 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         const log = await rpc.call<JobsReadResult>("jobs/read", { ...params, tail_bytes: 3000 });
         return render(jobLogCard(job, log, action.page), "已读取日志");
       }
-      if (action.action === "reply_page") {
+      if (action.action === "open_artifacts") {
+        return render(await artifactCard(action.sessionId, action.page), "产物清单", "info");
+      }
+      if (action.action === "download_artifact") {
+        if (!deps.feishu.sendFile) return failure("当前连接不支持发送文件");
+        const parts: Buffer[] = [];
+        let offset = 0;
+        for (;;) {
+          const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
+            session_id: action.sessionId, ref: action.ref, offset, origin,
+          });
+          parts.push(Buffer.from(chunk.data, "base64"));
+          if (chunk.eof) {
+            await deps.feishu.sendFile(incoming.chatId, chunk.name || chunk.id, Buffer.concat(parts));
+            return { toast: { type: "success", content: "文件已发送" } };
+          }
+          offset = chunk.nextOffset;
+        }
+      }
+      if (action.action === "confirm_fork" || action.action === "send_draft") {
+        const binding = state.sessions[incoming.chatId];
+        if (binding?.session_id !== action.sessionId) return failure("会话已切换，请重新选择。");
+        if (action.action === "send_draft") {
+          const question = incoming.formValue?.question;
+          if (typeof question !== "string" || !question.trim()) return failure("请输入问题");
+          await startTurn(incoming.chatId, incoming.messageId, binding.workspace, { message: question }, action.sessionId);
+          return render(deps.cards.settingsDone("问题已发送", action.sessionId), "已发送");
+        }
+        const fork = await rpc.call<SessionForkResult>("session/fork", {
+          session_id: action.sessionId, workspace: binding.workspace, turn_id: action.turnId, boundary: action.boundary, origin,
+        } satisfies SessionForkParams);
+        await setBinding(incoming.chatId, binding.workspace, fork.session_id);
+        return render(deps.cards.forkResult(fork.session_id, fork.through_seq, fork.draft), "已创建分支");
+      }
+      if (action.action === "reply_page" || action.action === "preview_fork") {
         const pages: SessionEvent[][] = [];
         let before: number | undefined;
         for (;;) {
@@ -1354,6 +1400,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         const events = pages.reverse().flat();
         const end = events.find((ev) => ["turn_finished", "turn_failed", "turn_cancelled"].includes(ev.kind));
         if (!end) return { toast: { type: "warning", content: "未找到这一轮答复" } };
+        if (action.action === "preview_fork") {
+          let cursor = events[0]!.seq;
+          let question = "";
+          while (!question) {
+            const page = await historyPage(action.sessionId, cursor);
+            const rows = page.events.filter(ev => ev.turn_id === action.turnId);
+            question = extractHistoryItems(rows).find(item => item.role === "user")?.text ?? "";
+            if (!page.has_more || rows.length !== page.events.length || !rows.length) break;
+            cursor = rows[0]!.seq;
+          }
+          return render(deps.cards.forkPreview(action.sessionId, action.turnId, action.boundary, question), "请确认分叉位置", "info");
+        }
         const ok = end.kind === "turn_finished";
         const body = payloadString(end.payload, ok ? "text" : "reason");
         const reasoning = events.filter((e) => e.kind === "model_output" && Array.isArray(e.payload))
@@ -1713,6 +1771,7 @@ type Command =
   | { kind: "logs"; lines: number }
   | { kind: "revert" }
   | { kind: "fork"; prompt: string | null }
+  | { kind: "artifacts" }
   | { kind: "outline" }
   | { kind: "jobs" }
   | { kind: "history"; more: boolean }
@@ -1767,6 +1826,7 @@ function parseCommand(raw: string): Command {
     const prompt = text.slice("/fork".length).trim();
     return { kind: "fork", prompt: prompt || null };
   }
+  if (text === "/artifacts") return { kind: "artifacts" };
   if (text === "/outline") return { kind: "outline" };
   if (text === "/jobs") return { kind: "jobs" };
   if (text === "/history") return { kind: "history", more: false };
