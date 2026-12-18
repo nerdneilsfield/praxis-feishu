@@ -155,6 +155,7 @@ function escalateCard(input: {
   diff: string;
 }): FeishuCard {
   const elements: Array<Record<string, unknown>> = [
+    md(`会话 \`${input.sessionId.slice(0, 8)}\``),
     md(excerpt(input.summary || "模型请求在 sandbox 外运行一段程序", 500)),
   ];
   if (input.diff) elements.push(md(`\`\`\`\n${excerpt(input.diff, 1200)}\n\`\`\``));
@@ -215,6 +216,7 @@ function questionCard(input: {
     form_action_type: "submit",
   });
   return card("praxis · 回答问题", "orange", [
+    md(`会话 \`${input.sessionId.slice(0, 8)}\``),
     { tag: "form", name: "ask", elements: fields },
     button("拒绝回答", decideValue(input, false), "danger"),
   ]);
@@ -357,6 +359,7 @@ export function createCardBuilders(): CardBuilders {
       const paths = input.paths.length > 0 ? input.paths.join("\n") : "（无路径）";
       const diff = input.diff ? `\n\`\`\`\n${excerpt(input.diff, 1200)}\n\`\`\`` : "";
       return card("praxis · 确认写入", "orange", [
+        md(`会话 \`${input.sessionId.slice(0, 8)}\``),
         md(excerpt(input.summary || "需要确认一次写入", 500)),
         md(paths + diff),
         button("允许", decideValue(input, true), "primary"),

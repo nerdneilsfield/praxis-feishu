@@ -102,6 +102,8 @@ export interface SessionDeps {
 }
 
 interface DecisionCard {
+  sessionId: string;
+  result?: string;
   messageId: string;
   kind: string;
   questions: DecisionQuestion[];
@@ -119,6 +121,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const busy = new Map<string, string>();
   const decisions = new Map<string, DecisionCard>();
+  const decisionKey = (sessionId: string, decisionId: string) => `${sessionId}\0${decisionId}`;
   const early = new Map<string, WatchEvent[]>();
   const historyCursors = new Map<string, number | undefined>();
   const sessionNames = new Map<string, string>();
@@ -559,7 +562,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const sendDecisionCard = async (chatId: string, sessionId: string, payload: unknown): Promise<void> => {
     const decisionId = payloadString(payload, "decision_id");
-    if (!decisionId || decisions.has(decisionId)) return;
+    const key = decisionKey(sessionId, decisionId);
+    if (!decisionId || decisions.has(key)) return;
     const kind = payloadString(payload, "kind") || "write";
     const questions = kind === "question" ? payloadQuestions(payload) : [];
     const messageId = await deps.feishu.sendCard(chatId, deps.cards.decision({
@@ -571,7 +575,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       diff: payloadString(payload, "diff"),
       questions,
     }));
-    decisions.set(decisionId, { messageId, kind, questions });
+    decisions.set(key, { sessionId, messageId, kind, questions });
   };
 
   const syncPendingDecisions = async (chatId: string, sessionId: string): Promise<void> => {
@@ -668,13 +672,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
     if (note.kind === "decision_resolved") {
       const decisionId = payloadString(note.payload, "decision_id");
-      const open = decisionId ? decisions.get(decisionId) : undefined;
+      const open = decisions.get(decisionKey(sessionId, decisionId));
       if (!open) return;
-      const accepted = payloadBool(note.payload, "accepted");
-      await deps.feishu.updateCard(open.messageId, deps.cards.decisionDone(
-        decisionTitle(open.kind),
-        decisionText(open.kind, accepted),
-      ));
+      open.result = decisionText(open.kind, payloadBool(note.payload, "accepted"));
+      await updateDecision(open.messageId, open.kind, sessionId, open.result);
     }
   };
 
@@ -1285,8 +1286,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   });
 
-  const updateDecision = async (messageId: string, kind: string, text: string): Promise<void> => {
-    await deps.feishu.updateCard(messageId, deps.cards.decisionDone(decisionTitle(kind), text));
+  const updateDecision = async (messageId: string, kind: string, sessionId: string, text: string): Promise<void> => {
+    await deps.feishu.updateCard(messageId, deps.cards.decisionDone(decisionTitle(kind), `会话 \`${sessionId.slice(0, 8)}\` · ${text}`));
   };
 
   const render = (data: FeishuCard, content: string, type: "success" | "info" = "success"): CardResponse => ({
@@ -1296,7 +1297,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const handleCardAction = async (incoming: IncomingCardAction): Promise<CardResponse> => {
     const action: CardAction = incoming.action;
-    const open = action.action === "decide" ? decisions.get(action.decisionId) : undefined;
+    const open = action.action === "decide" ? decisions.get(decisionKey(action.sessionId, action.decisionId)) : undefined;
     const kind = open?.kind ?? "write";
     try {
       if (action.action === "open_help") return render(deps.cards.help(action.page), "帮助", "info");
@@ -1536,11 +1537,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         params.answers = questionAnswers(open?.questions ?? [], incoming.formValue ?? {});
       }
       await rpc.call<DecisionAnswerResult>("decision/answer", params);
-      await updateDecision(incoming.messageId, kind, decisionText(kind, action.accepted));
+      const result = decisionText(kind, action.accepted);
+      if (open) open.result = result;
+      await updateDecision(incoming.messageId, kind, action.sessionId, result);
       return { toast: { type: "success", content: decisionToast(kind, action.accepted) } };
     } catch (err) {
-      if (err instanceof RpcCallError && err.dataCode === "already_resolved") {
-        await updateDecision(incoming.messageId, kind, "已经有人回答了");
+      if (action.action === "decide" && err instanceof RpcCallError && err.dataCode === "already_resolved") {
+        if (open) open.result ??= "已处理";
+        const text = open ? `已经有人回答了 · ${open.result}` : "已经有人回答了";
+        await updateDecision(incoming.messageId, kind, action.sessionId, text);
         return { toast: { type: "info", content: "已经有人回答了" } };
       }
       logError("session.card.failed", err, { messageId: incoming.messageId });

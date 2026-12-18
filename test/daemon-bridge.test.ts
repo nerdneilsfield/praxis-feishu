@@ -229,6 +229,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     });
     expect(second.toast.content).toBe("已经有人回答了");
     expect(JSON.stringify(updated.at(-1)?.card)).toContain("已经有人回答了");
+    expect(JSON.stringify(updated.at(-1)?.card)).toContain("已允许写入");
   }, 60_000);
 
   test("a question decision is answered through the form and the program sees it", async () => {
