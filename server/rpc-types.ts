@@ -219,6 +219,29 @@ model?: (string | null)
 effort?: (string | null)
 })
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionBtwNotification".
+ */
+export type SessionBtwNotification = ({
+type: "delta"
+request_id?: (string | null)
+text: string
+} | {
+type: "reset"
+request_id?: (string | null)
+} | {
+type: "done"
+request_id?: (string | null)
+text: string
+} | {
+type: "cancelled"
+request_id?: (string | null)
+} | {
+type: "error"
+request_id?: (string | null)
+message: string
+})
+/**
  * Notification payload sent under `events/notification`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
