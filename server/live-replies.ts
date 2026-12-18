@@ -38,7 +38,7 @@ export interface TurnCards {
   /** 切换实时/手动刷新（全局）。立刻重画所有进行中的卡，更新按钮。 */
   setLive(live: boolean): Promise<void>;
   /** 用已收到的文字重画这一轮的卡。这一轮已结束（或不认识）时返回 false。 */
-  refresh(sessionId: string | undefined, turnId: string): Promise<boolean>;
+  refresh(sessionId: string, turnId: string): Promise<boolean>;
   onFinished(input: { sessionId: string; turnId: string; chatId: string; text: string; ok: boolean; label?: string }): Promise<void>;
   isSealed(sessionId: string, turnId: string): boolean;
   close(): void;
@@ -129,14 +129,6 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
     };
     turns.set(key, created);
     return created;
-  };
-
-  const findTurn = (sessionId: string | undefined, turnId: string): TurnView | undefined => {
-    if (sessionId) return turns.get(turnKey(sessionId, turnId));
-    for (const turn of turns.values()) {
-      if (turn.turnId === turnId) return turn;
-    }
-    return undefined;
   };
 
   const append = (sessionId: string, turnId: string, delta: string, field: "text" | "reasoning"): void => {
@@ -234,7 +226,7 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
     },
 
     async refresh(sessionId, turnId) {
-      const turn = findTurn(sessionId, turnId);
+      const turn = turns.get(turnKey(sessionId, turnId));
       if (!turn || turn.sealed || !turn.active) return false;
       await repaint(turn);
       return true;

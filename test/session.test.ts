@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { createCardBuilders } from "../server/cards.js";
-import type { FeishuPort, Store } from "../server/contracts.js";
+import type { CardAction, FeishuPort, Store } from "../server/contracts.js";
 import { emptyState } from "../server/contracts.js";
 import type { RpcClient } from "../server/rpc.js";
 import { RpcCallError } from "../server/rpc.js";
@@ -135,6 +135,12 @@ async function setup(handlers?: Record<string, (params: unknown) => unknown>, re
   return { rpc, feishu, store, session };
 }
 
+function actions(node: unknown): CardAction[] {
+  if (!node || typeof node !== "object") return [];
+  if ("type" in node && node.type === "callback" && "value" in node) return [node.value as CardAction];
+  return Object.values(node).flatMap(actions);
+}
+
 const origin = { channel: "feishu", user: "ou_owner" };
 
 async function waitFor(pred: () => boolean): Promise<void> {
@@ -169,7 +175,7 @@ describe("session", () => {
         { session_id: "sess-1", workspace: "/tmp/ws", state: "running", turn_id: "turn-1" },
       ] }),
     });
-    const { session, rpc, feishu } = await setup({}, async () => second.client);
+    const { session, rpc, feishu, store } = await setup({}, async () => second.client);
     await session.handleText({ messageId: "om_1", chatId: "oc", text: "start" });
     const send = (seq: number, kind: string, payload: unknown, turn_id = "turn-1") =>
       rpc.emitSession("sess-1", { type: "event", turn_id, seq, kind, payload });
@@ -212,9 +218,54 @@ describe("session", () => {
     expect(restored).toContain("3 次工具调用");
     expect(restored).not.toContain("文🌟");
     expect(feishu.cards).toHaveLength(1);
+    for (const cursor of [1, 2]) {
+      second.emit({ type: "event", session_id: "sess-1", workspace: "/tmp/ws", project: "ws", seq: 7,
+        cursor, turn_id: "turn-1", kind: "turn_finished", payload: { text: "恢复完成" } });
+    }
+    await waitFor(() => store.state.cursor === 2);
+    const finals = feishu.updates.filter(u => JSON.stringify(u.card).includes("恢复完成"));
+    expect(finals.map(u => u.messageId)).toEqual(["om_1"]);
+    expect(actions(finals[0]?.card).some(a => a.action === "cancel")).toBe(false);
     const result = await session.handleCardAction({messageId:"q",chatId:"oc",action:{action:"clear_queue",sessionId:"other"}});
     expect(result.toast.type).toBe("warning");
     expect(rpc.calls.some((c) => c.method === "inbox/dismiss")).toBe(false);
+    await session.close();
+  });
+
+  test("switching keeps the old turn and history page separate from the new input target", async () => {
+    const { session, feishu, rpc, store } = await setup({
+      "session/historyPage": (p) => {
+        const { session_id, before } = p as { session_id: string; before?: number };
+        return { has_more: !before, events: [
+          { seq: before ? 1 : 11, kind: "turn_finished", payload: { text: session_id + (before ? " older" : " latest") } },
+        ] };
+      },
+    });
+    const click = (action: CardAction) => session.handleCardAction({ chatId: "oc", messageId: "om_history", action });
+    await session.handleText({ chatId: "oc", messageId: "a", text: "start" });
+    const first = await click({ action: "open_history" });
+    const older = actions(first.card?.data).find(a => a.action === "open_history" && a.beforeSeq === 11)!;
+    await click({ action: "select_session", sessionId: "sess-b", workspace: "/tmp/ws" });
+    await session.handleText({ chatId: "oc", messageId: "b", text: "start" });
+    const page = await click(older);
+    expect(JSON.stringify(page.card?.data)).toContain("sess-1 older");
+    for (const id of ["sess-1", "sess-b"]) {
+      rpc.emitSession(id, { type: "state", caught_up: true, busy: true, turn_id: "turn-1" });
+      rpc.emitSession(id, { type: "delta", turn_id: "turn-1", delta: id + " progress" });
+      await click({ action: "reply_refresh", sessionId: id, turnId: "turn-1" });
+      expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain(id + " progress");
+    }
+    rpc.emit({ type: "event", session_id: "sess-1", workspace: "/tmp/ws", project: "ws", seq: 2,
+      cursor: 2, turn_id: "turn-1", kind: "turn_finished", payload: { text: "A done" } });
+    await waitFor(() => store.state.cursor === 2);
+    expect(feishu.updates.map(u => u.messageId)).toEqual(["om_1", "om_2", "om_1"]);
+    expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("A done");
+    const cancel = actions(feishu.cards[0]).find(a => a.action === "cancel")!;
+    await click(cancel);
+    expect(rpc.calls.some(c => c.method === "turn/cancel")).toBe(false);
+    await click(actions(feishu.cards[1]).find(a => a.action === "cancel")!);
+    expect(rpc.calls.at(-1)).toEqual({ method: "turn/cancel", params: { session_id: "sess-b", turn_id: "turn-1", origin } });
+    expect(store.state.sessions.oc?.session_id).toBe("sess-b");
     await session.close();
   });
 
@@ -1597,7 +1648,7 @@ describe("session", () => {
       expect(ctx.rpc.calls.some((c) => c.method === "control/apply")).toBe(false);
     });
 
-    test("unfollows running session when switching away or unwatching and clears busy on finish (#8, #12)", async () => {
+    test("unfollows running session when unwatching and clears busy on finish (#8, #12)", async () => {
       let finished = false;
       const ctx = await setup({
         "sessions/list": () => ({

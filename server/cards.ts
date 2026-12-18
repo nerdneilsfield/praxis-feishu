@@ -340,7 +340,7 @@ export function createCardBuilders(): CardBuilders {
         if (!running.live) elements.push(md("手动刷新：点“刷新”更新内容，本轮结束时自动更新。"));
         elements.push(
           button("刷新", { action: "reply_refresh", sessionId: running.sessionId, turnId: running.turnId }, "primary"),
-          button(running.live ? "改为手动刷新" : "改为实时刷新", { action: "reply_live", live: !running.live }),
+          button(running.live ? "改为手动刷新" : "改为实时刷新", { action: "reply_live", sessionId: running.sessionId, turnId: running.turnId, live: !running.live }),
           button("取消", { action: "cancel", sessionId: running.sessionId, turnId: running.turnId }, "danger"),
         );
       }
@@ -471,10 +471,10 @@ export function createCardBuilders(): CardBuilders {
       const watchText = input.watched ? " · 已关注" : "";
       return menuCard("praxis · 当前会话", "green", [
         md(`${actionText}：**${label}** (\`${input.sessionId.slice(0, 8)}\`)${statusText}${watchText}\n工作区：${workspaceName(input.workspace)} (\`${input.workspace}\`)`),
-        button("查看历史", { action: "open_history" }, "primary"),
-        button("当前状态", { action: "open_status" }),
+        button("查看历史", { action: "open_history", sessionId: input.sessionId }, "primary"),
+        button("当前状态", { action: "open_status", sessionId: input.sessionId }),
         button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId: input.sessionId, workspace: input.workspace }),
-        button("待交付队列", { action: "open_queue" }),
+        button("待交付队列", { action: "open_queue", sessionId: input.sessionId }),
         button("切换会话", { action: "open_sessions" }),
       ]);
     },
@@ -566,13 +566,13 @@ export function createCardBuilders(): CardBuilders {
       }
       return menuCard("praxis · 当前会话状态", busy ? "blue" : "grey", [
         md(lines.join("\n")),
-        button("查看历史", { action: "open_history" }, "primary"),
-        button("待交付队列", { action: "open_queue" }),
+        button("查看历史", { action: "open_history", sessionId }, "primary"),
+        button("待交付队列", { action: "open_queue", sessionId }),
         button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId, workspace }),
         button("切换会话", { action: "open_sessions" }),
         button("模型与权限", { action: "open_help", page: "settings" }),
         button("忙时行为", { action: "open_control", kind: "behavior" }),
-        button("刷新", { action: "open_status" }),
+        button("刷新", { action: "open_status", sessionId }),
       ]);
     },
 
@@ -606,11 +606,11 @@ export function createCardBuilders(): CardBuilders {
         elements.push(md(excerpt(blocks.join("\n\n---\n\n"), CARD_TEXT_LIMIT)));
       }
       if (input.hasMore && input.nextBeforeSeq !== undefined) {
-        elements.push(button("更早记录", { action: "open_history", beforeSeq: input.nextBeforeSeq }, "primary"));
+        elements.push(button("更早记录", { action: "open_history", sessionId: input.sessionId, beforeSeq: input.nextBeforeSeq }, "primary"));
       }
       elements.push(button("回复目录", { action: "open_outline", sessionId: input.sessionId }));
-      elements.push(button("回到最新", { action: "open_history" }));
-      elements.push(button("当前状态", { action: "open_status" }));
+      elements.push(button("回到最新", { action: "open_history", sessionId: input.sessionId }));
+      elements.push(button("当前状态", { action: "open_status", sessionId: input.sessionId }));
       return menuCard("praxis · 会话历史", "grey", elements);
     },
 
@@ -629,7 +629,7 @@ export function createCardBuilders(): CardBuilders {
         }
         elements.push(button("清空全部", { action: "clear_queue", sessionId: input.sessionId }, "danger"));
       }
-      elements.push(button("刷新队列", { action: "open_queue" }));
+      elements.push(button("刷新队列", { action: "open_queue", sessionId: input.sessionId }));
       return menuCard("praxis · 待交付队列", "grey", elements);
     },
 

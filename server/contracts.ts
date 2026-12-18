@@ -253,8 +253,8 @@ export type CardAction =
   | { action: "cancel"; sessionId: string; turnId: string }
   | { action: "reply_page"; sessionId: string; turnId: string; page: number; outlineBefore?: number }
   | { action: "open_outline"; sessionId?: string; beforeSeq?: number }
-  | { action: "reply_refresh"; turnId: string; sessionId?: string }
-  | { action: "reply_live"; live: boolean }
+  | { action: "reply_refresh"; turnId: string; sessionId: string }
+  | { action: "reply_live"; sessionId: string; turnId: string; live: boolean }
   | { action: "select_workspace"; workspace: string }
   | { action: "select_session"; sessionId: string; workspace: string }
   | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string }
@@ -262,9 +262,9 @@ export type CardAction =
   | { action: "sessions_page"; page: number; workspace?: string }
   | { action: "open_sessions"; workspace?: string }
   | { action: "open_overview" }
-  | { action: "open_status" }
-  | { action: "open_history"; beforeSeq?: number }
-  | { action: "open_queue" }
+  | { action: "open_status"; sessionId?: string }
+  | { action: "open_history"; sessionId?: string; beforeSeq?: number }
+  | { action: "open_queue"; sessionId?: string }
   | { action: "dismiss_inbox"; sessionId: string; seq: number }
   | { action: "clear_queue"; sessionId: string }
   | { action: "toggle_auto_grant"; sessionId?: string; field: "network" | "gpu"; value: boolean }

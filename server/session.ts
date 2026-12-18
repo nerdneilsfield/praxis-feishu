@@ -211,12 +211,16 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     if (next.length === 0) delete state.watched[chatId];
     else state.watched[chatId] = next;
     await persist();
-    if (!on && chatsForSession(sessionId).length === 0) unfollow(sessionId);
+    if (!on && state.sessions[chatId]?.session_id !== sessionId) {
+      bySession.delete(sessionId);
+      if (!chatsForSession(sessionId).length) unfollow(sessionId);
+    }
   };
 
   const setBinding = (chatId: string, workspace: string, sessionId: string | null): Promise<void> => {
     const prev = state.sessions[chatId];
-    if (prev?.session_id && prev.session_id !== sessionId && bySession.get(prev.session_id) === chatId) {
+    // 切换输入目标后，已打开的运行卡继续接收这一轮的事件，定稿时再解绑。
+    if (prev?.session_id && prev.session_id !== sessionId && !busy.has(prev.session_id)) {
       bySession.delete(prev.session_id);
     }
     state.sessions[chatId] = { workspace, session_id: sessionId };
@@ -242,7 +246,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
     for (const s of sessions) {
       rememberSession(s.session_id, s.name, s.title);
-      if (s.state === "running" && s.turn_id) busy.set(s.session_id, s.turn_id);
+      if (s.state === "running" && s.turn_id && !turns.isSealed(s.session_id, s.turn_id)) busy.set(s.session_id, s.turn_id);
     }
     return [...sessions].sort((a, b) => {
       const rank = (s: SessionSummary): number => (s.waiting ? 0 : s.state === "running" ? 1 : 2);
@@ -405,20 +409,19 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return deps.cards.outline(sessionId, rows, before, page.has_more ? page.events[0]?.seq : undefined);
   };
 
-  const historyCard = async (chatId: string, beforeSeq?: number) => {
+  const historyCard = async (chatId: string, sessionId: string, beforeSeq?: number) => {
     const binding = state.sessions[chatId];
-    if (!binding?.session_id) throw new Error("还没有会话。先选择或新建一个会话。");
     const [hist, show] = await Promise.all([
-      historyPage(binding.session_id, beforeSeq),
-      sessionShow(binding.session_id, binding.workspace).catch(() => null),
+      historyPage(sessionId, beforeSeq),
+      binding?.session_id === sessionId ? sessionShow(sessionId, binding.workspace).catch(() => null) : null,
     ]);
     const items = extractHistoryItems(hist.events);
     const hasMore = hist.has_more;
     const nextBeforeSeq = hasMore ? hist.events[0]?.seq : undefined;
-    historyCursors.set(chatId, nextBeforeSeq);
+    if (state.sessions[chatId]?.session_id === sessionId) historyCursors.set(chatId, nextBeforeSeq);
     return deps.cards.history({
-      sessionId: binding.session_id,
-      title: show?.name ?? null,
+      sessionId,
+      title: show?.name ?? sessionNames.get(sessionId),
       items,
       hasMore,
       nextBeforeSeq,
@@ -545,6 +548,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   };
 
   const openTurn = async (chatId: string, sessionId: string, turnId: string): Promise<void> => {
+    if (turns.isSealed(sessionId, turnId)) return;
     busy.set(sessionId, turnId);
     // Register the turn before subscribe can synchronously deliver its snapshot.
     await Promise.all([
@@ -598,10 +602,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   };
 
   const reconcileActiveSessions = async (): Promise<void> => {
-    const trackedIds = new Set<string>();
-    for (const binding of Object.values(state.sessions)) {
-      if (binding.session_id) trackedIds.add(binding.session_id);
-    }
+    const trackedIds = new Set(bySession.keys());
     for (const ids of Object.values(state.watched)) {
       for (const id of ids) trackedIds.add(id);
     }
@@ -640,7 +641,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         ok,
         label: sessionLabel(sessionId),
       });
-      if (!busy.has(sessionId)) unfollow(sessionId);
+      if (!busy.has(sessionId)) {
+        if (state.sessions[primaryChatId]?.session_id !== sessionId) bySession.delete(sessionId);
+        unfollow(sessionId);
+      }
       return;
     }
     if (note.kind === "quota_parked") {
@@ -729,7 +733,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (note.cursor <= state.cursor) return;
       const targets = chatsForSession(note.session_id);
       try {
-        if (note.kind === "turn_started") {
+        if (note.kind === "turn_started" && !targets.length) {
           busy.set(note.session_id, note.turn_id);
         } else if (
           (note.kind === "turn_finished" || note.kind === "turn_failed" || note.kind === "turn_cancelled")
@@ -1008,7 +1012,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           await tell(incoming.chatId, "请先发送 /history 查看最新记录，或当前已在最前页。");
           return;
         }
-        await deps.feishu.sendCard(incoming.chatId, await historyCard(incoming.chatId, beforeSeq));
+        await deps.feishu.sendCard(incoming.chatId, await historyCard(incoming.chatId, sessionId, beforeSeq));
         return;
       }
       if (command.kind === "queue") {
@@ -1324,6 +1328,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           ...action, label: sessionLabel(action.sessionId),
         }), "已翻页", "info");
       }
+      if ((action.action === "cancel" || action.action === "reply_live") && busy.get(action.sessionId) !== action.turnId) {
+        return { toast: { type: "info", content: "这一轮已结束或不再运行" } };
+      }
       if (action.action === "cancel") {
         const params: TurnCancelParams = { session_id: action.sessionId, turn_id: action.turnId, origin };
         await rpc.call("turn/cancel", params);
@@ -1411,21 +1418,25 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_overview") {
         return render(await overviewCard(incoming.chatId), "已刷新总览");
       }
+      const current = state.sessions[incoming.chatId];
+      if ((action.action === "open_status" || action.action === "open_queue") && action.sessionId && action.sessionId !== current?.session_id) {
+        return render(await sessionPickerCard(incoming.chatId, null, 0, "会话已切换，请重新选择。"), "会话已切换", "info");
+      }
       if (action.action === "open_status") {
         return render(await sessionStatusCard(incoming.chatId), "已刷新状态");
       }
-      const current = state.sessions[incoming.chatId];
       if (action.action === "open_control" && action.kind === "behavior") {
         return render(await choiceCard("behavior", "", ""), "忙时行为", "info");
       }
       if (action.action === "open_control" && current?.session_id) {
         return render(await choiceCard(action.kind, current.session_id, current.workspace), "选择设置", "info");
       }
-      if (action.action === "open_control" || ((action.action === "open_history" || action.action === "open_queue") && !current?.session_id)) {
-        return render(await sessionPickerCard(incoming.chatId, null, 0, "请先选择或新建会话。"), "请选择会话", "info");
-      }
       if (action.action === "open_history") {
-        return render(await historyCard(incoming.chatId, action.beforeSeq), "已加载历史");
+        const id = action.sessionId ?? (action.beforeSeq === undefined ? current?.session_id : null);
+        if (id) return render(await historyCard(incoming.chatId, id, action.beforeSeq), "已加载历史");
+      }
+      if (action.action === "open_control" || action.action === "open_history" || (action.action === "open_queue" && !current?.session_id)) {
+        return render(await sessionPickerCard(incoming.chatId, null, 0, "请先选择或新建会话。"), "请选择会话", "info");
       }
       if (action.action === "open_queue") {
         return render(await queueCard(incoming.chatId), "已刷新队列");
