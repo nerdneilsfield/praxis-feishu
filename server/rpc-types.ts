@@ -709,7 +709,7 @@ replaces?: (number | null)
 duplicate?: (boolean | null)
 }
 /**
- * Parameters for `inbox/dismiss`.
+ * Parameters for `inbox/dismiss` and `inbox/delivery`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxDismissParams".
@@ -727,6 +727,31 @@ origin?: (Origin | null)
  * via the `definition` "InboxDismissResult".
  */
 export interface InboxDismissResult {
+seq: number
+}
+/**
+ * The receiving turn is known only after its user_message has been recorded.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentSendResult".
+ */
+export interface AgentSendResult {
+session_id: string
+seq: number
+duplicate: boolean
+state: string
+turn_id?: (string | null)
+replaced_by?: (number | null)
+}
+/**
+ * Parameters for `session/cancelDelivery`. Only the sender can withdraw it.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "CancelDeliveryParams".
+ */
+export interface CancelDeliveryParams {
+session_id: string
+target: string
 seq: number
 }
 /**
@@ -1086,6 +1111,64 @@ at?: string
 turn_id: string
 kind: string
 payload: unknown
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionSearchParams".
+ */
+export interface SessionSearchParams {
+query: string
+scope?: SearchScope
+/**
+ * question, answer, report or error.
+ */
+kinds?: (string[] | null)
+/**
+ * Exclusive global event cursor, not a session sequence.
+ */
+before?: (number | null)
+limit?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * Both constraints, when present, apply before pagination.
+ */
+export interface SearchScope {
+session_id?: (string | null)
+project?: (string | null)
+}
+/**
+ * Both constraints, when present, apply before pagination.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SearchScope".
+ */
+export interface SearchScope1 {
+session_id?: (string | null)
+project?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionSearchResult".
+ */
+export interface SessionSearchResult {
+items: SearchHit[]
+next_before?: (number | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SearchHit".
+ */
+export interface SearchHit {
+project: string
+session_id: string
+name?: (string | null)
+turn_id: string
+seq: number
+cursor: number
+at: string
+kind: string
+snippet: string
 }
 /**
  * Parameters for `session/historyPage`.
@@ -1545,16 +1628,18 @@ target: string
 text: string
 how: string
 notify?: (boolean | null)
+turn_id?: (string | null)
 }
 /**
- * Result for `agent/send` and `session/send`.
+ * Parameters for `agent/cancel` and `session/peerCancel`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "AgentSendResult".
+ * via the `definition` "AgentCancelParams".
  */
-export interface AgentSendResult {
-seq: number
-duplicate?: (boolean | null)
+export interface AgentCancelParams {
+session_id: string
+target: string
+turn_id?: (string | null)
 }
 /**
  * Result for `session/peers`.
@@ -1587,8 +1672,51 @@ after?: (number | null)
 before?: (number | null)
 limit: number
 calls: boolean
+/**
+ * Only completed calls with this outcome, before pagination.
+ */
+failed?: (boolean | null)
 turn_id?: (string | null)
 full?: boolean
+/**
+ * Bridge requests may only read completed call previews.
+ */
+origin?: (Origin | null)
+}
+/**
+ * A page of archived output from one execution_finished event.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "CallOutputParams".
+ */
+export interface CallOutputParams {
+session_id: string
+seq: number
+/**
+ * Byte position returned as nextOffset by the previous page.
+ */
+offset?: number
+contains?: (string | null)
+/**
+ * Maximum number of lines (default 50).
+ */
+limit?: (number | null)
+/**
+ * Start at the last limit lines instead of offset.
+ */
+tail?: boolean
+origin?: (Origin | null)
+}
+/**
+ * Lines of archived output with a byte cursor for the next request.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "OutputPage".
+ */
+export interface OutputPage {
+lines: string[]
+nextOffset: number
+eof: boolean
 }
 /**
  * Parameters for `session/questionReply`. The caller must be the asked session.
@@ -1830,6 +1958,134 @@ caller?: (string | null)
 origin?: (Origin | null)
 }
 /**
+ * Parameters for `jobs/start`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobsStartParams".
+ */
+export interface JobsStartParams {
+session_id: string
+turn_id: string
+command: string
+name?: (string | null)
+wake?: boolean
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Persistent daemon-managed job record returned by `jobs/*`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobInfo".
+ */
+export interface JobInfo {
+id: string
+session_id: string
+turn_id: string
+name?: (string | null)
+command: string
+cwd: string
+/**
+ * `starting`, `running`, `succeeded`, `failed`, `stopped`, or `interrupted`.
+ */
+state: string
+pid?: (number | null)
+output_id: string
+exit_code?: (number | null)
+reason?: (string | null)
+stopped_by?: (string | null)
+wake: boolean
+/**
+ * `none`, `pending`, `delivered`, or `skipped`.
+ */
+wake_status: string
+wake_seq?: (number | null)
+created_at: number
+started_at?: (number | null)
+ended_at?: (number | null)
+running: boolean
+}
+/**
+ * Parameters for `jobs/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobsListParams".
+ */
+export interface JobsListParams {
+session_id?: (string | null)
+state?: (string | null)
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `jobs/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobsListResult".
+ */
+export interface JobsListResult {
+jobs: JobInfo[]
+}
+/**
+ * Parameters for `jobs/get`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobsGetParams".
+ */
+export interface JobsGetParams {
+/**
+ * Exact job id or unique name within `session_id` scope.
+ */
+job_id: string
+session_id?: (string | null)
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `jobs/read`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobsReadParams".
+ */
+export interface JobsReadParams {
+job_id: string
+offset?: number
+limit?: (number | null)
+/**
+ * Read up to this many bytes from the end of the log. Mutually exclusive with a non-zero `offset`.
+ */
+tail_bytes?: (number | null)
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `jobs/read`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobsReadResult".
+ */
+export interface JobsReadResult {
+text: string
+nextOffset: number
+eof: boolean
+state: string
+exitCode?: (number | null)
+running: boolean
+capped: boolean
+}
+/**
+ * Parameters for `jobs/stop`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "JobsStopParams".
+ */
+export interface JobsStopParams {
+job_id: string
+stopped_by?: (string | null)
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
  * Parameters for `session/subscribe`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1861,6 +2117,39 @@ calls: number
 tool?: (string | null)
 command?: (string | null)
 execution_id?: (string | null)
+progress?: (ProgressItem | null)
+retry?: (RetryProgress | null)
+}
+/**
+ * Latest structured progress item reported by an active execution.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ProgressItem".
+ */
+export interface ProgressItem {
+key?: (string | null)
+label: string
+current?: (number | null)
+total?: (number | null)
+execution_id?: (string | null)
+updated_at: number
+}
+/**
+ * Active model retry/failover details carried in `TurnProgress` for reconnect recovery.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "RetryProgress".
+ */
+export interface RetryProgress {
+attempt: number
+max_attempts: number
+delay_ms: number
+/**
+ * Server-side Unix epoch milliseconds when the next retry attempt is scheduled.
+ */
+retry_at?: (number | null)
+error?: (string | null)
+failover?: (string | null)
 }
 /**
  * Parameters for `events/watch`.

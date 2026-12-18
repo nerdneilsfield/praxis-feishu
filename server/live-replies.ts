@@ -14,6 +14,7 @@ interface TurnView {
   task?: string;
   started: number;
   calls: number;
+  executionId?: string | null;
   lastSeq: number;
   active: boolean;
   heartbeat: ReturnType<typeof setInterval> | null;
@@ -184,6 +185,7 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
       if (!turn || turn.sealed) return;
       turn.started = progress.started_at;
       if (progress.task) turn.task = progress.task;
+      turn.executionId = progress.execution_id;
       turn.calls = progress.calls;
       turn.text = progress.text;
       turn.reasoning = progress.reasoning;
@@ -201,7 +203,13 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
           const content = (event.payload as { content?: string }).content;
           if (typeof content === "string") turn.task = Array.from(content.trim().split("\n")[0]!).slice(0, 80).join("");
         }
-        if (event.kind === "execution_started") turn.calls++;
+        const executionId = (event.payload as { execution_id?: string } | null)?.execution_id;
+        if (event.kind === "execution_started") {
+          turn.calls++;
+          turn.executionId = executionId;
+        }
+        if (event.kind === "execution_finished") turn.executionId = null;
+        if (event.kind === "progress_updated" && executionId && executionId !== turn.executionId) return;
         if (event.kind === "model_retry") {
           const retry = event.payload as { rollback?: boolean; text_bytes: number; reasoning_bytes: number };
           if (retry.rollback) {

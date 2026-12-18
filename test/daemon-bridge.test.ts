@@ -257,6 +257,11 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await mkdir(state, { recursive: true });
     const bridgeState = join(root, "bridge.json");
     const code = [
+      'await praxis.jobs.start("echo job-ready && sleep 60", name="bridge-job")',
+      'await praxis.progress("处理中", current=1, total=2)',
+      "import asyncio",
+      "await asyncio.sleep(1.5)", // Keep progress visible past the one-second card update interval.
+      'await praxis.notify("bridge-notice", level="warn")',
       "print(await praxis.ask_user([",
       '  {"question": "Pick one", "options": [{"label": "A", "description": "first"}, {"label": "B"}]},',
       '  {"question": "Say it"}',
@@ -367,6 +372,23 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await waitFor("model saw the answer", () => stub.bodies.some((body) => body.includes("hello") && body.includes("note")));
     await waitFor("finished card", () => [...sent, ...updated].some((item) => JSON.stringify(item).includes("answered ok")));
     expect(updated.some((item) => JSON.stringify(item.card).includes("已回答"))).toBe(true);
+    expect(updated.some(item => JSON.stringify(item.card).includes("处理中 1/2"))).toBe(true);
+    expect(sent.filter(item => item.text?.includes("warn · bridge-notice"))).toHaveLength(1);
+
+    await session.handleText({ messageId: "om_jobs", chatId: "oc_dm", text: "/jobs" });
+    const list = sent.at(-1)?.card;
+    expect(JSON.stringify(list)).toContain("bridge-job");
+    const click = (card: unknown, action: string) => session.handleCardAction({
+      messageId: "om_jobs", chatId: "oc_dm",
+      action: callbackValues(card).find(item => item.action === action) as CardAction,
+    });
+    await session.handleText({ messageId: "om_new", chatId: "oc_dm", text: "/new" });
+    expect(JSON.stringify(sent.at(-1)?.card)).toContain("已新建并切换到会话");
+    const log = await click(list, "job_log");
+    expect(JSON.stringify(log.card)).toContain("job-ready");
+    const stopped = await click(log.card, "job_stop");
+    expect(JSON.stringify(stopped.card)).toContain("stopped");
+    expect(callbackValues(stopped.card).some(item => item.action === "job_stop")).toBe(false);
   }, 90_000);
 });
 

@@ -32,7 +32,10 @@ const FAILED_RESPONSE: CardResponse = {
 // value 里的 seq 等多余字段会被 zod 默认 strip，只留下契约字段。
 // 卡片 value 只接受这几种动作。别的字段一律按无效动作拒绝。
 const controlKind = z.enum(["model", "mode", "effort", "permissions", "behavior"]);
+const jobsTarget = { sessionId: z.string().min(1), page: z.number().int().nonnegative() };
 const cardActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("open_jobs"), ...jobsTarget }),
+  z.object({ action: z.enum(["job_log", "job_stop"]), ...jobsTarget, jobId: z.string().min(1) }),
   z.object({
     action: z.literal("decide"),
     sessionId: z.string().min(1),

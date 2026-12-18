@@ -207,7 +207,7 @@ describe("session", () => {
     });
     const emit = (note: object) => rpc.emitSession("sess-1", { turn_id: "turn-1", ...note });
     const progress = {
-      task: "跑回归", phase: "executing", tool: "shell", command: "cargo test", calls: 1,
+      task: "跑回归", execution_id: "c1", phase: "executing", tool: "shell", command: "cargo test", calls: 1,
       started_at: Date.now() - 60_000, text: "文🌟撤回", reasoning: "思撤回",
     };
     emit({ type: "state", caught_up: true, busy: true, progress });
@@ -217,6 +217,9 @@ describe("session", () => {
       return JSON.stringify(feishu.updates.at(-1)?.card);
     };
     expect(await refresh()).toContain("正在运行 shell: cargo test · 1 次工具调用");
+    send(2, "progress_updated", { execution_id: "c1", label: "处理", current: 0, total: 10 });
+    send(3, "progress_updated", { execution_id: "old", label: "过期" });
+    expect(await refresh()).toContain("处理 0/10");
     send(4, "execution_finished", {execution_id:"c1", tool:"shell", command:"cargo test", exit_code:2, duration_ms:42});
     expect(await refresh()).toContain("失败 · exit 2");
     send(5, "model_retry", {rollback:true, text_bytes:7, reasoning_bytes:3});
@@ -231,8 +234,9 @@ describe("session", () => {
     await waitFor(() => second.calls.some(c => c.method === "session/subscribe"));
     second.emitSession("sess-1", {
       type: "state", caught_up: true, busy: true, turn_id: "turn-1",
-      progress: {...progress, text:"恢复", reasoning:"新思路", calls:3},
+      progress: {...progress, text:"恢复", reasoning:"新思路", calls:3, progress:{label:"恢复进度",current:8,total:10}},
     });
+    expect(await refresh()).toContain("恢复进度 8/10");
     second.emitSession("sess-1", {type:"delta", delta:"后续"});
     const restored = await refresh();
     expect(restored).toContain("恢复后续");

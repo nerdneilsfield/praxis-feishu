@@ -247,6 +247,9 @@ export interface DecisionQuestion {
 export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools";
 
 export type CardAction =
+  | { action: "open_jobs"; sessionId: string; page: number }
+  | { action: "job_log"; sessionId: string; jobId: string; page: number }
+  | { action: "job_stop"; sessionId: string; jobId: string; page: number }
   | { action: "open_help"; page: HelpPage }
   | { action: "open_workspace" }
   | { action: "open_control"; kind: ControlKind; sessionId?: string }

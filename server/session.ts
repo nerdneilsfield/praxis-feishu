@@ -1,4 +1,4 @@
-import { formatPermissionsLabel, workspaceName } from "./cards.js";
+import { jobsCard, jobLogCard, formatPermissionsLabel, workspaceName } from "./cards.js";
 import type {
   BusyBehavior,
   TurnProgress,
@@ -56,6 +56,7 @@ import type {
   SessionHistoryPageParams,
   SessionHistoryPageResult,
   SessionSubscribeParams,
+  JobInfo, JobsListResult, JobsReadResult, ProgressItem,
   SessionHistoryResult,
   SessionIdParams,
   SessionNameParams,
@@ -399,6 +400,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     });
   };
 
+  const listJobs = async (sessionId: string, page: number) => {
+    const { jobs } = await rpc.call<JobsListResult>("jobs/list", { session_id: sessionId, origin });
+    return jobsCard(sessionId, jobs, page);
+  };
+
   const historyPage = (sessionId: string, before?: number, turnId?: string, outline?: boolean) =>
     rpc.call<SessionHistoryPageResult>("session/historyPage", {
       session_id: sessionId, before, limit: HISTORY_PAGE_SIZE, turn_id: turnId, outline, origin,
@@ -629,6 +635,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const primaryChatId = targets[0];
     if (!primaryChatId) return;
     const sessionId = note.session_id;
+    if (note.kind === "session_notice") {
+      const level = payloadString(note.payload, "level");
+      await tell(primaryChatId, sessionLabel(sessionId) + " · " + level + " · " + payloadString(note.payload, "text"));
+      return;
+    }
     if (note.kind === "turn_started") {
       await openTurn(primaryChatId, sessionId, note.turn_id);
       return;
@@ -1004,9 +1015,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         );
         return;
       }
-      if (command.kind === "outline") {
+      if (command.kind === "outline" || command.kind === "jobs") {
         if (!sessionId) await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
-        else await deps.feishu.sendCard(incoming.chatId, await outlineCard(sessionId));
+        else await deps.feishu.sendCard(incoming.chatId, command.kind === "jobs" ? await listJobs(sessionId, 0) : await outlineCard(sessionId));
         return;
       }
       if (command.kind === "history") {
@@ -1314,6 +1325,22 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_help") return render(helpCard(incoming.chatId, action.page), "帮助", "info");
       if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live" && action.action !== "select_workspace") {
         return failure(disconnectedMessage(false));
+      }
+      if (action.action === "open_jobs") {
+        return render(await listJobs(action.sessionId, action.page), "已刷新任务");
+      }
+      if (action.action === "job_log" || action.action === "job_stop") {
+        const params = { job_id: action.jobId, origin };
+        const job = await rpc.call<JobInfo>("jobs/get", { ...params, session_id: action.sessionId });
+        if (job.id !== action.jobId || job.session_id !== action.sessionId) {
+          return { toast: { type: "warning", content: "任务卡已失效" } };
+        }
+        if (action.action === "job_stop") {
+          const stopped = job.running ? await rpc.call<JobInfo>("jobs/stop", params) : job;
+          return render(await listJobs(action.sessionId, action.page), "任务状态 · " + stopped.state, "info");
+        }
+        const log = await rpc.call<JobsReadResult>("jobs/read", { ...params, tail_bytes: 3000 });
+        return render(jobLogCard(job, log, action.page), "已读取日志");
       }
       if (action.action === "reply_page") {
         const pages: SessionEvent[][] = [];
@@ -1687,6 +1714,7 @@ type Command =
   | { kind: "revert" }
   | { kind: "fork"; prompt: string | null }
   | { kind: "outline" }
+  | { kind: "jobs" }
   | { kind: "history"; more: boolean }
   | { kind: "queue"; clear: boolean }
   | { kind: "drop"; seq: number }
@@ -1740,6 +1768,7 @@ function parseCommand(raw: string): Command {
     return { kind: "fork", prompt: prompt || null };
   }
   if (text === "/outline") return { kind: "outline" };
+  if (text === "/jobs") return { kind: "jobs" };
   if (text === "/history") return { kind: "history", more: false };
   if (/^\/history\s+more$/.test(text)) return { kind: "history", more: true };
   if (text === "/queue") return { kind: "queue", clear: false };
@@ -1931,7 +1960,12 @@ function executionLabel(tool?: string | null, command?: string | null): string {
   return (tool || "工具") + (command ? ": " + command.split("\n")[0]!.slice(0, 80) : "");
 }
 
+function progressLabel(item: ProgressItem): string {
+  return item.label + (item.current == null ? "" : " " + item.current + (item.total == null ? "" : "/" + item.total));
+}
+
 function progressActivity(progress: TurnProgress): string {
+  if (progress.progress) return progressLabel(progress.progress);
   switch (progress.phase) {
     case "thinking": return "正在思考";
     case "responding": return "正在回复";
@@ -1944,6 +1978,7 @@ function progressActivity(progress: TurnProgress): string {
 }
 
 function activityFromEvent(kind: string, payload: unknown): string | null {
+  if (kind === "progress_updated") return progressLabel(payload as ProgressItem);
   if (kind === "user_message") return "等待模型";
   if (kind === "execution_started" || kind === "execution_finished") {
     const label = executionLabel(payloadString(payload, "tool"), payloadString(payload, "command"));

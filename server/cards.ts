@@ -10,7 +10,7 @@ import type {
   SessionShow,
 } from "./contracts.js";
 import { excerpt } from "./history.js";
-import type { DaemonStatusResult, SessionSummary } from "./rpc-types.js";
+import type { DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary } from "./rpc-types.js";
 
 export function workspaceName(workspace: string): string {
   return path.basename(workspace) || workspace;
@@ -239,6 +239,35 @@ function reasoningPanel(reasoning: string): Record<string, unknown> {
     },
     elements: [md(excerpt(reasoning, CARD_TEXT_LIMIT))],
   };
+}
+
+export function jobsCard(sessionId: string, jobs: JobInfo[], page: number): FeishuCard {
+  const elements: FeishuCard[] = [];
+  const target = { sessionId, page };
+  const start = page * 6;
+  for (const job of jobs.slice(start, start + 6)) {
+    const value = { ...target, jobId: job.id };
+    elements.push({ tag: "div", text: plain(excerpt(job.name || job.command, 100) + " · " + job.state + " · " + job.id) });
+    elements.push(button("查看日志", { action: "job_log", ...value }));
+    if (job.running) elements.push(button("停止任务", { action: "job_stop", ...value }, "danger"));
+  }
+  if (!elements.length) elements.push(md("暂无任务"));
+  if (page) elements.push(button("上一页", { action: "open_jobs", sessionId, page: page - 1 }));
+  if (start + 6 < jobs.length) elements.push(button("下一页", { action: "open_jobs", sessionId, page: page + 1 }));
+  elements.push(button("刷新", { action: "open_jobs", ...target }));
+  return menuCard("持久任务 · " + sessionId.slice(0, 8), "blue", elements, "turns");
+}
+
+export function jobLogCard(job: JobInfo, log: JobsReadResult, page: number): FeishuCard {
+  const target = { sessionId: job.session_id, jobId: job.id, page };
+  const elements = [
+    { tag: "div", text: plain(job.id + " · " + log.state) },
+    { tag: "div", text: plain(log.text || "暂无输出") },
+    button("刷新日志", { action: "job_log", ...target }),
+  ];
+  if (log.running) elements.push(button("停止任务", { action: "job_stop", ...target }, "danger"));
+  elements.push(button("返回任务列表", { action: "open_jobs", sessionId: job.session_id, page }));
+  return card("日志末尾 · " + excerpt(job.name || job.command, 50), "blue", elements);
 }
 
 function statusDuration(ms: number): string {
@@ -717,7 +746,7 @@ export function createCardBuilders(): CardBuilders {
       };
       const groups = {
         sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
-        turns: ["消息与回合", "`/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
+        turns: ["消息与回合", "`/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
         tools: ["状态与维护", "`/overview` 总览 · `/status` 当前状态 · `/logs [行数]` 日志\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine` 提炼"],
       } as const;
@@ -729,6 +758,7 @@ export function createCardBuilders(): CardBuilders {
             button("工作区", { action: "open_workspace" }),
           ],
           turns: () => [
+            ...(sessionId ? [button("持久任务", { action: "open_jobs", sessionId, page: 0 })] : []),
             button("回复目录", { action: "open_outline", sessionId }),
             button("历史记录", { action: "open_history", sessionId }),
             button("待交付队列", { action: "open_queue", sessionId }),
