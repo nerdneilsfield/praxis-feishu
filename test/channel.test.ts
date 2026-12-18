@@ -9,7 +9,7 @@ vi.mock("@larksuite/channel", () => ({
 }));
 
 import { createFeishuChannel } from "../server/channel.js";
-import type { SessionController } from "../server/contracts.js";
+import type { CardResponse, SessionController } from "../server/contracts.js";
 
 const OWNER = "ou_owner";
 const OTHER = "ou_stranger";
@@ -369,13 +369,13 @@ describe("message 监听", () => {
 });
 
 describe("cardAction 监听", () => {
-  test.each([VALID_DECIDE, VALID_CANCEL, VALID_SELECT_WS, { ...VALID_DECIDE, seq: 3 }])(
+  test.each([VALID_DECIDE, VALID_CANCEL, VALID_SELECT_WS, { action: "open_control", kind: "permissions" }, { action: "open_help", page: "settings" }, { ...VALID_DECIDE, seq: 3 }])(
     "parses decide and cancel: %j",
     async (action) => {
       const { feishu, fake } = setup();
       const session = makeSession();
       await feishu.start(session);
-      await fake.handlers["cardAction"]?.(cardEvt(action));
+      await fake.handlers["cardAction"]?.(cardEvt({ revision: "render-id", ...action }));
       const { seq: _dropped, ...contract } = action as { seq?: number };
       expect(session.handleCardAction).toHaveBeenCalledWith(expect.objectContaining({ action: contract }));
       expect(session.handleText).not.toHaveBeenCalled();
@@ -455,25 +455,49 @@ describe("cardAction 监听", () => {
     await feishu.stop();
   });
 
-  test("2.5 秒超时返回 loading，后台继续且 rejection 不泄漏", async () => {
+  test("超时先返回 loading，完成后只更新一次原卡", async () => {
     vi.useFakeTimers();
     try {
       const { feishu, fake } = setup();
-      let resolveLater!: (v: { toast: { type: string; content: string } }) => void;
-      const pending = new Promise<{ toast: { type: string; content: string } }>((r) => {
+      let resolveLater!: (v: CardResponse) => void;
+      const pending = new Promise<CardResponse>((r) => {
         resolveLater = r;
       });
       const session = makeSession({ handleCardAction: vi.fn().mockReturnValue(pending) });
       await feishu.start(session);
-      const promise = fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE)) as Promise<unknown>;
+      const promise = fake.handlers["cardAction"]?.(cardEvt({ action: "open_workspace" })) as Promise<unknown>;
       const settled: Array<unknown> = [];
       void promise.then((v) => settled.push(v));
       await vi.advanceTimersByTimeAsync(2600);
       expect(settled).toHaveLength(1);
       expect(settled[0]).toEqual({ toast: { type: "loading", content: "正在处理…" } });
-      // 后台继续完成：先 resolve 再让 race 清掉 timer，不抛。
-      resolveLater({ toast: { type: "success", content: "done" } });
+      expect(fake.updated).toEqual([]);
+      const data = { schema: "2.0" };
+      resolveLater({ card: { type: "raw", data }, toast: { type: "success", content: "done" } });
       await vi.advanceTimersByTimeAsync(0);
+      expect(fake.updated).toEqual([{ messageId: "om_card", card: data }]);
+      await feishu.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("返回帮助后，慢查询不会覆盖新的页面", async () => {
+    vi.useFakeTimers();
+    try {
+      const { feishu, fake } = setup();
+      let finish!: (response: CardResponse) => void;
+      const slow = new Promise<CardResponse>((resolve) => { finish = resolve; });
+      const home = { toast: { type: "info", content: "帮助" } };
+      await feishu.start(makeSession({ handleCardAction: vi.fn().mockReturnValueOnce(slow).mockResolvedValue(home) }));
+      const click = fake.handlers["cardAction"]!;
+      const first = click(cardEvt({ action: "open_workspace" }));
+      await vi.advanceTimersByTimeAsync(2600);
+      await first;
+      expect(await click(cardEvt({ action: "open_help", page: "home" }))).toEqual(home);
+      finish({ card: { type: "raw", data: { schema: "2.0" } }, toast: { type: "success", content: "工作区" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.updated).toEqual([]);
       await feishu.stop();
     } finally {
       vi.useRealTimers();

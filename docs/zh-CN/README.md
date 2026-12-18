@@ -18,7 +18,7 @@ npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/d
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<版本>/praxis-feishu-<版本>.tgz
 ```
 
-需要 Praxis 0.4.5+ 以获得完整的远程控制与多会话支持（`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/context`、`session/usage`、`session/pending`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
+需要 Praxis 0.4.5+ 以获得完整的远程控制与多会话支持（`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
 
 ## Daemon 配置
 
@@ -44,7 +44,7 @@ allow = ["read", "message", "control", "decide"]
 
 | 权限 | 本 bridge 用它做的事 |
 | --- | --- |
-| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/context`、`session/usage`、`session/pending`、`models/list` |
+| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`models/list` |
 | `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel` |
 | `control` | `/refine`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload`、`/drop`、`/queue clear` |
 | `decide` | `decision/answer` |
@@ -71,7 +71,7 @@ allow = ["read", "message", "control", "decide"]
 
 `praxis-feishu --help` 会打印这份清单。`--env-file <路径>` 在启动前读入 `KEY=value` 行。
 
-飞书应用需要机器人能力，并用长连接接收事件。连接由本进程主动建立，机器不需要公网地址。它只接受 `PRAXIS_FEISHU_OWNER_OPEN_ID` 的私聊。
+启用机器人，通过长连接订阅消息事件 `im.message.receive_v1` 和卡片交互回调 `card.action.trigger`，并发布应用配置。只订阅消息时，机器人能收消息，但收不到按钮点击。连接由本进程主动建立，机器不需要公网地址。它只接受 `PRAXIS_FEISHU_OWNER_OPEN_ID` 的私聊。
 
 ## 聊天
 
@@ -94,7 +94,8 @@ allow = ["read", "message", "control", "decide"]
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | 同 `/mode`，用于推理 effort。 |
 | `/permissions [预设] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <目录>]` | 打开权限设置卡（含四个预设及网络 / GPU 开关，按钮绑定原会话）或直接通过参数设置。 |
 | `/behavior [queue\|steer\|redirect]` | 设置会话运行中收到普通消息的默认处理方式（排队、补充或改向）。 |
-| `/history [more]` | 分页查看会话历史摘要。 |
+| `/outline` | 在帮助或历史卡片点“回复目录”，按时间倒序选取已完成的回复。长答复可翻页，点“返回回复目录”回到原页。 |
+| `/history [more]` | 通过 `session/historyPage` 分页查看会话历史摘要。 |
 | `/queue [clear]` / `/drop <#seq>` | 查看、删除单条或清空待交付收件箱队列。 |
 | `/goal [文字\|clear]` | 查看、设置或清除当前会话目标。 |
 | `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [目标]` | 开启、原地修改或关闭 Auto 模式（支持 `unlimited`、`0`/`none` 清除单项限制及行内直接给目标）。 |
@@ -106,17 +107,17 @@ allow = ["read", "message", "control", "decide"]
 | `/redirect <文字>` | 调用 `inbox/redirect`；这个聊天没有进行中的回合时在本地被拒绝。 |
 | `/cancel` | 调用 `turn/cancel`。 |
 | `/refine` | 让 Daemon 整理项目记忆，写入前先发确认卡。 |
-| `/help` | 列出这些命令。 |
+| `/help` | 打开双列菜单。按分组查看命令，直接进入会话、工作区、状态、历史、队列或设置，点「返回帮助」回到首页。 |
 
 `/model`、`/mode`、`/effort` 都需要已有会话和 `control` 权限，Daemon 的错误（如 `denied`）原样回复为文字。
 
 `client_msg_id` 是飞书的 `message_id`。`origin` 是 `{"channel":"feishu","user":"<owner open_id>"}`。写入确认先到的回答生效。之后再点，卡片改成已经有人回答。
 
-回复卡按 `(sessionId, turnId)` 隔离并显示会话名及实时的工具执行、重试、配额暂停和审批状态。文字到来时最多每秒更新一次，回合结束时再立即更新一次，并另发一条完成文字。卡片回调在 3 秒内返回；更慢的工作随后再更新卡片。
+回复卡按 `(sessionId, turnId)` 隔离并显示会话名及实时的工具执行、重试、配额暂停和审批状态。运行卡显示最新输出、当前步骤、工具调用次数和从回合开始的耗时。长回复完成后可在原卡翻页，切换会话后仍可查看原回合。实时模式每 15 秒检查一次，空闲满 15 秒时更新耗时，不轮询 Daemon。文字到来时最多每秒更新一次，回合结束时再立即更新一次，只有最终卡片写入失败时才发文字。导航在 2.5 秒内完成时由回调直接替换原卡。超时先提示正在处理，完成后按消息 ID 更新原卡。
 
 进行中的回复卡有“刷新”、“改为手动刷新”/“改为实时刷新”和“取消”三个按钮。手动刷新时，卡只在回合开始、点“刷新”或切换模式、回合结束时更新；期间收到的文字先留着，下次刷新时一并显示。这个模式对所有回复卡和之后的回合生效，并保存在状态文件里。在已结束的回合的卡上点“刷新”，会提示卡上已经是最终内容。
 
-在启动或 RPC 重连时，bridge 会通过 `sessions/list` 与 `session/history` 对已绑定和已关注的会话做对账，自动补建进行中回合的回复卡以及未决审批卡片。
+请使用支持 `session/subscribe` 的 `snapshot_only: true` 参数和 `session/historyPage` 的 Daemon。启动或重连时，bridge 通过 `sessions/list` 找到进行中的回合，用进度快照恢复卡片，不回放历史。模型重试时，若 `rollback: true`，卡片会撤回尚未提交的正文和思考内容。长回复翻页只读取原回合，恢复未决审批仍使用 `session/history`。
 
 状态文件是版本 5，保存 watch 游标、`chat_id` 到 `{ workspace, session_id }` 的绑定、`watched` 关注列表、回复卡刷新模式 `liveRefresh` 与忙时交付策略 `behavior`。更旧的文件会被拒绝，不迁移。
 

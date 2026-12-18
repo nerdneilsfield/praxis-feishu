@@ -45,5 +45,5 @@ const ts = await compile(root, "RpcDocument", {
 });
 
 const out = new URL("../server/rpc-types.ts", import.meta.url);
-writeFileSync(out, ts);
+writeFileSync(out, ts.replace(/[ \t]+$/gm, ""));
 console.log(`wrote ${out.pathname}`);

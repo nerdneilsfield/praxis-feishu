@@ -181,19 +181,37 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await session.handleText({ messageId: "om_1", chatId: "oc_dm", text: "hello" });
     await waitFor("finished card", () => [...sent, ...updated].some((item) => JSON.stringify(item).includes("stub answer")));
 
+    const page = await session.handleCardAction({
+      messageId: "om_history",
+      chatId: "oc_dm",
+      action: { action: "open_history" },
+    });
+    expect(JSON.stringify(page.card?.data)).toContain("stub answer");
+    await session.handleText({ messageId: "om_outline", chatId: "oc_dm", text: "/outline" });
+    const pick = callbackValues(sent.at(-1)?.card).find(item => item.action === "reply_page")!;
+    const selected = await session.handleCardAction({
+      messageId: "om_outline", chatId: "oc_dm",
+      action: { action: "reply_page", sessionId: String(pick.sessionId), turnId: String(pick.turnId),
+        page: 0, outlineBefore: Number(pick.outlineBefore) },
+    });
+    expect(JSON.stringify(selected.card?.data)).toContain("stub answer");
+    const back = callbackValues(selected.card?.data).find(item => item.action === "open_outline")!;
+    const returned = await session.handleCardAction({
+      messageId: "om_outline", chatId: "oc_dm",
+      action: { action: "open_outline", sessionId: String(back.sessionId) },
+    });
+    expect(JSON.stringify(returned.card?.data)).toContain("回复目录");
+
     await session.handleText({ messageId: "om_2", chatId: "oc_dm", text: "/refine" });
     await waitFor("decision card", () => sent.some((item) => JSON.stringify(item.card ?? "").includes('"action":"decide"')));
     const decision = sent.map((item) => item.card).find((card) => card !== undefined && JSON.stringify(card).includes('"action":"decide"'));
-    const value = JSON.parse(JSON.stringify(decision)).body.elements
-      .flatMap((element: { behaviors?: Array<{ value?: { decisionId?: string } }> }) => element.behaviors ?? [])
-      .map((behavior: { value?: { decisionId?: string; sessionId?: string; accepted?: boolean } }) => behavior.value)
-      .find((item: { decisionId?: string } | undefined) => item?.decisionId);
+    const value = callbackValues(decision).find((item) => item.accepted === true && item.decisionId)!;
     expect(value.decisionId).toBeTruthy();
 
     const first = await session.handleCardAction({
       messageId: "om_decide",
       chatId: "oc_dm",
-      action: { action: "decide", sessionId: value.sessionId, decisionId: value.decisionId, accepted: true },
+      action: { action: "decide", sessionId: String(value.sessionId), decisionId: String(value.decisionId), accepted: true },
     });
     expect(first.toast.type).toBe("success");
     await waitFor("memory file", async () => {
@@ -207,7 +225,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     const second = await session.handleCardAction({
       messageId: "om_decide",
       chatId: "oc_dm",
-      action: { action: "decide", sessionId: value.sessionId, decisionId: value.decisionId, accepted: false },
+      action: { action: "decide", sessionId: String(value.sessionId), decisionId: String(value.decisionId), accepted: false },
     });
     expect(second.toast.content).toBe("已经有人回答了");
     expect(JSON.stringify(updated.at(-1)?.card)).toContain("已经有人回答了");

@@ -37,9 +37,32 @@ describe("turn cards", () => {
     expect(updated[0]).toContain("one two");
     await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: "final answer", ok: true });
     expect(updated.at(-1)).toContain("final answer");
-    expect(texts[0]).toContain("回合结束");
-    expect(texts[0]).toContain("final answer");
+    expect(texts).toEqual([]);
     turns.close();
+  });
+
+  test("follows the live tail, ticks while waiting and stops after completion", async () => {
+    vi.useFakeTimers();
+    const writes: string[] = [];
+    const turns = createTurnCards({ cards: createCardBuilders(), feishu: {
+      async sendText() {}, async sendCard() { return "card"; },
+      async updateCard(_, card) { writes.push(JSON.stringify(card)); },
+    }});
+    const target = {sessionId:"s",turnId:"t",chatId:"c"};
+    await turns.onStarted(target);
+    const text = "开头" + "x".repeat(3600) + "结尾";
+    turns.onDelta("s","t",text);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(writes.at(-1)).toContain("结尾");
+    expect(writes.at(-1)).not.toContain("开头");
+    await vi.advanceTimersByTimeAsync(30001);
+    expect(writes.at(-1)).toContain("30s");
+    await turns.onFinished({...target,ok:true,text});
+    expect(writes.at(-1)).toContain("下一页");
+    expect(writes.at(-1)).toContain("开头");
+    const count = writes.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(writes.length).toBe(count);
   });
 
   test("manual mode: deltas do not write; 刷新 repaints, finish writes the final card", async () => {

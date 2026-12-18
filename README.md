@@ -20,7 +20,7 @@ One version, with the same number in the tag and the file name:
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
 ```
 
-Requires Praxis 0.4.5+ for full remote controls (`/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/context`, `session/usage`, `session/pending`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
+Requires Praxis 0.4.5+ for full remote controls (`/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
 
 ## Daemon configuration
 
@@ -46,7 +46,7 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/context`, `session/usage`, `session/pending`, `models/list` |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `models/list` |
 | `message` | a message turn, `session/create`, `session/fork`, `session/name`, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
 | `control` | `/refine`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload`, `/drop`, `/queue clear` |
 | `decide` | `decision/answer` |
@@ -73,7 +73,7 @@ Optional: `PRAXIS_FEISHU_DOMAIN` (`lark`, or a full URL; omitted means Feishu) a
 
 `praxis-feishu --help` prints this list. `--env-file <path>` reads `KEY=value` lines before start.
 
-The Feishu app needs the bot capability and a long connection. This process opens that connection, so the machine does not need a public address. It accepts only a private chat from `PRAXIS_FEISHU_OWNER_OPEN_ID`.
+Enable the bot and subscribe over the long connection to the message event `im.message.receive_v1` and the card callback `card.action.trigger`. Publish the app changes. Without the callback, messages work but clicks do not reach the bridge. This process opens that connection, so the machine does not need a public address. It accepts only a private chat from `PRAXIS_FEISHU_OWNER_OPEN_ID`.
 
 ## Chat
 
@@ -96,7 +96,8 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | Shows buttons or sets the reasoning effort. |
 | `/permissions [preset] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <dir>]` | Opens the interactive permissions card (presets plus network/GPU toggles, bound to the current session) or applies options directly. |
 | `/behavior [queue\|steer\|redirect]` | Chooses how plain messages are delivered while the bound session is busy. |
-| `/history [more]` | Pages recent conversation and execution excerpts from `session/history`. |
+| `/outline` | Browse completed replies newest first. Select a reply to read it and return to the same page. |
+| `/history [more]` | Pages recent conversation and execution excerpts from `session/historyPage`. |
 | `/queue [clear]` / `/drop <#seq>` | Lists, dismisses, or clears pending inbox items for the bound session. |
 | `/goal [text\|clear]` | Inspects, sets, or clears the active session goal. |
 | `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [goal]` | Starts, updates, or stops Auto mode (supports `unlimited`, `0`/`none` to clear a limit, and inline goal text). |
@@ -108,17 +109,19 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/redirect <text>` | Calls `inbox/redirect`; refused here when this chat has no open turn. |
 | `/cancel` | Calls `turn/cancel`. |
 | `/refine` | Asks the daemon to tidy project memory and posts a confirm card before a write. |
-| `/help` | Shows these commands. |
+| `/help` | Opens a two-column menu with grouped command help and shortcuts to sessions, workspaces, status, history, queue and settings. Use 返回帮助 to go back. |
 
 `/model`, `/mode` and `/effort` need a bound session and the `control` permission; a daemon error such as `denied` is sent back as text.
 
 `client_msg_id` is the Feishu `message_id`. `origin` is `{"channel":"feishu","user":"<owner open_id>"}`. The first decision answer wins. A later click updates the card.
 
-Reply cards are keyed by `(sessionId, turnId)` and show session label plus live execution, retry, quota, and approval activity. Updates run at most once a second while deltas arrive, then once more when the turn ends, plus a separate completion message. A card callback is answered within 3 seconds; slower work updates the card afterwards.
+Reply cards are keyed by `(sessionId, turnId)` and show session label plus live execution, retry, quota, and approval activity. Updates run at most once a second while deltas arrive, then once more when the turn ends, with text only if the final card write fails. Navigation returns the replacement card in the callback within 2.5 seconds. Slower actions first show a loading toast and then update the original message by ID.
+
+Live cards show the current step, tool count, elapsed time since the turn started and latest output. A 15-second timer refreshes idle cards without polling the daemon. Long final answers have page buttons tied to the original session and turn.
 
 A running reply card has 刷新 (Refresh), a toggle between live and manual refresh, and Cancel. In manual mode the card is written only when the turn starts, when you press Refresh or the toggle, and when the turn ends; text that arrives in between is kept and shown on the next refresh. The mode applies to every reply card and later turns, and is saved in the state file. Pressing Refresh on a card whose turn has ended answers that the card already shows the final content.
 
-On startup and RPC reconnect, the bridge reconciles bound and watched sessions via `sessions/list` and `session/history`, restoring live reply cards for active turns and sending cards for unresolved approvals.
+Use a daemon that supports `session/subscribe` with `snapshot_only: true` and `session/historyPage`. On startup or reconnect, the bridge checks `sessions/list` and restores active turns from progress snapshots without replaying history. A retry with `rollback: true` discards uncommitted text and reasoning. Reply pagination reads only the original turn. The bridge still uses `session/history` to recover unresolved approvals.
 
 The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, session_id }` bindings, `watched` session lists, `liveRefresh`, and busy delivery `behavior`. An older file is refused and is not migrated.
 

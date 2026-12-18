@@ -1,20 +1,22 @@
 import { describe, expect, test } from "vitest";
 import type { FeishuPort } from "../server/contracts.js";
-import { notifyFinished } from "../server/notifications.js";
+import { createTurnCards } from "../server/live-replies.js";
+import { createCardBuilders } from "../server/cards.js";
 
 describe("notifyFinished", () => {
-  test("sends a separate completion line", async () => {
+  test("delivers text when the final card cannot be sent", async () => {
     const texts: string[] = [];
     const feishu: FeishuPort = {
       async sendText(_chat, text) {
         texts.push(text);
       },
       async sendCard() {
-        return "om";
+        throw new Error("send failed");
       },
       async updateCard() {},
     };
-    await notifyFinished(feishu, "c", false, "boom");
+    const turns = createTurnCards({ feishu, cards: createCardBuilders() });
+    await turns.onFinished({ chatId: "c", sessionId: "s", turnId: "t", ok: false, text: "boom" });
     expect(texts).toEqual(["回合失败\nboom"]);
   });
 });

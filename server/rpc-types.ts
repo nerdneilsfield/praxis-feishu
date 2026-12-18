@@ -3,14 +3,14 @@
 
 /**
  * Execution state of a supervised bridge process.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "BridgeState".
  */
 export type BridgeState = ("running" | "exited" | "failed")
 /**
  * An operation that opens a turn. The writer gives it a turn id.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TurnOp".
  */
@@ -36,7 +36,7 @@ command: string
 })
 /**
  * An operation the session writer runs without opening a turn.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ControlOp".
  */
@@ -97,7 +97,7 @@ writable_roots?: (string[] | null)
 /**
  * One entry a caller supplies to `SetTodo` or `praxis.todo.set`: a plain
  * text, or an object with optional id and status.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TodoInput".
  */
@@ -119,42 +119,42 @@ export type Mode = ("build" | "plan")
 export type SandboxMode = ("off" | "workspace-write" | "read-only")
 /**
  * Whether the model may ask to run one program outside the sandbox.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "Approval".
  */
 export type Approval = ("on-request" | "never")
 /**
  * Execution state of a session.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionRunState".
  */
 export type SessionRunState = ("running" | "idle")
 /**
  * Project trust state.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TrustStatusKind".
  */
 export type TrustStatusKind = ("trusted" | "untrusted" | "unset" | "changed")
 /**
  * Status of `workspace/diff`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceDiffStatus".
  */
 export type WorkspaceDiffStatus = ("changes" | "clean" | "empty_repository")
 /**
  * How a scheduled prompt repeats.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ScheduleKind".
  */
 export type ScheduleKind = ("at" | "every" | "cron")
 /**
  * Notification payload sent under `session/notification`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionNotification".
  */
@@ -183,6 +183,7 @@ type: "tool_call_started"
 turn_id?: (string | null)
 } | {
 type: "state"
+progress?: (TurnProgress | null)
 caught_up: boolean
 busy: boolean
 turn_id?: (string | null)
@@ -191,7 +192,7 @@ effort?: (string | null)
 })
 /**
  * Notification payload sent under `events/notification`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WatchNotification".
  */
@@ -216,7 +217,7 @@ caught_up: boolean
 })
 /**
  * Notification payload sent under `agent/wait/notification`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentWaitNotification".
  */
@@ -230,7 +231,7 @@ timed_out: boolean
 })
 /**
  * Notification payload sent under `session/ask/notification`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionAskNotification".
  */
@@ -241,7 +242,7 @@ timed_out: boolean
 }
 /**
  * Notification payload sent under `group/wait/notification`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupWaitNotification".
  */
@@ -252,7 +253,7 @@ timed_out: boolean
 }
 /**
  * Application error codes carried in JSON-RPC `-32000` error `data.code`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "RpcErrorCode".
  */
@@ -263,7 +264,7 @@ export interface RpcDocument {
 }
 /**
  * Parameters for `initialize`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InitializeParams".
  */
@@ -273,7 +274,7 @@ build?: (string | null)
 }
 /**
  * Identifying information sent by the client in `initialize`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ClientInfo".
  */
@@ -283,7 +284,7 @@ version: string
 }
 /**
  * Result for `initialize`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InitializeResult".
  */
@@ -298,7 +299,7 @@ pid: number
  * Parameters for `daemon/status`. With an `origin` (a remote bridge) the
  * request needs `read`, and sessions, counts and usage cover only the
  * projects the origin is admitted to.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonStatusParams".
  */
@@ -307,7 +308,7 @@ origin?: (Origin | null)
 }
 /**
  * Origin of a request from an external bridge or timeout.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "Origin".
  */
@@ -317,7 +318,7 @@ user: string
 }
 /**
  * Result for `daemon/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonStatusResult".
  */
@@ -349,7 +350,7 @@ logs?: DaemonLogStats
 /**
  * The daemon process, and the descendants it owns: interpreters, background
  * processes, bridges and MCP servers.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonProcess".
  */
@@ -365,7 +366,7 @@ children: ProcessStats
 }
 /**
  * Memory and CPU time of a set of processes.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ProcessStats".
  */
@@ -378,7 +379,7 @@ cpu_time_ms: number
 /**
  * What the daemon holds right now. For a remote origin the counts cover
  * only the projects it is admitted to.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonCounts".
  */
@@ -405,7 +406,7 @@ subscribers: number
  * Model usage over one time window. `window` is `1h`, `2h`, `5h`, `24h`,
  * `7d`, `31d` or `all`. Events written before `at` existed count only in
  * `all`. `cost_usd` is null when any counted request has no price.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "UsageWindow".
  */
@@ -420,7 +421,7 @@ cost_usd?: (number | null)
 }
 /**
  * An active or subscribed session entry reported by `daemon/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ActiveSessionInfo".
  */
@@ -434,7 +435,7 @@ name?: (string | null)
 }
 /**
  * Runtime status of a configured bridge reported by `daemon/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "BridgeStatusInfo".
  */
@@ -468,7 +469,7 @@ counts: LogLevelCounts
 }
 /**
  * Event counts per log level since daemon start.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "LogLevelCounts".
  */
@@ -481,7 +482,7 @@ trace: number
 }
 /**
  * Log configuration, disk footprint, and event counts reported by `daemon/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonLogStats".
  */
@@ -501,7 +502,7 @@ counts: LogLevelCounts
 }
 /**
  * Empty result object for `daemon/stop`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonStopResult".
  */
@@ -510,7 +511,7 @@ export interface DaemonStopResult {
 }
 /**
  * Parameters for `daemon/logs`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonLogsParams".
  */
@@ -523,7 +524,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `daemon/logs`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DaemonLogsResult".
  */
@@ -534,7 +535,7 @@ lines: string[]
 }
 /**
  * Parameters for `turn/start`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TurnStartParams".
  */
@@ -556,7 +557,7 @@ images?: ImageInput[]
 /**
  * An image sent with a message: `png`, `jpeg`, `gif` or `webp` bytes in
  * base64. The daemon stores it once by content hash.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ImageInput".
  */
@@ -573,7 +574,7 @@ name?: (string | null)
 }
 /**
  * Result for `turn/start`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TurnStartResult".
  */
@@ -591,7 +592,7 @@ duplicate?: (boolean | null)
 }
 /**
  * Parameters for `turn/cancel`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TurnCancelParams".
  */
@@ -602,7 +603,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `turn/cancel`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "TurnCancelResult".
  */
@@ -611,7 +612,7 @@ turn_id: string
 }
 /**
  * Parameters for `inbox/queue`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxQueueParams".
  */
@@ -634,7 +635,7 @@ images?: ImageInput[]
 }
 /**
  * Result for `inbox/queue`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxQueueResult".
  */
@@ -646,7 +647,7 @@ duplicate?: (boolean | null)
 }
 /**
  * Parameters for `inbox/steer`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxSteerParams".
  */
@@ -665,7 +666,7 @@ images?: ImageInput[]
 }
 /**
  * Result for `inbox/steer`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxSteerResult".
  */
@@ -678,7 +679,7 @@ duplicate?: (boolean | null)
 }
 /**
  * Parameters for `inbox/redirect`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxRedirectParams".
  */
@@ -697,7 +698,7 @@ images?: ImageInput[]
 }
 /**
  * Result for `inbox/redirect`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxRedirectResult".
  */
@@ -709,7 +710,7 @@ duplicate?: (boolean | null)
 }
 /**
  * Parameters for `inbox/dismiss`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxDismissParams".
  */
@@ -721,7 +722,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `inbox/dismiss`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "InboxDismissResult".
  */
@@ -730,7 +731,7 @@ seq: number
 }
 /**
  * Parameters for `control/apply`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ControlApplyParams".
  */
@@ -744,7 +745,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `control/apply`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ControlApplyResult".
  */
@@ -753,7 +754,7 @@ report: string
 }
 /**
  * Parameters for `decision/answer`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DecisionAnswerParams".
  */
@@ -770,7 +771,7 @@ origin?: (Origin | null)
 /**
  * The answer to one question of `praxis.ask_user`: the labels of the chosen
  * options, and the text the user typed for "other".
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "QuestionAnswer".
  */
@@ -780,7 +781,7 @@ text?: (string | null)
 }
 /**
  * Result for `decision/answer`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DecisionAnswerResult".
  */
@@ -789,7 +790,7 @@ resolved: boolean
 }
 /**
  * Parameters for `session/create`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionCreateParams".
  */
@@ -803,7 +804,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/create`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionCreateResult".
  */
@@ -818,7 +819,7 @@ name?: (string | null)
 }
 /**
  * Parameters for session-scoped queries and actions.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionIdParams".
  */
@@ -830,7 +831,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/revert`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionRevertResult".
  */
@@ -839,7 +840,7 @@ text: string
 }
 /**
  * Parameters for `session/fork`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionForkParams".
  */
@@ -868,7 +869,7 @@ btw_turns?: BtwTurn[]
 }
 /**
  * One prior Q&A pair of an ephemeral `/btw` side conversation.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "BtwTurn".
  */
@@ -878,7 +879,7 @@ answer: string
 }
 /**
  * Result for `session/fork`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionForkResult".
  */
@@ -888,7 +889,7 @@ session_id: string
 /**
  * Parameters for `session/enqueue`: queue a refine or distill turn behind
  * the active turn of a session.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionEnqueueParams".
  */
@@ -898,7 +899,7 @@ op: TurnOp
 }
 /**
  * Empty acknowledgment result.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "EmptyResult".
  */
@@ -907,7 +908,7 @@ export interface EmptyResult {
 }
 /**
  * Parameters for `session/btw`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionBtwParams".
  */
@@ -922,7 +923,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/btw`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionBtwResult".
  */
@@ -931,7 +932,7 @@ text: string
 }
 /**
  * Parameters for `session/btwCancel`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionBtwCancelParams".
  */
@@ -944,7 +945,7 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `sessions/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionsListParams".
  */
@@ -956,7 +957,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `sessions/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionsListResult".
  */
@@ -965,7 +966,7 @@ sessions: SessionSummary[]
 }
 /**
  * Summary row for a session in `sessions/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionSummary".
  */
@@ -1002,7 +1003,7 @@ limited: boolean
 }
 /**
  * Result for `session/reply`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionReplyResult".
  */
@@ -1012,7 +1013,7 @@ text: string
 }
 /**
  * Result for `session/pending`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionPendingResult".
  */
@@ -1036,7 +1037,7 @@ images?: ImageRef[]
 /**
  * An image a `user_message` event refers to. The bytes are in
  * `<state_dir>/blobs/<sha256>.<ext>`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ImageRef".
  */
@@ -1049,7 +1050,7 @@ name?: (string | null)
 }
 /**
  * Parameters for `session/history`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionHistoryParams".
  */
@@ -1061,7 +1062,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/history`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionHistoryResult".
  */
@@ -1070,7 +1071,7 @@ events: SessionEvent[]
 }
 /**
  * One committed event returned by `session/history`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionEvent".
  */
@@ -1087,8 +1088,44 @@ kind: string
 payload: unknown
 }
 /**
+ * Parameters for `session/historyPage`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionHistoryPageParams".
+ */
+export interface SessionHistoryPageParams {
+session_id: string
+/**
+ * Exclusive sequence bound. Omit to start at the latest event.
+ */
+before?: (number | null)
+limit: number
+/**
+ * Return only completed answers for the reply picker.
+ */
+outline?: boolean
+/**
+ * Restrict the page to this turn's model output and terminal events.
+ */
+turn_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/historyPage`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionHistoryPageResult".
+ */
+export interface SessionHistoryPageResult {
+/**
+ * Oldest first. Use the first sequence as the next page's before bound.
+ */
+events: SessionEvent[]
+has_more: boolean
+}
+/**
  * Parameters for `session/blob`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionBlobParams".
  */
@@ -1103,7 +1140,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/blob`: the image as it was stored.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionBlobResult".
  */
@@ -1113,7 +1150,7 @@ data: string
 }
 /**
  * Parameters for `models/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ModelsListParams".
  */
@@ -1125,7 +1162,7 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `workspace/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceListParams".
  */
@@ -1134,7 +1171,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `workspace/list`: the trusted projects that still exist.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceListResult".
  */
@@ -1143,7 +1180,7 @@ workspaces: string[]
 }
 /**
  * Parameters for `workspace/trust`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceTrustParams".
  */
@@ -1154,7 +1191,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `workspace/trust`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceTrustResult".
  */
@@ -1167,7 +1204,7 @@ root: string
 }
 /**
  * Parameters for `workspace/diff`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceDiffParams".
  */
@@ -1177,7 +1214,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `workspace/diff`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceDiffResult".
  */
@@ -1186,8 +1223,21 @@ diff: string
 status: WorkspaceDiffStatus
 }
 /**
+ * Current HEAD and workspace line counts for `workspace/git`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceGitResult".
+ */
+export interface WorkspaceGitResult {
+branch?: (string | null)
+commit?: (string | null)
+subject?: (string | null)
+added: number
+removed: number
+}
+/**
  * Parameters for `workspace/complete`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceCompleteParams".
  */
@@ -1199,7 +1249,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `workspace/complete`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceCompleteResult".
  */
@@ -1208,7 +1258,7 @@ entries: string[]
 }
 /**
  * Parameters for `config/show`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ConfigShowParams".
  */
@@ -1222,7 +1272,7 @@ origin?: (Origin | null)
 }
 /**
  * Client environment overrides forwarded for `config/show`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ConfigEnvParams".
  */
@@ -1240,7 +1290,7 @@ log_stdout?: (string | null)
 }
 /**
  * Parameters for `skills/list` and `mcp/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "WorkspaceConfigParams".
  */
@@ -1251,7 +1301,7 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `doctor/run`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "DoctorRunParams".
  */
@@ -1263,7 +1313,7 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `auth/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AuthStatusParams".
  */
@@ -1273,7 +1323,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `auth/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AuthStatusResult".
  */
@@ -1282,7 +1332,7 @@ providers: AuthProviderStatus[]
 }
 /**
  * One provider entry returned by `auth/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AuthProviderStatus".
  */
@@ -1295,7 +1345,7 @@ accounts?: AuthAccountStatus[]
 }
 /**
  * One saved account under a provider in `auth/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AuthAccountStatus".
  */
@@ -1306,7 +1356,7 @@ account_id?: (string | null)
 }
 /**
  * Parameters for `session/resolve`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionResolveParams".
  */
@@ -1316,7 +1366,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/resolve`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionResolveResult".
  */
@@ -1325,7 +1375,7 @@ session_id: string
 }
 /**
  * Parameters for `session/name`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionNameParams".
  */
@@ -1336,7 +1386,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/name`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionNameResult".
  */
@@ -1345,7 +1395,7 @@ name: string
 }
 /**
  * Result for `session/discard`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionDiscardResult".
  */
@@ -1357,7 +1407,7 @@ discarded: boolean
 }
 /**
  * Parameters for `session/watches`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionWatchesParams".
  */
@@ -1367,7 +1417,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `session/watches`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionWatchesResult".
  */
@@ -1376,7 +1426,7 @@ watches: SessionWatchInfo[]
 }
 /**
  * One watch entry returned by `session/watches`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionWatchInfo".
  */
@@ -1389,7 +1439,7 @@ once: boolean
 }
 /**
  * Parameters for `session/unwatch`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionUnwatchParams".
  */
@@ -1401,7 +1451,7 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `agent/spawn`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentSpawnParams".
  */
@@ -1413,6 +1463,9 @@ name?: (string | null)
 model?: (string | null)
 effort?: (string | null)
 detach?: (boolean | null)
+/**
+ * Omit for an automatic reminder only if the result is unread.
+ */
 notify?: (boolean | null)
 /**
  * Create `state/worktrees/<id>` on branch `praxis/<name>`, or the nickname.
@@ -1425,7 +1478,7 @@ group?: (string | null)
 }
 /**
  * Result for `agent/spawn`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentSpawnResult".
  */
@@ -1434,7 +1487,7 @@ session_id: string
 }
 /**
  * Parameters for `session/worktreeRemove`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionWorktreeRemoveParams".
  */
@@ -1445,7 +1498,7 @@ origin?: (Origin | null)
 }
 /**
  * Caller-scoped parameters for `agent/list` and `session/peers`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentCallerParams".
  */
@@ -1454,7 +1507,7 @@ session_id: string
 }
 /**
  * Result for `agent/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentListResult".
  */
@@ -1463,7 +1516,7 @@ agents: unknown[]
 }
 /**
  * Caller-and-target parameters for agent/session host requests.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentTargetParams".
  */
@@ -1473,7 +1526,7 @@ target: string
 }
 /**
  * Result for `agent/status`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentStatusResult".
  */
@@ -1482,7 +1535,7 @@ agent: unknown
 }
 /**
  * Parameters for `agent/send` and `session/send`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentSendParams".
  */
@@ -1495,7 +1548,7 @@ notify?: (boolean | null)
 }
 /**
  * Result for `agent/send` and `session/send`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentSendResult".
  */
@@ -1505,7 +1558,7 @@ duplicate?: (boolean | null)
 }
 /**
  * Result for `session/peers`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionPeersResult".
  */
@@ -1514,7 +1567,7 @@ sessions: unknown[]
 }
 /**
  * Result for `session/peerStatus`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionPeerStatusResult".
  */
@@ -1522,8 +1575,24 @@ export interface SessionPeerStatusResult {
 session: unknown
 }
 /**
+ * Parameters for `session/peerHistory`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PeerHistoryParams".
+ */
+export interface PeerHistoryParams {
+session_id: string
+target: string
+after?: (number | null)
+before?: (number | null)
+limit: number
+calls: boolean
+turn_id?: (string | null)
+full?: boolean
+}
+/**
  * Parameters for `session/questionReply`. The caller must be the asked session.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionQuestionReplyParams".
  */
@@ -1534,7 +1603,7 @@ text: string
 }
 /**
  * Parameters for `group/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupListParams".
  */
@@ -1543,7 +1612,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `group/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupListResult".
  */
@@ -1552,7 +1621,7 @@ groups: GroupInfo[]
 }
 /**
  * One group in `group/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupInfo".
  */
@@ -1564,7 +1633,7 @@ members: number
 /**
  * Parameters for `group/get`, `group/members` and `group/cancel`.
  * `session_id` is the caller. The CLI sends an empty caller.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupNameParams".
  */
@@ -1575,7 +1644,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `group/get`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupGetResult".
  */
@@ -1585,7 +1654,7 @@ creator: string
 }
 /**
  * Parameters for `group/add`. `session` is the session being added.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupAddParams".
  */
@@ -1597,7 +1666,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `group/members`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupMembersResult".
  */
@@ -1606,7 +1675,7 @@ members: unknown[]
 }
 /**
  * Parameters for `group/send`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupSendParams".
  */
@@ -1621,7 +1690,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `group/send`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupSendResult".
  */
@@ -1630,7 +1699,7 @@ sent: GroupSent[]
 }
 /**
  * One delivery from `group/send`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupSent".
  */
@@ -1641,7 +1710,7 @@ duplicate?: (boolean | null)
 }
 /**
  * Result for `group/cancel`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupCancelResult".
  */
@@ -1650,7 +1719,7 @@ cancelled: string[]
 }
 /**
  * Parameters for `session/peerControl`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionPeerControlParams".
  */
@@ -1661,7 +1730,7 @@ control: ControlOp
 }
 /**
  * Parameters for `session/watch`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionWatchParams".
  */
@@ -1674,7 +1743,7 @@ once?: (boolean | null)
 }
 /**
  * Result for `session/watch`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionWatchResult".
  */
@@ -1683,7 +1752,7 @@ watch_id: string
 }
 /**
  * Parameters for `schedule/add`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ScheduleAddParams".
  */
@@ -1703,7 +1772,7 @@ origin?: (Origin | null)
 }
 /**
  * One scheduled task returned by `schedule/add` and `schedule/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ScheduleInfo".
  */
@@ -1725,7 +1794,7 @@ created_at: number
 }
 /**
  * Parameters for `schedule/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ScheduleListParams".
  */
@@ -1739,7 +1808,7 @@ origin?: (Origin | null)
 }
 /**
  * Result for `schedule/list`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ScheduleListResult".
  */
@@ -1748,7 +1817,7 @@ schedules: ScheduleInfo[]
 }
 /**
  * Parameters for `schedule/remove`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ScheduleRemoveParams".
  */
@@ -1762,18 +1831,40 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `session/subscribe`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionSubscribeParams".
  */
 export interface SessionSubscribeParams {
+/**
+ * Skip historical events and begin with a snapshot followed by live changes.
+ */
+snapshot_only?: boolean
 session_id: string
 after: number
 origin?: (Origin | null)
 }
 /**
+ * In-flight output as of the subscription boundary, including the uncommitted suffix.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TurnProgress".
+ */
+export interface TurnProgress {
+task?: (string | null)
+turn_id: string
+started_at: number
+phase: string
+text: string
+reasoning: string
+calls: number
+tool?: (string | null)
+command?: (string | null)
+execution_id?: (string | null)
+}
+/**
  * Parameters for `events/watch`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "EventsWatchParams".
  */
@@ -1784,7 +1875,7 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `agent/wait`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "AgentWaitParams".
  */
@@ -1796,7 +1887,7 @@ timeout?: (number | null)
 }
 /**
  * Parameters for `session/ask`. `timeout` is milliseconds.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionAskParams".
  */
@@ -1808,7 +1899,7 @@ timeout?: (number | null)
 }
 /**
  * Parameters for `group/wait`. `timeout` is milliseconds.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "GroupWaitParams".
  */
@@ -1821,7 +1912,7 @@ origin?: (Origin | null)
 }
 /**
  * Parameters for `agent/events` and `session/events`.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "PeerEventsParams".
  */
@@ -1832,7 +1923,7 @@ after?: (number | null)
 }
 /**
  * Structured error `data` payload for `-32000` business errors.
- * 
+ *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "RpcErrorData".
  */

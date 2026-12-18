@@ -118,7 +118,7 @@ function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
   };
 }
 
-async function setup(handlers?: Record<string, (params: unknown) => unknown>) {
+async function setup(handlers?: Record<string, (params: unknown) => unknown>, reconnect?: () => Promise<RpcClient>) {
   const rpc = fakeRpc(handlers);
   const feishu = recordingFeishu();
   const store = memoryStore();
@@ -126,6 +126,7 @@ async function setup(handlers?: Record<string, (params: unknown) => unknown>) {
     ownerOpenId: "ou_owner",
     store,
     rpc: rpc.client,
+    reconnect, reconnectDelayMs: 10,
     feishu: feishu.port,
     cards: createCardBuilders(),
     version: "0",
@@ -145,6 +146,95 @@ async function waitFor(pred: () => boolean): Promise<void> {
 }
 
 describe("session", () => {
+  test("help opens settings, returns home and reopens settings on the same message", async () => {
+    const { session, feishu } = await setup();
+    const click = (page: "settings" | "home") => session.handleCardAction({
+      messageId: "om_help", chatId: "oc", action: { action: "open_help", page },
+    });
+    const first = await click("settings");
+    expect(first.card?.type).toBe("raw");
+    expect(JSON.stringify(first.card?.data)).toContain("返回帮助");
+    const home = await click("home");
+    expect(JSON.stringify(home.card?.data)).toContain("命令说明");
+    const next = await click("settings");
+    expect(JSON.stringify(next.card?.data)).toContain('"kind":"permissions"');
+    expect(next.card?.data).not.toEqual(first.card?.data);
+    expect(feishu.updates).toEqual([]);
+    expect(feishu.cards).toEqual([]);
+  });
+
+  test("restores current tool progress, ignores old turns and protects a stale queue", async () => {
+    const second = fakeRpc({
+      "sessions/list": () => ({ sessions: [
+        { session_id: "sess-1", workspace: "/tmp/ws", state: "running", turn_id: "turn-1" },
+      ] }),
+    });
+    const { session, rpc, feishu } = await setup({}, async () => second.client);
+    await session.handleText({ messageId: "om_1", chatId: "oc", text: "start" });
+    const send = (seq: number, kind: string, payload: unknown, turn_id = "turn-1") =>
+      rpc.emitSession("sess-1", { type: "event", turn_id, seq, kind, payload });
+    expect(rpc.calls.find(c => c.method === "session/subscribe")?.params).toEqual({
+      session_id: "sess-1", after: 0, snapshot_only: true, origin,
+    });
+    const emit = (note: object) => rpc.emitSession("sess-1", { turn_id: "turn-1", ...note });
+    const progress = {
+      task: "跑回归", phase: "executing", tool: "shell", command: "cargo test", calls: 1,
+      started_at: Date.now() - 60_000, text: "文🌟撤回", reasoning: "思撤回",
+    };
+    emit({ type: "state", caught_up: true, busy: true, progress });
+    send(1, "execution_started", {command:"old"}, "turn-old");
+    const refresh = async () => {
+      await session.handleCardAction({messageId:"m",chatId:"oc",action:{action:"reply_refresh",turnId:"turn-1",sessionId:"sess-1"}});
+      return JSON.stringify(feishu.updates.at(-1)?.card);
+    };
+    expect(await refresh()).toContain("正在运行 shell: cargo test · 1 次工具调用");
+    send(4, "execution_finished", {execution_id:"c1", tool:"shell", command:"cargo test", exit_code:2, duration_ms:42});
+    expect(await refresh()).toContain("失败 · exit 2");
+    send(5, "model_retry", {rollback:true, text_bytes:7, reasoning_bytes:3});
+    emit({type:"delta", delta:"新"});
+    emit({type:"reasoning_delta", delta:"路"});
+    send(6, "model_retry", {rollback:false});
+    const updated = await refresh();
+    expect(updated).toContain("文🌟新");
+    expect(updated).toContain("思路");
+    expect(updated).not.toContain("撤回");
+    rpc.disconnect();
+    await waitFor(() => second.calls.some(c => c.method === "session/subscribe"));
+    second.emitSession("sess-1", {
+      type: "state", caught_up: true, busy: true, turn_id: "turn-1",
+      progress: {...progress, text:"恢复", reasoning:"新思路", calls:3},
+    });
+    second.emitSession("sess-1", {type:"delta", delta:"后续"});
+    const restored = await refresh();
+    expect(restored).toContain("恢复后续");
+    expect(restored).toContain("任务 · 跑回归");
+    expect(feishu.updates.at(-1)?.messageId).toBe("om_1");
+    expect(restored).toContain("3 次工具调用");
+    expect(restored).not.toContain("文🌟");
+    expect(feishu.cards).toHaveLength(1);
+    const result = await session.handleCardAction({messageId:"q",chatId:"oc",action:{action:"clear_queue",sessionId:"other"}});
+    expect(result.toast.type).toBe("warning");
+    expect(rpc.calls.some((c) => c.method === "inbox/dismiss")).toBe(false);
+    await session.close();
+  });
+
+  test("long reply pages use the original session and turn", async () => {
+    const { session, rpc } = await setup({
+      "session/historyPage": (params) => (params as {before?:number}).before === 8
+        ? {has_more:false, events:[{seq:3, kind:"model_output", payload:[{reasoning_content:["早"]}]}]}
+        : {has_more:true, events:[
+          {seq:8, kind:"model_output", payload:[{reasoning_content:["晚"]}]},
+          {seq:9, kind:"turn_finished", turn_id:"t1", payload:{text:"首".repeat(3499)+"🌟最后一段"}},
+        ]},
+    });
+    const result = await session.handleCardAction({messageId:"m",chatId:"oc",action:{action:"reply_page",sessionId:"other",turnId:"t1",page:1}});
+    expect(rpc.calls.at(-1)?.params).toMatchObject({session_id:"other",turn_id:"t1",before:8,limit:10,origin});
+    const page = JSON.stringify(result.card?.data);
+    expect(page).toContain("🌟最后一段");
+    expect(page).toContain("上一页");
+    expect(page).toContain("早晚");
+  });
+
   test("starts a turn with the feishu message id and origin", async () => {
     const { rpc, session } = await setup();
     await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });
@@ -188,7 +278,8 @@ describe("session", () => {
       kind: "turn_finished",
       payload: { text: "done" },
     });
-    await waitFor(() => feishu.texts.some((text) => text.includes("回合结束")));
+    await waitFor(() => JSON.stringify(feishu.updates).includes("done"));
+    expect(feishu.texts).not.toContain("回合结束\ndone");
     await session.handleText({ messageId: "om_3", chatId: "oc", text: "/steer later" });
     const steer = rpc.calls.find((call) => call.method === "inbox/steer");
     expect(steer?.params).toMatchObject({ text: "later", client_msg_id: "om_3", origin });
@@ -520,7 +611,7 @@ describe("session", () => {
     });
     expect(switched.toast.content).toBe("已切换到 ws-two");
     expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws-two", session_id: null });
-    expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("已切换到 ws-two");
+    expect(JSON.stringify(switched.card?.data)).toContain("已切换到 ws-two");
 
     await session.handleText({ messageId: "om_3", chatId: "oc", text: "second" });
     const nextTurn = rpc.calls.filter((call) => call.method === "turn/start").at(-1)?.params;
@@ -571,6 +662,19 @@ describe("session", () => {
     };
     const text = (ctx: Awaited<ReturnType<typeof bound>>) => JSON.stringify(ctx.feishu.cards.at(-1));
 
+    test("help opens model and permissions choices without applying changes", async () => {
+      const ctx = await bound();
+      for (const kind of ["model", "permissions"] as const) {
+        const result = await ctx.session.handleCardAction({
+          messageId: "om_help", chatId: "oc", action: { action: "open_control", kind },
+        });
+        const card = JSON.stringify(result.card?.data);
+        expect(card).toContain('"kind":"' + kind + '"');
+        expect(card).toContain("返回帮助");
+      }
+      expect(ctx.rpc.calls.some((call) => call.method === "control/apply")).toBe(false);
+    });
+
     test("slicing and filter helpers", () => {
       expect(pageOf([1, 2, 3, 4, 5], 2, 2)).toEqual({ items: [5], page: 2, pages: 3 });
       expect(pageOf([1, 2, 3], 2, 9).page).toBe(1);
@@ -590,13 +694,13 @@ describe("session", () => {
       expect(first).not.toContain('"value":"m09"');
       expect(ctx.rpc.calls.find((c) => c.method === "models/list")?.params).toEqual({ workspace: "/tmp/ws", origin });
 
-      await ctx.session.handleCardAction({
+      const modelPage = await ctx.session.handleCardAction({
         messageId: "om_card",
         chatId: "oc",
         action: { action: "model_page", page: 2, filter: "" },
       });
-      expect(ctx.feishu.updates.at(-1)?.messageId).toBe("om_card");
-      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).toContain("第 3/3 页");
+      expect(ctx.feishu.updates).toEqual([]);
+      expect(JSON.stringify(modelPage.card?.data)).toContain("第 3/3 页");
     });
 
     test("/model <text> filters, an exact id sets directly", async () => {
@@ -1170,7 +1274,7 @@ describe("session", () => {
       expect(ctx.store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws-b", session_id: "sess-run-2" });
       expect(ctx.rpc.calls.some((c) => c.method === "session/subscribe")).toBe(true);
       expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("praxis · beta · 进行中");
-      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).toContain("进行中（已接管实时进展）");
+      expect(JSON.stringify(res.card?.data)).toContain("进行中（已接管实时进展）");
 
       // /new creates a new session in the bound workspace and binds to it.
       await ctx.session.handleText({ messageId: "om_2", chatId: "oc", text: "/new" });
@@ -1213,7 +1317,7 @@ describe("session", () => {
       const st = JSON.stringify(ctx.feishu.cards.at(-1));
       expect(st).toContain("praxis · 当前会话状态");
       expect(st).toContain("自动 (auto) · 网络 · GPU · +1目录");
-      expect(st).toContain("12,000 / 100,000");
+      expect(st).toContain("12K / 100K");
       expect(st).toContain("ship it");
     });
 
@@ -1232,7 +1336,11 @@ describe("session", () => {
       ];
       const dismissed: number[] = [];
       const ctx = await setup({
-        "session/history": () => ({ events }),
+        "session/historyPage": (params) => {
+          const {before, limit} = params as {before?:number; limit:number};
+          const older = events.filter(e => before === undefined || e.seq < before);
+          return { events: older.slice(-limit), has_more: older.length > limit };
+        },
         "session/pending": () => ({ session_id: "sess-1", pending }),
         "inbox/dismiss": (p) => {
           const { seq } = p as { seq: number };
@@ -1256,14 +1364,14 @@ describe("session", () => {
       await ctx.session.handleText({ messageId: "om_q", chatId: "oc", text: "/queue" });
       expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("first queued");
 
-      await ctx.session.handleCardAction({
+      const queue = await ctx.session.handleCardAction({
         messageId: "om_q_card",
         chatId: "oc",
         action: { action: "dismiss_inbox", sessionId: "sess-1", seq: 21 },
       });
       expect(dismissed).toEqual([21]);
-      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).not.toContain("first queued");
-      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).toContain("second queued");
+      expect(JSON.stringify(queue.card?.data)).not.toContain("first queued");
+      expect(JSON.stringify(queue.card?.data)).toContain("second queued");
 
       await ctx.session.handleText({ messageId: "om_qc", chatId: "oc", text: "/queue clear" });
       expect(dismissed).toEqual([21, 22]);
@@ -1519,12 +1627,12 @@ describe("session", () => {
       finished = true;
       ctx.rpc.emit({ type: "event", session_id: "sess-run", workspace: "/tmp/ws", project: "/tmp/ws", seq: 2, cursor: 2, turn_id: "t-live", kind: "turn_finished", payload: { text: "done" } });
       await waitFor(() => ctx.store.state.cursor >= 2);
-      await ctx.session.handleCardAction({
+      const selection = await ctx.session.handleCardAction({
         messageId: "om_sel",
         chatId: "oc",
         action: { action: "select_session", sessionId: "sess-run", workspace: "/tmp/ws" },
       });
-      expect(JSON.stringify(ctx.feishu.updates.at(-1)?.card)).not.toContain("进行中（已接管实时进展）");
+      expect(JSON.stringify(selection.card?.data)).not.toContain("进行中（已接管实时进展）");
       await ctx.session.handleText({ messageId: "om_next", chatId: "oc", text: "after finish" });
       expect(ctx.rpc.calls.some((c) => c.method === "turn/start")).toBe(true);
     });
@@ -1584,7 +1692,7 @@ describe("session", () => {
       });
       await ctx.session.handleText({ messageId: "om_0", chatId: "oc", text: "hi" });
       await ctx.session.handleText({ messageId: "om_st", chatId: "oc", text: "/status" });
-      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("累计用量：2 次 · 输入 1,500 · 输出 300 · 费用 $0.0123");
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("累计用量：2 次 · 输入 1.5K · 输出 300 · 费用 $0.0123");
 
       ctx.rpc.emit({
         type: "event",

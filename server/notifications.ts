@@ -1,7 +1,7 @@
 import type { FeishuPort } from "./contracts.js";
 import { excerpt } from "./history.js";
 
-/** 回合结束后另发一条文字，不靠轮询判断结束。 */
+/** 仅在最终卡片写入失败时用文字交付结果。 */
 export async function notifyFinished(
   feishu: FeishuPort,
   chatId: string,

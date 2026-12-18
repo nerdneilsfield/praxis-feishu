@@ -66,7 +66,16 @@ export interface FeishuPort {
 
 export type ReplyStatus = "running" | "done" | "failed";
 
+export type { TurnProgress } from "./rpc-types.js";
+
 export interface ReplyMeta {
+  task?: string;
+  sessionId?: string;
+  turnId?: string;
+  page?: number;
+  outlineBefore?: number;
+  elapsedMs?: number;
+  calls?: number;
   label?: string;
   activity?: string;
 }
@@ -75,7 +84,7 @@ export interface CardBuilders {
   reply(
     text: string,
     status: ReplyStatus,
-    running?: { sessionId: string; turnId: string; live: boolean; at: number },
+    running?: { sessionId: string; turnId: string; live: boolean },
     reasoning?: string,
     meta?: ReplyMeta,
   ): FeishuCard;
@@ -88,6 +97,7 @@ export interface CardBuilders {
     diff: string;
     questions?: DecisionQuestion[];
   }): FeishuCard;
+  settingsDone(text: string): FeishuCard;
   decisionDone(title: string, text: string): FeishuCard;
   workspacePicker(input: {
     workspaces: string[];
@@ -132,6 +142,7 @@ export interface CardBuilders {
     usage?: SessionUsageInfo;
     pendingCount?: number;
   }): FeishuCard;
+  outline(sessionId: string, rows: { seq: number; turnId: string; text: string }[], before?: number, older?: number): FeishuCard;
   history(input: {
     sessionId: string;
     title?: string | null;
@@ -147,7 +158,7 @@ export interface CardBuilders {
     sessionId?: string;
     permissions: SessionPermissions;
   }): FeishuCard;
-  help(): FeishuCard;
+  help(page?: HelpPage): FeishuCard;
   status(input: DaemonStatusResult, show?: SessionShow): FeishuCard;
   /** 模型 / 模式 / effort / 权限 / 排队行为 的选择卡：每个选项一个按钮，当前项为主按钮。 */
   choice(input: {
@@ -232,14 +243,21 @@ export interface DecisionQuestion {
   multi: boolean;
 }
 
+export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools";
+
 export type CardAction =
+  | { action: "open_help"; page: HelpPage }
+  | { action: "open_workspace" }
+  | { action: "open_control"; kind: ControlKind }
   | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean }
   | { action: "cancel"; sessionId: string; turnId: string }
+  | { action: "reply_page"; sessionId: string; turnId: string; page: number; outlineBefore?: number }
+  | { action: "open_outline"; sessionId?: string; beforeSeq?: number }
   | { action: "reply_refresh"; turnId: string; sessionId?: string }
   | { action: "reply_live"; live: boolean }
   | { action: "select_workspace"; workspace: string }
   | { action: "select_session"; sessionId: string; workspace: string }
-  | { action: "toggle_watch"; sessionId: string; workspace?: string }
+  | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string }
   | { action: "new_session"; workspace: string }
   | { action: "sessions_page"; page: number; workspace?: string }
   | { action: "open_sessions"; workspace?: string }
@@ -270,7 +288,7 @@ export interface IncomingCardAction {
 
 export type ToastType = "success" | "info" | "error" | "warning" | "loading";
 
-export type CardResponse = { toast: { type: ToastType; content: string } };
+export type CardResponse = { card?: { type: "raw"; data: FeishuCard }; toast: { type: ToastType; content: string } };
 
 export interface BridgeConfig {
   feishuAppId: string;

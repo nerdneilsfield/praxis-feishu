@@ -75,8 +75,36 @@ const status: DaemonStatusResult = {
 };
 
 describe("cards", () => {
+  test("redrawn navigation, refresh and form callbacks differ within the SDK's first 128 characters", () => {
+    const render = () => [
+      cards.help(), cards.help("settings"),
+      cards.reply("hello", "running", { sessionId: "s".repeat(150), turnId: "t", live: false }),
+      cards.decision({
+        sessionId: "s", decisionId: "d", kind: "question", summary: "", paths: [], diff: "",
+        questions: [{ question: "为什么？", header: "", multi: false }],
+      }),
+    ];
+    const keys = () => {
+      const values: string[] = [];
+      JSON.stringify(render(), (_key, node) => {
+        if (node?.type === "callback") {
+          expect(Object.keys(node.value)[0]).toBe("revision");
+          values.push(JSON.stringify(node.value).slice(0, 128));
+        }
+        return node;
+      });
+      return values;
+    };
+    const first = keys();
+    expect(first.some((key) => key.includes('"accepted":true'))).toBe(true);
+    expect(first.some((key) => key.includes("reply_refresh"))).toBe(true);
+    expect(new Set([...first, ...keys()]).size).toBe(first.length * 2);
+    expect(json(cards.help())).toContain('"tag":"column_set"');
+    expect(json(cards.help())).not.toContain("/permissions");
+  });
+
   test("reply card is schema 2.0 and puts cancel in behaviors", () => {
-    const card = cards.reply("hello", "running", { sessionId: "s", turnId: "t", live: true, at: 1 });
+    const card = cards.reply("hello", "running", { sessionId: "s", turnId: "t", live: true });
     expect(card["schema"]).toBe("2.0");
     const text = json(card);
     expect(text).toContain("hello");
@@ -112,8 +140,8 @@ describe("cards", () => {
     expect(text).toContain("当前");
     expect(text).toContain('"action":"select_workspace"');
     expect(json(cards.workspaceSwitched("/work/alpha"))).toContain("已切换到 alpha");
-    expect(json(cards.help())).toContain("/workspace");
-    expect(json(cards.help())).toContain("/status");
+    expect(json(cards.help("sessions"))).toContain("/workspace");
+    expect(json(cards.help("tools"))).toContain("/status");
   });
 
   test("status card shows process line, counts and usage table", () => {
@@ -139,8 +167,8 @@ describe("cards", () => {
     expect(text).toContain("计划任务 2");
     expect(text).toContain("订阅 3");
     expect(text).toContain("| 窗口 | 请求 | Token | 费用 |");
-    expect(text).toContain("| 1h | 2 | 1,500 | $0.1234 |");
-    expect(text).toContain("| all | 3 | 2,000 | — |");
+    expect(text).toContain("| 1h | 2 | 1.5K | $0.1234 |");
+    expect(text).toContain("| all | 3 | 2K | — |");
   });
 
   test("reply card adds a collapsed collapsible_panel before body only when reasoning is present", () => {

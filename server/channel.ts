@@ -31,6 +31,7 @@ const FAILED_RESPONSE: CardResponse = {
 
 // value 里的 seq 等多余字段会被 zod 默认 strip，只留下契约字段。
 // 卡片 value 只接受这几种动作。别的字段一律按无效动作拒绝。
+const controlKind = z.enum(["model", "mode", "effort", "permissions", "behavior"]);
 const cardActionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("decide"),
@@ -43,23 +44,28 @@ const cardActionSchema = z.discriminatedUnion("action", [
     sessionId: z.string().min(1),
     turnId: z.string().min(1),
   }),
+  z.object({ action: z.literal("reply_page"), outlineBefore: z.number().int().nonnegative().optional(), sessionId: z.string().min(1), turnId: z.string().min(1), page: z.number().int().nonnegative() }),
   z.object({ action: z.literal("reply_refresh"), turnId: z.string().min(1), sessionId: z.string().min(1).optional() }),
   z.object({ action: z.literal("reply_live"), live: z.boolean() }),
   z.object({ action: z.literal("select_workspace"), workspace: z.string().min(1) }),
   z.object({ action: z.literal("select_session"), sessionId: z.string().min(1), workspace: z.string().min(1) }),
-  z.object({ action: z.literal("toggle_watch"), sessionId: z.string().min(1), workspace: z.string().min(1).optional() }),
+  z.object({ action: z.literal("toggle_watch"), page: z.number().int().min(0).optional(), sessionId: z.string().min(1), workspace: z.string().min(1).optional() }),
   z.object({ action: z.literal("new_session"), workspace: z.string().min(1) }),
   z.object({ action: z.literal("sessions_page"), page: z.number().int().min(0), workspace: z.string().min(1).optional() }),
   z.object({ action: z.literal("open_sessions"), workspace: z.string().min(1).optional() }),
   z.object({ action: z.literal("open_overview") }),
+  z.object({ action: z.literal("open_help"), page: z.enum(["home", "sessions", "turns", "settings", "tools"]) }),
+  z.object({ action: z.literal("open_workspace") }),
+  z.object({ action: z.literal("open_control"), kind: controlKind }),
   z.object({ action: z.literal("open_status") }),
+  z.object({ action: z.literal("open_outline"), sessionId: z.string().min(1).optional(), beforeSeq: z.number().int().nonnegative().optional() }),
   z.object({ action: z.literal("open_history"), beforeSeq: z.number().int().nonnegative().optional() }),
   z.object({ action: z.literal("open_queue") }),
   z.object({ action: z.literal("dismiss_inbox"), sessionId: z.string().min(1), seq: z.number().int().nonnegative() }),
   z.object({ action: z.literal("clear_queue"), sessionId: z.string().min(1) }),
   z.object({ action: z.literal("toggle_auto_grant"), sessionId: z.string().min(1).optional(), field: z.enum(["network", "gpu"]), value: z.boolean() }),
   z.object({ action: z.literal("model_page"), sessionId: z.string().min(1).optional(), page: z.number().int().min(0), filter: z.string() }),
-  z.object({ action: z.literal("set_control"), sessionId: z.string().min(1).optional(), kind: z.enum(["model", "mode", "effort", "permissions", "behavior"]), value: z.string().min(1) }),
+  z.object({ action: z.literal("set_control"), sessionId: z.string().min(1).optional(), kind: controlKind, value: z.string().min(1) }),
 ]);
 
 export function createFeishuChannel(
@@ -170,13 +176,17 @@ export function createFeishuChannel(
       action: parsed.data,
       ...(evt.action.formValue ? { formValue: evt.action.formValue } : {}),
     };
-    return withMessageLog(evt.messageId, () => raceWithLoading(session.handleCardAction(incoming), evt.messageId));
+    return withMessageLog(evt.messageId, () => raceWithLoading(session.handleCardAction(incoming), evt.messageId, evt.chatId));
   }
 
   // start() 先赋值再注册回调。
   let session: SessionController;
 
-  function raceWithLoading(pending: Promise<CardResponse>, messageId: string): Promise<CardResponse> {
+  // 用户已在同卡导航时，不用超时操作的迟到结果覆盖新页面。
+  const deferred = new Map<string, Promise<CardResponse>>();
+
+  function raceWithLoading(pending: Promise<CardResponse>, messageId: string, chatId: string): Promise<CardResponse> {
+    deferred.delete(messageId);
     // safe 永不 reject：session 抛错记为失败 toast；超时后后台继续，不取消。
     const safe = pending.then(
       (res) => res,
@@ -190,6 +200,14 @@ export function createFeishuChannel(
       timer = setTimeout(() => {
         logInfo("feishu.card.action.timeout", { messageId, timeoutMs: CARD_ACTION_TIMEOUT_MS });
         resolve(LOADING_RESPONSE);
+        // 只有超时分支负责 PATCH。正常回调直接携带 raw 卡片。
+        deferred.set(messageId, safe);
+        void safe.then(async ({ card, toast }) => {
+          if (deferred.get(messageId) !== safe) return;
+          deferred.delete(messageId);
+          if (card) await port.updateCard(messageId, card.data);
+          else if (toast.type === "error" || toast.type === "warning") await port.sendText(chatId, toast.content);
+        }).catch((err: unknown) => logError("feishu.card.deferred.failed", err, { messageId }));
       }, CARD_ACTION_TIMEOUT_MS);
     });
     return Promise.race([safe, timeout]).then((res) => {
