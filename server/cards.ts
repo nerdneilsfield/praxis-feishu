@@ -4,6 +4,7 @@ import type {
   CardBuilders,
   DecisionQuestion,
   FeishuCard,
+  HelpPage,
   ReplyStatus,
   SessionPermissions,
   SessionShow,
@@ -56,8 +57,10 @@ function sessionBadge(session: SessionSummary): string {
   return parts.join(" · ");
 }
 
-function menuCard(title: string, template: string, elements: FeishuCard[]): FeishuCard {
-  return card(title, template, [...elements, button("返回帮助", { action: "open_help", page: "home" })]);
+function menuCard(title: string, template: string, elements: FeishuCard[], category?: HelpPage): FeishuCard {
+  if (category) elements.push(button("返回分类", { action: "open_help", page: category }));
+  elements.push(button("返回帮助", { action: "open_help", page: "home" }));
+  return card(title, template, elements);
 }
 
 // 飞书 Card JSON 2.0。按钮值放在 behaviors，不放顶层 value。
@@ -307,7 +310,7 @@ function statusCard(input: DaemonStatusResult, show?: SessionShow): FeishuCard {
       return `| ${row.window} | ${row.requests} | ${statusTokens(tokens)} | ${cost} |`;
     }),
   ];
-  return menuCard("praxis · 状态", "blue", [md(lines.join("\n"))]);
+  return menuCard("praxis · 状态", "blue", [md(lines.join("\n"))], "tools");
 }
 
 export function createCardBuilders(): CardBuilders {
@@ -396,7 +399,7 @@ export function createCardBuilders(): CardBuilders {
           ));
         }
       }
-      return menuCard("praxis · 选择工作区", "grey", elements);
+      return menuCard("praxis · 选择工作区", "grey", elements, "sessions");
     },
 
     workspaceSwitched(workspace) {
@@ -404,7 +407,7 @@ export function createCardBuilders(): CardBuilders {
         md(`已切换到 ${workspaceName(workspace)}\n\`${workspace}\``),
         button("在此工作区新建会话", { action: "new_session", workspace }, "primary"),
         button("查看全部会话", { action: "open_sessions", workspace }),
-      ]);
+      ], "sessions");
     },
 
     sessionPicker(input) {
@@ -465,7 +468,7 @@ export function createCardBuilders(): CardBuilders {
         page: input.page,
         ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
       }));
-      return menuCard("praxis · 选择会话", "grey", elements);
+      return menuCard("praxis · 选择会话", "grey", elements, "sessions");
     },
 
     sessionSwitched(input) {
@@ -480,7 +483,7 @@ export function createCardBuilders(): CardBuilders {
         button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId: input.sessionId, workspace: input.workspace }),
         button("待交付队列", { action: "open_queue", sessionId: input.sessionId }),
         button("切换会话", { action: "open_sessions" }),
-      ]);
+      ], "sessions");
     },
 
     overview(input) {
@@ -533,7 +536,7 @@ export function createCardBuilders(): CardBuilders {
       }
       elements.push(button("刷新总览", { action: "open_overview" }, "primary"));
       elements.push(button("全部会话", { action: "open_sessions" }));
-      return menuCard("praxis · 总览", template, elements);
+      return menuCard("praxis · 总览", template, elements, "tools");
     },
 
     sessionStatus(input) {
@@ -577,17 +580,18 @@ export function createCardBuilders(): CardBuilders {
         button("模型与权限", { action: "open_help", page: "settings" }),
         button("忙时行为", { action: "open_control", kind: "behavior" }),
         button("刷新", { action: "open_status", sessionId }),
-      ]);
+      ], "tools");
     },
 
     outline(sessionId, rows, before, older) {
       const elements = rows.map(row => button(`#${row.seq}  ${excerpt(row.text.replace(/\s+/g, " "), 36)}`, {
         action: "reply_page", sessionId, turnId: row.turnId, page: 0, outlineBefore: before ?? 0,
       }));
+      elements.unshift(md(`会话 \`${sessionId.slice(0, 8)}\` · ${before ? "#" + before + " 之前" : "最新回复"}`));
       if (!rows.length) elements.push(md("暂无已完成的回复"));
       if (older) elements.push(button("更早回复", { action: "open_outline", sessionId, beforeSeq: older }, "primary"));
       if (before) elements.push(button("回到最新", { action: "open_outline", sessionId }));
-      return menuCard("praxis · 回复目录", "grey", elements);
+      return menuCard("praxis · 回复目录", "grey", elements, "turns");
     },
 
     history(input) {
@@ -615,7 +619,7 @@ export function createCardBuilders(): CardBuilders {
       elements.push(button("回复目录", { action: "open_outline", sessionId: input.sessionId }));
       elements.push(button("回到最新", { action: "open_history", sessionId: input.sessionId }));
       elements.push(button("当前状态", { action: "open_status", sessionId: input.sessionId }));
-      return menuCard("praxis · 会话历史", "grey", elements);
+      return menuCard("praxis · 会话历史", "grey", elements, "turns");
     },
 
     queue(input) {
@@ -634,7 +638,7 @@ export function createCardBuilders(): CardBuilders {
         elements.push(button("清空全部", { action: "clear_queue", sessionId: input.sessionId }, "danger"));
       }
       elements.push(button("刷新队列", { action: "open_queue", sessionId: input.sessionId }));
-      return menuCard("praxis · 待交付队列", "grey", elements);
+      return menuCard("praxis · 待交付队列", "grey", elements, "turns");
     },
 
     permissions(input) {
@@ -673,7 +677,7 @@ export function createCardBuilders(): CardBuilders {
         gpuOn ? "primary" : "default",
       ));
       elements.push(md("需指定额外可写目录请发送文本命令：\n`/permissions auto --network --gpu --writable /data/dir`"));
-      return menuCard("praxis · 权限设置", "grey", elements);
+      return menuCard("praxis · 权限设置", "grey", elements, "settings");
     },
 
     status(input, show) {
@@ -697,10 +701,20 @@ export function createCardBuilders(): CardBuilders {
         if (pager.page > 0) elements.push(button("上一页", { action: "model_page", ...sid, page: pager.page - 1, filter: pager.filter }));
         if (pager.page < pager.pages - 1) elements.push(button("下一页", { action: "model_page", ...sid, page: pager.page + 1, filter: pager.filter }));
       }
-      return menuCard(input.title, "grey", elements);
+      return menuCard(input.title, "grey", elements, input.kind === "behavior" ? "turns" : "settings");
     },
 
-    help(page = "home") {
+    navigationError(message) {
+      return menuCard("praxis · 无法打开页面", "orange", [{ tag: "div", text: plain(excerpt(message, 500)) }]);
+    },
+
+    help(page = "home", context) {
+      const sessionId = context?.binding?.session_id ?? undefined;
+      const workspace = context?.binding?.workspace;
+      const summary = {
+        tag: "div",
+        text: plain(`会话 ${sessionId?.slice(0, 8) ?? "未选择"} · 待决定 ${context?.pending ?? 0}\n工作区 ${workspace ?? "未选择"}`),
+      };
       const groups = {
         sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
         turns: ["消息与回合", "`/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
@@ -715,33 +729,34 @@ export function createCardBuilders(): CardBuilders {
             button("工作区", { action: "open_workspace" }),
           ],
           turns: () => [
-            button("回复目录", { action: "open_outline" }),
-            button("历史记录", { action: "open_history" }),
-            button("待交付队列", { action: "open_queue" }),
+            button("回复目录", { action: "open_outline", sessionId }),
+            button("历史记录", { action: "open_history", sessionId }),
+            button("待交付队列", { action: "open_queue", sessionId }),
             button("忙时行为", { action: "open_control", kind: "behavior" }),
           ],
           settings: () => [
-            button("模型", { action: "open_control", kind: "model" }),
-            button("权限", { action: "open_control", kind: "permissions" }),
-            button("模式", { action: "open_control", kind: "mode" }),
-            button("推理强度", { action: "open_control", kind: "effort" }),
+            button("模型", { action: "open_control", kind: "model", sessionId }),
+            button("权限", { action: "open_control", kind: "permissions", sessionId }),
+            button("模式", { action: "open_control", kind: "mode", sessionId }),
+            button("推理强度", { action: "open_control", kind: "effort", sessionId }),
           ],
           tools: () => [
             button("总览", { action: "open_overview" }),
-            button("当前状态", { action: "open_status" }),
+            button("当前状态", { action: "open_status", sessionId }),
           ],
         };
-        return menuCard("praxis · " + title, "grey", [md(description), ...actions[page]()]);
+        return menuCard("praxis · " + title, "grey", [summary, md(description), ...actions[page]()]);
       }
       return card("praxis · 帮助", "grey", [
+        summary,
         md("直接发文字或图片开始回合，忙时默认排队。用 `//` 原样发送斜杠命令。"),
         button("全部会话", { action: "open_sessions" }, "primary"),
         button("工作区", { action: "open_workspace" }),
         button("总览", { action: "open_overview" }),
-        button("当前状态", { action: "open_status" }),
-        button("回复目录", { action: "open_outline" }),
-        button("历史记录", { action: "open_history" }),
-        button("待交付队列", { action: "open_queue" }),
+        button("当前状态", { action: "open_status", sessionId }),
+        button("回复目录", { action: "open_outline", sessionId }),
+        button("历史记录", { action: "open_history", sessionId }),
+        button("待交付队列", { action: "open_queue", sessionId }),
         md("**命令说明**"),
         ...Object.entries(groups).map(([page, [label]]) => button(label, { action: "open_help", page })),
       ]);

@@ -158,7 +158,8 @@ export interface CardBuilders {
     sessionId: string;
     permissions: SessionPermissions;
   }): FeishuCard;
-  help(page?: HelpPage): FeishuCard;
+  help(page?: HelpPage, context?: { binding?: ChatBinding; pending: number }): FeishuCard;
+  navigationError(message: string): FeishuCard;
   status(input: DaemonStatusResult, show?: SessionShow): FeishuCard;
   /** 模型 / 模式 / effort / 权限 / 排队行为 的选择卡：每个选项一个按钮，当前项为主按钮。 */
   choice(input: {
@@ -248,7 +249,7 @@ export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools";
 export type CardAction =
   | { action: "open_help"; page: HelpPage }
   | { action: "open_workspace" }
-  | { action: "open_control"; kind: ControlKind }
+  | { action: "open_control"; kind: ControlKind; sessionId?: string }
   | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean }
   | { action: "cancel"; sessionId: string; turnId: string }
   | { action: "reply_page"; sessionId: string; turnId: string; page: number; outlineBefore?: number }

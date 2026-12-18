@@ -10,6 +10,7 @@ import type {
   DecisionQuestion,
   FeishuCard,
   FeishuPort,
+  HelpPage,
   HistoryItem,
   IncomingCardAction,
   IncomingText,
@@ -841,6 +842,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
   };
 
+  const helpCard = (chatId: string, page: HelpPage = "home") => {
+    const binding = state.sessions[chatId];
+    const pending = [...decisions.values()].filter(d => d.sessionId === binding?.session_id && !d.result).length;
+    return deps.cards.help(page, { binding, pending });
+  };
+
   const handleText = (incoming: IncomingText): Promise<void> => lock(incoming.chatId, async () => {
     if (!started) throw new Error("bridge is not started");
     const command = parseCommand(incoming.text);
@@ -849,7 +856,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const images = incoming.images ?? [];
     try {
       if (command.kind === "help") {
-        await deps.feishu.sendCard(incoming.chatId, deps.cards.help());
+        await deps.feishu.sendCard(incoming.chatId, helpCard(incoming.chatId));
         return;
       }
       if (!connected) {
@@ -1298,15 +1305,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const action: CardAction = incoming.action;
     const open = action.action === "decide" ? decisions.get(decisionKey(action.sessionId, action.decisionId)) : undefined;
     const kind = open?.kind ?? "write";
+    const failure = (content: string): CardResponse => ({
+      toast: { type: "error", content },
+      ...(action.action.startsWith("open_") || action.action === "select_session"
+        ? { card: { type: "raw", data: deps.cards.navigationError(content) } } : {}),
+    });
     try {
-      if (action.action === "open_help") return render(deps.cards.help(action.page), "帮助", "info");
+      if (action.action === "open_help") return render(helpCard(incoming.chatId, action.page), "帮助", "info");
       if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live" && action.action !== "select_workspace") {
-        return { toast: { type: "error", content: disconnectedMessage(false) } };
-      }
-      if (action.action === "open_outline") {
-        const id = action.sessionId ?? state.sessions[incoming.chatId]?.session_id;
-        if (!id) return { toast: { type: "info", content: "先用 /sessions 选择一个会话。" } };
-        return render(await outlineCard(id, action.beforeSeq), "回复目录", "info");
+        return failure(disconnectedMessage(false));
       }
       if (action.action === "reply_page") {
         const pages: SessionEvent[][] = [];
@@ -1359,11 +1366,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return render(deps.cards.workspaceSwitched(action.workspace), `已切换到 ${workspaceName(action.workspace)}`);
       }
       if (action.action === "select_session") {
-        await setBinding(incoming.chatId, action.workspace, action.sessionId);
+        const previous = state.sessions[incoming.chatId];
         const [show, sessions] = await Promise.all([
-          sessionShow(action.sessionId, action.workspace).catch(() => null),
+          sessionShow(action.sessionId, action.workspace),
           listSessions(action.workspace).catch(() => [] as SessionSummary[]),
         ]);
+        if (previous !== state.sessions[incoming.chatId]) return failure("会话已切换，请重新选择。");
+        await setBinding(incoming.chatId, action.workspace, action.sessionId);
         const summary = sessions.find((s) => s.session_id === action.sessionId);
         const runningTurn = busy.get(action.sessionId)
           ?? (summary?.state === "running" ? summary.turn_id ?? null : null)
@@ -1419,7 +1428,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return render(await overviewCard(incoming.chatId), "已刷新总览");
       }
       const current = state.sessions[incoming.chatId];
-      if ((action.action === "open_status" || action.action === "open_queue") && action.sessionId && action.sessionId !== current?.session_id) {
+      if ((action.action === "open_status" || action.action === "open_queue" || action.action === "open_control")
+        && action.sessionId && action.sessionId !== current?.session_id) {
         return render(await sessionPickerCard(incoming.chatId, null, 0, "会话已切换，请重新选择。"), "会话已切换", "info");
       }
       if (action.action === "open_status") {
@@ -1431,15 +1441,17 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_control" && current?.session_id) {
         return render(await choiceCard(action.kind, current.session_id, current.workspace), "选择设置", "info");
       }
-      if (action.action === "open_history") {
+      if (action.action === "open_history" || action.action === "open_outline") {
         const id = action.sessionId ?? (action.beforeSeq === undefined ? current?.session_id : null);
-        if (id) return render(await historyCard(incoming.chatId, id, action.beforeSeq), "已加载历史");
+        if (id) return action.action === "open_outline"
+          ? render(await outlineCard(id, action.beforeSeq), "回复目录", "info")
+          : render(await historyCard(incoming.chatId, id, action.beforeSeq), "已加载历史");
       }
-      if (action.action === "open_control" || action.action === "open_history" || (action.action === "open_queue" && !current?.session_id)) {
-        return render(await sessionPickerCard(incoming.chatId, null, 0, "请先选择或新建会话。"), "请选择会话", "info");
-      }
-      if (action.action === "open_queue") {
+      if (action.action === "open_queue" && current?.session_id) {
         return render(await queueCard(incoming.chatId), "已刷新队列");
+      }
+      if (action.action === "open_control" || action.action === "open_history" || action.action === "open_outline" || action.action === "open_queue") {
+        return render(await sessionPickerCard(incoming.chatId, null, 0, "请先选择或新建会话。"), "请选择会话", "info");
       }
       if ((action.action === "dismiss_inbox" || action.action === "clear_queue") && current?.session_id !== action.sessionId) {
         return { toast: { type: "warning", content: "会话已切换，请重新打开队列" } };
@@ -1531,7 +1543,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return { toast: { type: "info", content: "已经有人回答了" } };
       }
       logError("session.card.failed", err, { messageId: incoming.messageId });
-      return { toast: { type: "error", content: err instanceof Error ? err.message : "处理失败" } };
+      return failure(err instanceof Error ? err.message : "处理失败");
     }
   };
 

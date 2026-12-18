@@ -169,6 +169,29 @@ describe("session", () => {
     expect(feishu.cards).toEqual([]);
   });
 
+  test("help destinations stay readable without a session or a connection", async () => {
+    const { session, rpc } = await setup({
+      "daemon/status": () => { throw new Error("status unavailable"); },
+      "session/show": () => { throw new Error("session missing"); },
+    });
+    const click = (action: CardAction) => session.handleCardAction({ messageId: "help", chatId: "oc", action });
+    const home = await click({ action: "open_help", page: "home" });
+    for (const action of actions(home.card?.data)) {
+      const result = await click(action);
+      expect(result.card?.data, action.action).toBeDefined();
+      if (action.action === "open_outline") expect(JSON.stringify(result.card?.data)).toContain("选择会话");
+      if (action.action === "open_status") expect(JSON.stringify(result.card?.data)).toContain("status unavailable");
+    }
+    const stale = await click({ action: "select_session", workspace: "/tmp/ws", sessionId: "missing" });
+    expect(stale.toast.type).toBe("error");
+    expect(JSON.stringify((await click({ action: "open_help", page: "home" })).card?.data)).not.toContain("missing");
+    rpc.disconnect();
+    const offline = await click({ action: "open_history" });
+    expect(JSON.stringify(offline.card?.data)).toContain("连接已断开");
+    expect(actions(offline.card?.data)).toContainEqual(expect.objectContaining({ action: "open_help" }));
+    await session.close();
+  });
+
   test("restores current tool progress, ignores old turns and protects a stale queue", async () => {
     const second = fakeRpc({
       "sessions/list": () => ({ sessions: [
@@ -359,6 +382,10 @@ describe("session", () => {
     });
     await waitFor(() => feishu.cards.some((card) => JSON.stringify(card).includes("dec-1")));
     expect(JSON.stringify(feishu.cards.at(-1))).toContain("dec-1");
+    const help = async () => JSON.stringify((await session.handleCardAction({
+      chatId: "oc", messageId: "help", action: { action: "open_help", page: "home" },
+    })).card?.data);
+    expect(await help()).toContain("会话 sess-1 · 待决定 1");
     const response = await session.handleCardAction({
       messageId: "om_card",
       chatId: "oc",
@@ -366,6 +393,7 @@ describe("session", () => {
     });
     expect(response.toast.content).toBe("已经有人回答了");
     expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("已经有人回答了");
+    expect(await help()).toContain("待决定 0");
   });
 
   test("an escalate decision shows the program and allows it", async () => {

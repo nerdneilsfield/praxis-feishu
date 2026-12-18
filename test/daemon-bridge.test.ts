@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
 import { daemonSocketPath, startBridge } from "../index.server.js";
-import type { BridgeConfig, FeishuChannel, FeishuPort, SessionController } from "../server/contracts.js";
+import type { BridgeConfig, CardAction, FeishuChannel, FeishuPort, SessionController } from "../server/contracts.js";
 import { createFileStore } from "../server/store.js";
 import { openPraxisLink } from "../server/herdr.js";
 import { initializeRpc } from "../server/rpc.js";
@@ -180,6 +180,22 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
 
     await session.handleText({ messageId: "om_1", chatId: "oc_dm", text: "hello" });
     await waitFor("finished card", () => [...sent, ...updated].some((item) => JSON.stringify(item).includes("stub answer")));
+
+    const click = (action: CardAction) => session.handleCardAction({ messageId: "om_help", chatId: "oc_dm", action });
+    const help = await click({ action: "open_help", page: "home" });
+    for (const entry of callbackValues(help.card?.data)) {
+      const result = await click(entry as CardAction);
+      expect(result.card?.data, String(entry.action)).toBeDefined();
+      expect(result.toast.type, String(entry.action)).not.toBe("error");
+      if (entry.action === "open_help") {
+        for (const child of callbackValues(result.card?.data).filter(a => a.action !== "open_help")) {
+          const detail = await click(child as CardAction);
+          expect(callbackValues(detail.card?.data), JSON.stringify(child)).toContainEqual(
+            expect.objectContaining({ action: "open_help", page: entry.page }),
+          );
+        }
+      }
+    }
 
     const page = await session.handleCardAction({
       messageId: "om_history",

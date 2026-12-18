@@ -56,7 +56,7 @@ const cardActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("open_overview") }),
   z.object({ action: z.literal("open_help"), page: z.enum(["home", "sessions", "turns", "settings", "tools"]) }),
   z.object({ action: z.literal("open_workspace") }),
-  z.object({ action: z.literal("open_control"), kind: controlKind }),
+  z.object({ action: z.literal("open_control"), kind: controlKind, sessionId: z.string().min(1).optional() }),
   z.object({ action: z.literal("open_status"), sessionId: z.string().min(1).optional() }),
   z.object({ action: z.literal("open_outline"), sessionId: z.string().min(1).optional(), beforeSeq: z.number().int().nonnegative().optional() }),
   z.object({ action: z.literal("open_history"), sessionId: z.string().min(1).optional(), beforeSeq: z.number().int().nonnegative().optional() }),
