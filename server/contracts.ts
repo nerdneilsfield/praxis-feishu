@@ -89,6 +89,8 @@ export interface CardBuilders {
     reasoning?: string,
     meta?: ReplyMeta,
   ): FeishuCard;
+  panel(panel: import("./rpc-types.js").UiPanelInfo): FeishuCard;
+  table(title: string, columns: string[], rows: unknown[][]): FeishuCard;
   decision(input: {
     sessionId: string;
     decisionId: string;
@@ -244,13 +246,22 @@ export interface ModelsListResult {
 export interface DecisionQuestion {
   question: string;
   header?: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{ label: string; value?: string; description?: string }>;
+  fields?: Array<{
+    name: string;
+    label: string;
+    type: "text" | "number" | "select";
+    default?: string | number;
+    required?: boolean;
+    options?: DecisionQuestion["options"];
+  }>;
   multi: boolean;
 }
 
 export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools";
 
 export type CardAction =
+  | { action: "panel_action"; sessionId: string; panelId: string; panelRevision: number; name: string }
   | { action: "open_artifacts"; sessionId: string; page: number }
   | { action: "download_artifact"; sessionId: string; ref: string }
   | { action: "preview_fork"; sessionId: string; turnId: string; boundary: "before" | "after" }

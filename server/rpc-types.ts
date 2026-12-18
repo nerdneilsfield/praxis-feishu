@@ -893,15 +893,20 @@ answers?: (QuestionAnswer[] | null)
 origin?: (Origin | null)
 }
 /**
- * The answer to one question of `praxis.ask_user`: the labels of the chosen
- * options, and the text the user typed for "other".
+ * The answer to one question of `praxis.ask_user` / `praxis.ui.select` / `praxis.ui.form`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "QuestionAnswer".
  */
 export interface QuestionAnswer {
-choices: string[]
+choices?: string[]
 text?: (string | null)
+/**
+ * Keyed field values when answering a `type: "form"` question.
+ */
+values?: ({
+[k: string]: unknown
+} | null)
 }
 /**
  * Result for `decision/answer`.
@@ -1126,6 +1131,21 @@ unattended: number
  * The unattended cap was hit and has not been cleared.
  */
 limited: boolean
+}
+/**
+ * Parameters for session-scoped queries and actions.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionDiffParams".
+ */
+export interface SessionDiffParams {
+session_id: string
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+from_turn: string
+to_turn?: (string | null)
+path?: (string | null)
 }
 /**
  * Result for `session/reply`.
@@ -1749,6 +1769,7 @@ session: unknown
  * via the `definition` "PeerHistoryParams".
  */
 export interface PeerHistoryParams {
+diff?: (TurnRange | null)
 session_id: string
 target: string
 after?: (number | null)
@@ -1766,6 +1787,15 @@ full?: boolean
  * Bridge requests may only read completed call previews.
  */
 origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TurnRange".
+ */
+export interface TurnRange {
+from_turn: string
+to_turn?: (string | null)
+path?: (string | null)
 }
 /**
  * A page of archived output from one execution_finished event.
@@ -2249,6 +2279,54 @@ data: string
 nextOffset: number
 eof: boolean
 capped: boolean
+}
+/**
+ * Parameters for `ui/panels`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "UiPanelsParams".
+ */
+export interface UiPanelsParams {
+session_id: string
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `ui/panels`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "UiPanelsResult".
+ */
+export interface UiPanelsResult {
+panels: UiPanelInfo[]
+}
+/**
+ * Latest persisted state of a `praxis.ui.panel`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "UiPanelInfo".
+ */
+export interface UiPanelInfo {
+id: string
+session_id: string
+turn_id: string
+key?: (string | null)
+title: string
+body: string
+actions?: UiAction[]
+revision: number
+updated_at: number
+}
+/**
+ * Stable action button attached to a `ui_panel`. Labels are display text only.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "UiAction".
+ */
+export interface UiAction {
+name: string
+label: string
+kind?: (string | null)
 }
 /**
  * Parameters for `session/subscribe`.

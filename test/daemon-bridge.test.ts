@@ -272,10 +272,21 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       "import asyncio",
       "await asyncio.sleep(1.5)", // Keep progress visible past the one-second card update interval.
       'await praxis.notify("bridge-notice", level="warn")',
+      'await praxis.ui.table(["metric","score"], [["B",60]], title="Metrics")',
+      'panel = await praxis.ui.panel("Results", body="first", actions=[{"name":"retry","label":"Retry"}])',
+      'async def refresh():',
+      '    await asyncio.sleep(0.4)',
+      '    await panel.update(body="second", actions=[{"name":"details","label":"查看","kind":"view"}])',
+      'refreshing = asyncio.create_task(refresh())',
       "print(await praxis.ask_user([",
-      '  {"question": "Pick one", "options": [{"label": "A", "description": "first"}, {"label": "B"}]},',
-      '  {"question": "Say it"}',
+      '  {"question": "Pick one", "options": [{"label": "A", "description": "first"}, {"label": "B","value":"stable-b"}]},',
+      '  {"question": "Say it"},',
+      '  {"type":"form","question":"Edit","fields":[',
+      '    {"name":"score","label":"Score","type":"number","default":50},',
+      '    {"name":"region","label":"地区","type":"select","options":[{"label":"北","value":"north"}],"default":"north"},',
+      '    {"name":"title","label":"标题","type":"text","required":True}]},',
       "]))",
+      "await refreshing",
     ].join("\n");
     const call = event({
       type: "response.completed",
@@ -369,6 +380,25 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     const value = callbackValues(decision).find((item) => item.accepted === true && item.decisionId);
     expect(value?.decisionId).toBeTruthy();
 
+    expect(opened).toContain('"value":"stable-b"');
+    expect(opened).toContain('"default_value":"50"');
+    expect(opened).toContain('"initial_option":"north"');
+    const table = sent.find(item => JSON.stringify(item).includes("Metrics"));
+    expect(JSON.stringify(table)).toContain('"c1":"60"');
+    const panelIndex = sent.filter(item => item.card).findIndex(item => JSON.stringify(item).includes("Results"));
+    const panel = sent.filter(item => item.card)[panelIndex]?.card;
+    await waitFor("panel update during form entry", () => updated.some(item => JSON.stringify(item.card).includes("second")));
+    const refreshed = updated.find(item => item.messageId === `om_card_${panelIndex + 1}` && JSON.stringify(item.card).includes("second"));
+    expect(refreshed).toBeDefined();
+    const stale = await session.handleCardAction({
+      messageId: refreshed!.messageId, chatId: "oc_dm", action: callbackValues(panel)[0] as CardAction,
+    });
+    expect(stale.toast.content).toContain("失效");
+    const detail = await session.handleCardAction({
+      messageId: refreshed!.messageId, chatId: "oc_dm", action: callbackValues(refreshed!.card)[0] as CardAction,
+    });
+    expect(detail.toast.content).toBe("已打开详情");
+    expect(sent.at(-1)?.text).toBe("Results\nsecond");
     const answered = await session.handleCardAction({
       messageId: "om_ask_card",
       chatId: "oc_dm",
@@ -378,11 +408,18 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
         decisionId: String(value?.decisionId),
         accepted: true,
       },
-      formValue: { q0: "B", q0t: "note", q1t: "hello" },
+      formValue: { q0: "stable-b", q0t: "note", q1t: "hello", q2f0: "60", q2f1: "north", q2f2: "记录" },
     });
     expect(answered.toast.content).toBe("已回答");
     await waitFor("model saw the answer", () => stub.bodies.some((body) => body.includes("hello") && body.includes("note")));
     await waitFor("finished card", () => [...sent, ...updated].some((item) => JSON.stringify(item).includes("answered ok")));
+    expect(stub.bodies.at(-1)).toContain("'choices': ['stable-b']");
+    expect(stub.bodies.at(-1)).toContain("'values': {'score': 60, 'region': 'north', 'title': '记录'}");
+    const repeated = await session.handleCardAction({
+      messageId: "om_ask_card", chatId: "oc_dm", action: value as CardAction,
+      formValue: { q0: "A", q2f2: "重复" },
+    });
+    expect(repeated.toast.content).toContain("已经有人回答");
     expect(updated.some((item) => JSON.stringify(item.card).includes("已回答"))).toBe(true);
     expect(updated.some(item => JSON.stringify(item.card).includes("处理中 1/2"))).toBe(true);
     expect(sent.filter(item => item.text?.includes("warn · bridge-notice"))).toHaveLength(1);

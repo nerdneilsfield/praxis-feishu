@@ -184,7 +184,20 @@ function questionCard(input: {
       lines.push(option.description ? `- ${option.label} — ${option.description}` : `- ${option.label}`);
     }
     fields.push(md(lines.join("\n")));
-    if (options.length > 0) {
+    if (item.fields) {
+      item.fields.forEach((field, i) => {
+        const base = { name: `q${index}f${i}`, required: field.required, width: "fill" };
+        const initial = field.default == null ? undefined : String(field.default);
+        fields.push(md(field.label));
+        if (field.type === "select") {
+          fields.push({ ...base, tag: "select_static", initial_option: initial, placeholder: plain("请选择"),
+            options: field.options?.map(o => ({ text: plain(o.label), value: o.value ?? o.label })) });
+        } else {
+          fields.push({ ...base, tag: "input", default_value: initial,
+            placeholder: plain(field.type === "number" ? "请输入数值" : "请输入") });
+        }
+      });
+    } else if (options.length > 0) {
       fields.push({
         tag: item.multi ? "multi_select_static" : "select_static",
         name: `q${index}`,
@@ -192,7 +205,7 @@ function questionCard(input: {
         width: "fill",
         options: options.map((option) => ({
           text: plain(option.label),
-          value: option.label,
+          value: option.value ?? option.label,
         })),
       });
       fields.push({
@@ -349,7 +362,7 @@ export function createCardBuilders(): CardBuilders {
       if (status === "running") {
         if (meta?.task) elements.push({ tag: "div", text: plain("任务 · " + meta.task) });
         const progress = [meta?.activity || "等待模型响应"];
-        if (meta?.calls) progress.push(`${meta.calls} 次工具调用`);
+        if (meta?.calls !== undefined) progress.push(`${meta.calls} 次工具调用`);
         if (meta?.elapsedMs !== undefined) progress.push(statusDuration(meta.elapsedMs));
         elements.push(md(`> ${progress.join(" · ")}`));
       }
@@ -388,6 +401,24 @@ export function createCardBuilders(): CardBuilders {
       }
       const title = meta?.label ? `praxis · ${meta.label} · ${STATUS_LABEL[status]}` : STATUS_TITLE[status];
       return card(title, STATUS_TEMPLATE[status], elements);
+    },
+
+    table(title, columns, rows) {
+      return card(title || "praxis · 表格", "grey", [{
+        tag: "table", page_size: 5,
+        columns: columns.map((display_name, i) => ({ name: "c" + i, display_name, data_type: "text" })),
+        rows: rows.map(row => Object.fromEntries(row.map((cell, i) => ["c" + i, String(cell ?? "")]))),
+      }]);
+    },
+
+    panel(panel) {
+      const elements = [md(`会话 \`${panel.session_id.slice(0, 8)}\` · ${panel.turn_id} · v${panel.revision}`)];
+      if (panel.body) elements.push(md(excerpt(panel.body, CARD_TEXT_LIMIT)));
+      for (const action of panel.actions ?? []) {
+        elements.push(button(action.label, { action: "panel_action", sessionId: panel.session_id,
+          panelId: panel.id, panelRevision: panel.revision, name: action.name }));
+      }
+      return card(panel.title, "blue", elements);
     },
 
     decision(input) {
@@ -625,7 +656,7 @@ export function createCardBuilders(): CardBuilders {
       }
       if (page) elements.push(button("上一页", { action: "open_artifacts", sessionId, page: page - 1 }));
       if ((page + 1) * 8 < files.length) elements.push(button("下一页", { action: "open_artifacts", sessionId, page: page + 1 }));
-      return card("praxis · 产物清单", "grey", elements);
+      return menuCard("praxis · 产物清单", "grey", elements, "turns");
     },
 
     forkPreview(sessionId, turnId, boundary, question) {
@@ -780,6 +811,10 @@ export function createCardBuilders(): CardBuilders {
         tag: "div",
         text: plain(`会话 ${sessionId?.slice(0, 8) ?? "未选择"} · 待决定 ${context?.pending ?? 0}\n工作区 ${workspace ?? "未选择"}`),
       };
+      const taskLinks = sessionId ? [
+        button("持久任务", { action: "open_jobs", sessionId, page: 0 }),
+        button("产物清单", { action: "open_artifacts", sessionId, page: 0 }),
+      ] : [];
       const groups = {
         sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
         turns: ["消息与回合", "`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
@@ -794,7 +829,7 @@ export function createCardBuilders(): CardBuilders {
             button("工作区", { action: "open_workspace" }),
           ],
           turns: () => [
-            ...(sessionId ? [button("持久任务", { action: "open_jobs", sessionId, page: 0 })] : []),
+            ...taskLinks,
             button("回复目录", { action: "open_outline", sessionId }),
             button("历史记录", { action: "open_history", sessionId }),
             button("待交付队列", { action: "open_queue", sessionId }),
@@ -823,6 +858,7 @@ export function createCardBuilders(): CardBuilders {
         button("回复目录", { action: "open_outline", sessionId }),
         button("历史记录", { action: "open_history", sessionId }),
         button("待交付队列", { action: "open_queue", sessionId }),
+        ...taskLinks,
         md("**命令说明**"),
         ...Object.entries(groups).map(([page, [label]]) => button(label, { action: "open_help", page })),
       ]);

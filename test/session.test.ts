@@ -296,6 +296,25 @@ describe("session", () => {
     await session.close();
   });
 
+  test("panel follow-up uses the original session and stable action after switching chats", async () => {
+    const panel = { session_id: "sess-1", turn_id: "turn-1", id: "p1", title: "结果", body: "完成",
+      revision: 2, actions: [{ name: "again", label: "再试一次" }] };
+    const { rpc, session, store } = await setup({
+      "ui/panels": () => ({ panels: [panel] }),
+      "inbox/queue": () => ({ seq: 7, turn_id: "turn-2" }),
+    });
+    const click = (action: CardAction) => session.handleCardAction({ chatId: "oc", messageId: "om_panel", action });
+    await click({ action: "select_session", sessionId: "sess-b", workspace: "/tmp/ws" });
+    const action = actions(createCardBuilders().panel({ ...panel, updated_at: 1 }))[0]!;
+    expect((await click(action)).toast.type).toBe("success");
+    expect(rpc.calls.find(c => c.method === "inbox/queue")?.params).toMatchObject({
+      session_id: "sess-1", origin,
+      text: JSON.stringify({ panel_id: "p1", turn_id: "turn-1", revision: 2, action: "again" }),
+    });
+    expect(store.state.sessions.oc?.session_id).toBe("sess-b");
+    await session.close();
+  });
+
   test("long reply pages use the original session and turn", async () => {
     const { session, rpc } = await setup({
       "session/historyPage": (params) => (params as {before?:number}).before === 8

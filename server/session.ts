@@ -47,6 +47,8 @@ import type {
   ModelsListParams,
   Origin,
   QuestionAnswer,
+  UiPanelInfo,
+  UiPanelsResult,
   SessionCreateParams,
   SessionCreateResult,
   SessionEvent,
@@ -105,6 +107,7 @@ export interface SessionDeps {
 }
 
 interface DecisionCard {
+  turnId: string;
   sessionId: string;
   result?: string;
   messageId: string;
@@ -123,6 +126,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   }
 
   const busy = new Map<string, string>();
+  const panelMessages = new Map<string, string>();
   const decisions = new Map<string, DecisionCard>();
   const decisionKey = (sessionId: string, decisionId: string) => `${sessionId}\0${decisionId}`;
   const early = new Map<string, WatchEvent[]>();
@@ -548,6 +552,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           else if (note.type === "reasoning_delta") turns.onReasoningDelta(sessionId, turnId, note.delta);
           else if (note.type === "tool_call_started") turns.onActivity(sessionId, turnId, "正在调用工具…");
           else if (note.type === "event") {
+            if (note.kind === "ui_table") {
+              const { title, columns, rows } = note.payload as { title: string; columns: string[]; rows: unknown[][] };
+              const chatId = chatsForSession(sessionId)[0];
+              if (chatId) void deps.feishu.sendCard(chatId, deps.cards.table(title, columns, rows))
+                .catch(err => logError("table.send.failed", err));
+            }
             const activity = activityFromEvent(note.kind, note.payload);
             if (activity) turns.onActivity(sessionId, turnId, activity, note);
           }
@@ -573,7 +583,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     ]);
   };
 
-  const sendDecisionCard = async (chatId: string, sessionId: string, payload: unknown): Promise<void> => {
+  const sendDecisionCard = async (chatId: string, sessionId: string, turnId: string, payload: unknown): Promise<void> => {
     const decisionId = payloadString(payload, "decision_id");
     const key = decisionKey(sessionId, decisionId);
     if (!decisionId || decisions.has(key)) return;
@@ -588,7 +598,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       diff: payloadString(payload, "diff"),
       questions,
     }));
-    decisions.set(key, { sessionId, messageId, kind, questions });
+    decisions.set(key, { sessionId, turnId, messageId, kind, questions });
   };
 
   const syncPendingDecisions = async (chatId: string, sessionId: string): Promise<void> => {
@@ -598,15 +608,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       origin,
     } satisfies SessionHistoryParams).catch(() => null);
     const events = Array.isArray(hist?.events) ? hist.events : [];
-    const pending = new Map<string, unknown>();
+    const pending = new Map<string, SessionEvent>();
     for (const ev of events) {
       const decisionId = payloadString(ev.payload, "decision_id");
       if (!decisionId) continue;
-      if (ev.kind === "decision_opened") pending.set(decisionId, ev.payload);
+      if (ev.kind === "decision_opened") pending.set(decisionId, ev);
       else if (ev.kind === "decision_resolved") pending.delete(decisionId);
     }
-    for (const payload of pending.values()) {
-      await sendDecisionCard(chatId, sessionId, payload);
+    for (const ev of pending.values()) {
+      await sendDecisionCard(chatId, sessionId, ev.turn_id, ev.payload);
     }
   };
 
@@ -642,6 +652,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const primaryChatId = targets[0];
     if (!primaryChatId) return;
     const sessionId = note.session_id;
+    if (note.kind === "ui_panel") {
+      const panel = note.payload as UiPanelInfo;
+      const key = sessionId + "\0" + panel.id;
+      const messageId = panelMessages.get(key);
+      const card = deps.cards.panel(panel);
+      if (messageId) await deps.feishu.updateCard(messageId, card);
+      else panelMessages.set(key, await deps.feishu.sendCard(primaryChatId, card));
+      return;
+    }
     if (note.kind === "session_notice") {
       const level = payloadString(note.payload, "level");
       await tell(primaryChatId, sessionLabel(sessionId) + " · " + level + " · " + payloadString(note.payload, "text"));
@@ -685,7 +704,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       return;
     }
     if (note.kind === "decision_opened") {
-      await sendDecisionCard(primaryChatId, sessionId, note.payload);
+      await sendDecisionCard(primaryChatId, sessionId, note.turn_id, note.payload);
       return;
     }
     if (note.kind === "decision_resolved") {
@@ -1337,6 +1356,32 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_help") return render(helpCard(incoming.chatId, action.page), "帮助", "info");
       if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live" && action.action !== "select_workspace") {
         return failure(disconnectedMessage(false));
+      }
+      if (action.action === "panel_action") {
+        const { panels } = await rpc.call<UiPanelsResult>("ui/panels", { session_id: action.sessionId, origin });
+        const panel = panels.find(p => p.id === action.panelId && p.session_id === action.sessionId);
+        const control = panel?.actions?.find(a => a.name === action.name);
+        if (!panel || panel.revision !== action.panelRevision || !control) return failure("面板按钮已失效，请使用最新面板");
+        if (control.kind === "view") {
+          await tell(incoming.chatId, panel.title + "\n" + panel.body);
+          return { toast: { type: "info", content: "已打开详情" } };
+        }
+        if (control.kind === "answer") {
+          const pending = [...decisions.values()].some(d => d.sessionId === panel.session_id &&
+            d.turnId === panel.turn_id && d.kind === "question" && !d.result);
+          if (!pending) return failure("本轮问题已关闭或已失效");
+          return { toast: { type: "info", content: "请在本轮问题卡中提交答案" } };
+        }
+        const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
+          session_id: panel.session_id, origin,
+          client_msg_id: [incoming.messageId, panel.revision, control.name].join(":"),
+          text: JSON.stringify({ panel_id: panel.id, turn_id: panel.turn_id, revision: panel.revision, action: control.name }),
+        } satisfies InboxQueueParams);
+        if (queued.turn_id) {
+          bySession.set(panel.session_id, incoming.chatId);
+          await openTurn(incoming.chatId, panel.session_id, queued.turn_id);
+        }
+        return { toast: { type: "success", content: "已提交到原会话" } };
       }
       if (action.action === "open_jobs") {
         return render(await listJobs(action.sessionId, action.page), "已刷新任务");
@@ -2153,28 +2198,44 @@ function payloadQuestions(payload: unknown): DecisionQuestion[] {
     return [{
       question,
       ...(header ? { header } : {}),
+      ...(row.type === "form" && Array.isArray(row.fields) ? {
+        fields: row.fields.map(field => ({ ...field, options: optionList(field.options) })),
+      } : {}),
       ...(options.length > 0 ? { options } : {}),
       multi: row.multi === true,
     }];
   });
 }
 
-function optionList(value: unknown): Array<{ label: string; description?: string }> {
+function optionList(value: unknown): NonNullable<DecisionQuestion["options"]> {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
+    if (typeof item === "string") return [{ label: item }];
     if (item === null || typeof item !== "object") return [];
     const row = item as Record<string, unknown>;
     if (typeof row.label !== "string" || row.label === "") return [];
     const description = typeof row.description === "string" ? row.description : undefined;
-    return [{ label: row.label, ...(description ? { description } : {}) }];
+    return [{ label: row.label, ...(row.value != null ? { value: String(row.value) } : {}), ...(description ? { description } : {}) }];
   });
 }
 
 function questionAnswers(questions: DecisionQuestion[], form: Record<string, unknown>): QuestionAnswer[] {
-  return questions.map((_, index) => ({
-    choices: choiceList(form[`q${index}`]),
-    text: textOrNull(form[`q${index}t`]),
-  }));
+  return questions.map((question, index) => {
+    if (!question.fields) {
+      return { choices: choiceList(form[`q${index}`]), text: textOrNull(form[`q${index}t`]) };
+    }
+    const values: Record<string, unknown> = {};
+    question.fields.forEach((field, i) => {
+      const value = form[`q${index}f${i}`] ?? field.default;
+      if (value == null || String(value).trim() === "") {
+        if (field.required) throw new Error(`请填写${field.label}`);
+        return;
+      }
+      if (field.type === "number" && !Number.isFinite(Number(value))) throw new Error(`${field.label}需要数值`);
+      values[field.name] = field.type === "number" ? Number(value) : value;
+    });
+    return { values };
+  });
 }
 
 function choiceList(value: unknown): string[] {
