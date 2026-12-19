@@ -41,6 +41,8 @@ const cardActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["preview_fork", "confirm_fork"]), sessionId: jobsTarget.sessionId, turnId: z.string().min(1), boundary: z.enum(["before", "after"]) }),
   z.object({ action: z.literal("send_draft"), sessionId: jobsTarget.sessionId }),
   z.object({ action: z.literal("open_jobs"), ...jobsTarget }),
+  z.object({ action: z.literal("open_sources"), sessionId: jobsTarget.sessionId, beforeSeq: z.number().int().positive().optional() }),
+  z.object({ action: z.literal("cite_source"), sessionId: jobsTarget.sessionId, ref: z.string().min(1) }),
   z.object({ action: z.enum(["job_log", "job_stop"]), ...jobsTarget, jobId: z.string().min(1) }),
   z.object({ action: z.literal("file_page"), sessionId: jobsTarget.sessionId, ref: z.string().min(1), page: z.number().int().nonnegative() }),
   z.object({ action: z.literal("cite_file"), sessionId: jobsTarget.sessionId, ref: z.string().min(1), startLine: z.number().int().positive(), endLine: z.number().int().positive() }),

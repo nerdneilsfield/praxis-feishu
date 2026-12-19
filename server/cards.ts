@@ -10,7 +10,7 @@ import type {
   SessionShow,
 } from "./contracts.js";
 import { excerpt } from "./history.js";
-import type { DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary } from "./rpc-types.js";
+import type { DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary, WebSearchRecord } from "./rpc-types.js";
 
 export function workspaceName(workspace: string): string {
   return path.basename(workspace) || workspace;
@@ -357,6 +357,69 @@ function paginateFileLines(lines: string[], numbered: boolean): FilePage[] {
     }
   }
   return pages;
+}
+
+export interface SourceCardCite {
+  ref: string;
+  title: string;
+  url: string;
+}
+
+export function sourcesCard(input: {
+  sessionId: string;
+  items: WebSearchRecord[];
+  hasMore: boolean;
+  nextBefore?: number | null;
+  refs: Record<string, SourceCardCite>;
+  order: string[];
+}): FeishuCard {
+  const safeUrl = (url: string) => url.startsWith("https://") || url.startsWith("http://");
+  const cleanLabel = (text: string) => text.replace(/[\r\n[\]]+/g, " ").trim();
+  const elements: Array<Record<string, unknown>> = [];
+  if (input.items.length === 0) {
+    elements.push(md("当前会话暂无网络搜索记录。"));
+  } else {
+    for (const record of input.items) {
+      const ev = record.event;
+      const head = [
+        `**${cleanLabel(ev.query || ev.backend)}**`,
+        `\`${ev.backend}\``,
+        ev.provider_executed ? "Provider" : null,
+        record.ok ? `${ev.results?.length ?? 0} 条结果` : `失败：${cleanLabel(ev.error ?? "未知错误")}`,
+      ].filter(Boolean).join(" · ");
+      const lines = [head];
+      for (const hit of (ev.results ?? []).slice(0, 5)) {
+        const title = cleanLabel(hit.title || hit.url);
+        if (safeUrl(hit.url)) {
+          lines.push(`- [${title}](${hit.url})${hit.published_at ? ` (${hit.published_at})` : ""}`);
+        } else {
+          lines.push(`- ${title}`);
+        }
+        if (hit.snippet?.trim()) {
+          lines.push(`  ${excerpt(hit.snippet.trim().replace(/\s+/g, " "), 120)}`);
+        }
+      }
+      const resultUrls = new Set((ev.results ?? []).map((r) => r.url));
+      const extras = (ev.citations ?? []).filter((c) => !resultUrls.has(c.url) && safeUrl(c.url)).slice(0, 3);
+      if (extras.length > 0) {
+        lines.push(`- 引用：${extras.map((c) => `[${cleanLabel(c.title || c.url)}](${c.url})`).join(" · ")}`);
+      }
+      elements.push(md(lines.join("\n")));
+    }
+    for (const ref of input.order.slice(0, 6)) {
+      const cite = input.refs[ref];
+      if (!cite || !safeUrl(cite.url)) continue;
+      elements.push(button(
+        `引用：${excerpt(cleanLabel(cite.title || cite.url), 22)}`,
+        { action: "cite_source", sessionId: input.sessionId, ref },
+      ));
+    }
+  }
+  if (input.hasMore && input.nextBefore) {
+    elements.push(button("更早搜索", { action: "open_sources", sessionId: input.sessionId, beforeSeq: input.nextBefore }));
+  }
+  elements.push(button("刷新", { action: "open_sources", sessionId: input.sessionId }));
+  return menuCard("搜索来源与引用", "blue", elements, "turns");
 }
 
 export function fileCard(input: {

@@ -268,6 +268,8 @@ export type CardAction =
   | { action: "confirm_fork"; sessionId: string; turnId: string; boundary: "before" | "after" }
   | { action: "send_draft"; sessionId: string }
   | { action: "open_jobs"; sessionId: string; page: number }
+  | { action: "open_sources"; sessionId: string; beforeSeq?: number }
+  | { action: "cite_source"; sessionId: string; ref: string }
   | { action: "job_log"; sessionId: string; jobId: string; page: number }
   | { action: "job_stop"; sessionId: string; jobId: string; page: number }
   | { action: "file_page"; sessionId: string; ref: string; page: number }

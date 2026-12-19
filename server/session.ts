@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { fileCard, jobsCard, jobLogCard, formatPermissionsLabel, workspaceName } from "./cards.js";
+import { fileCard, jobsCard, jobLogCard, sourcesCard, formatPermissionsLabel, workspaceName } from "./cards.js";
 import type {
   BusyBehavior,
   TurnProgress,
@@ -43,6 +43,7 @@ import type {
   InboxQueueParams,
   InboxQueueResult,
   InboxRedirectParams,
+  SessionWebSearchesResult,
   InboxSteerParams,
   InboxSteerResult,
   ModelsListParams,
@@ -415,6 +416,73 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   };
 
   const fileRefs = new Map<string, Readonly<{ chatId: string; sessionId: string; workspace: string; path: string; revision: string }>>();
+  const searchRefs = new Map<string, Readonly<{ chatId: string; sessionId: string; workspace: string; seq: number; callId: string; title: string; url: string }>>();
+
+  const rememberSearchRef = (
+    chatId: string,
+    sessionId: string,
+    workspace: string,
+    seq: number,
+    callId: string,
+    title: string,
+    url: string,
+  ): string => {
+    for (const [key, entry] of searchRefs) {
+      if (
+        entry.chatId === chatId &&
+        entry.sessionId === sessionId &&
+        entry.workspace === workspace &&
+        entry.seq === seq &&
+        entry.callId === callId &&
+        entry.title === title &&
+        entry.url === url
+      ) {
+        return key;
+      }
+    }
+    let key = randomBytes(6).toString("base64url");
+    while (searchRefs.has(key)) key = randomBytes(6).toString("base64url");
+    if (searchRefs.size >= 400) {
+      const oldest = searchRefs.keys().next().value;
+      if (oldest) searchRefs.delete(oldest);
+    }
+    searchRefs.set(key, Object.freeze({ chatId, sessionId, workspace, seq, callId, title, url }));
+    return key;
+  };
+
+  const listSources = async (chatId: string, sessionId: string, workspace: string, beforeSeq?: number) => {
+    const page = await rpc.call<SessionWebSearchesResult>("session/webSearches", {
+      session_id: sessionId,
+      ...(beforeSeq !== undefined ? { before: beforeSeq } : {}),
+      limit: 3,
+      origin,
+    });
+    const refs: Record<string, { ref: string; title: string; url: string }> = {};
+    const order: string[] = [];
+    const seenUrls = new Set<string>();
+    for (const record of page.items) {
+      const ev = record.event;
+      const entries = [
+        ...(ev.results ?? []).map((r) => ({ title: r.title || r.url, url: r.url })),
+        ...(ev.citations ?? []).map((c) => ({ title: c.title || c.url, url: c.url })),
+      ];
+      for (const item of entries) {
+        if ((!item.url.startsWith("https://") && !item.url.startsWith("http://")) || seenUrls.has(item.url)) continue;
+        seenUrls.add(item.url);
+        const ref = rememberSearchRef(chatId, sessionId, workspace, record.seq, ev.call_id, item.title, item.url);
+        refs[ref] = { ref, title: item.title, url: item.url };
+        order.push(ref);
+      }
+    }
+    return sourcesCard({
+      sessionId,
+      items: page.items,
+      hasMore: page.has_more,
+      nextBefore: page.next_before,
+      refs,
+      order,
+    });
+  };
 
   const rememberFileRef = (chatId: string, sessionId: string, workspace: string, path: string, revision: string): string => {
     for (const [key, entry] of fileRefs) {
@@ -1134,6 +1202,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         else await deps.feishu.sendCard(incoming.chatId, command.kind === "jobs" ? await listJobs(sessionId, 0) : await outlineCard(sessionId));
         return;
       }
+      if (command.kind === "sources") {
+        if (!binding || !sessionId) await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
+        else await deps.feishu.sendCard(incoming.chatId, await listSources(incoming.chatId, sessionId, binding.workspace));
+        return;
+      }
       if (command.kind === "history") {
         if (!binding || !sessionId) {
           await tell(incoming.chatId, "还没有会话。先用 /sessions 选择或发一条消息。");
@@ -1474,6 +1547,36 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (action.action === "open_jobs") {
         return render(await listJobs(action.sessionId, action.page), "已刷新任务");
+      }
+      if (action.action === "open_sources") {
+        const binding = state.sessions[incoming.chatId];
+        if (!binding || binding.session_id !== action.sessionId) {
+          return failure("会话已切换，请重新打开 /sources。");
+        }
+        return render(await listSources(incoming.chatId, action.sessionId, binding.workspace, action.beforeSeq), "已刷新搜索来源", "info");
+      }
+      if (action.action === "cite_source") {
+        const binding = state.sessions[incoming.chatId];
+        const entry = searchRefs.get(action.ref);
+        if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId
+          || binding?.session_id !== action.sessionId || binding?.workspace !== entry.workspace) {
+          return failure("搜索来源引用已失效或会话已切换，请重新打开 /sources。");
+        }
+        const safeTitle = entry.title.replace(/[\r\n[\]]+/g, " ").trim() || entry.url;
+        const citation = `引用来源：[${safeTitle}](${entry.url})`;
+        if (busy.has(entry.sessionId)) {
+          const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
+            session_id: entry.sessionId,
+            text: citation,
+            origin,
+            client_msg_id: incoming.messageId,
+            workspace: entry.workspace,
+          } satisfies InboxQueueParams);
+          if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
+          return { toast: { type: "success", content: "已引用来源并加入队列" } };
+        }
+        await startTurn(incoming.chatId, incoming.messageId, entry.workspace, { message: citation }, entry.sessionId);
+        return { toast: { type: "success", content: "已引用来源到原会话" } };
       }
       if (action.action === "file_page" || action.action === "cite_file") {
         const binding = state.sessions[incoming.chatId];
@@ -1960,6 +2063,7 @@ type Command =
   | { kind: "file"; target: string }
   | { kind: "outline" }
   | { kind: "jobs" }
+  | { kind: "sources" }
   | { kind: "history"; more: boolean }
   | { kind: "queue"; clear: boolean }
   | { kind: "drop"; seq: number }
@@ -2018,6 +2122,7 @@ function parseCommand(raw: string): Command {
   }
   if (text === "/outline") return { kind: "outline" };
   if (text === "/jobs") return { kind: "jobs" };
+  if (text === "/sources") return { kind: "sources" };
   if (text === "/history") return { kind: "history", more: false };
   if (/^\/history\s+more$/.test(text)) return { kind: "history", more: true };
   if (text === "/queue") return { kind: "queue", clear: false };
