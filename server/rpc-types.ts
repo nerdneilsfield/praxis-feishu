@@ -2474,6 +2474,86 @@ caller?: (string | null)
 origin?: (Origin | null)
 }
 /**
+ * Parameters for `session/webSearches`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWebSearchesParams".
+ */
+export interface SessionWebSearchesParams {
+session_id: string
+before?: (number | null)
+limit?: (number | null)
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Paginated result for `session/webSearches`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionWebSearchesResult".
+ */
+export interface SessionWebSearchesResult {
+items: WebSearchRecord[]
+has_more: boolean
+next_before?: (number | null)
+}
+/**
+ * One persisted search record returned by `session/webSearches`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebSearchRecord".
+ */
+export interface WebSearchRecord {
+seq: number
+at: string
+ok: boolean
+event: WebSearchEvent
+}
+/**
+ * Persisted structured search event payload shared by TUI, Bridge, and praxis-feishu.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebSearchEvent".
+ */
+export interface WebSearchEvent {
+session_id?: (string | null)
+turn_id?: (string | null)
+call_id: string
+backend: string
+query: string
+provider_executed?: boolean
+results?: WebSearchResult[]
+citations?: WebCitation[]
+error?: (string | null)
+}
+/**
+ * Normalized search result shared across Hosted, MCP/Magpie, and Praxis backends.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebSearchResult".
+ */
+export interface WebSearchResult {
+backend: string
+query: string
+title: string
+url: string
+snippet: string
+published_at?: (string | null)
+citations?: WebCitation[]
+}
+/**
+ * Source citation attached to a search result or model answer.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebCitation".
+ */
+export interface WebCitation {
+url: string
+title?: (string | null)
+start_index?: (number | null)
+end_index?: (number | null)
+}
+/**
  * Parameters for `artifacts/list`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
