@@ -97,6 +97,7 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/permissions [preset] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <dir>]` | Opens the interactive permissions card (presets plus network/GPU toggles, bound to the current session) or applies options directly. |
 | `/behavior [queue\|steer\|redirect]` | Chooses how plain messages are delivered while the bound session is busy. |
 | `/outline` | Browse completed replies newest first. Select a reply to read it and return to the same page. |
+| `/sources` | Pages persisted web search results and citations from `session/webSearches`. Filters to `http://`/`https://` URLs and attaches immutable random citation refs bound to the original session and workspace (stale or cross-session clicks are rejected). |
 | `/history [more]` | Pages recent conversation and execution excerpts from `session/historyPage`. |
 | `/queue [clear]` / `/drop <#seq>` | Lists, dismisses, or clears pending inbox items for the bound session. |
 | `/goal [text\|clear]` | Inspects, sets, or clears the active session goal. |
