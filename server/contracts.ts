@@ -270,6 +270,8 @@ export type CardAction =
   | { action: "open_jobs"; sessionId: string; page: number }
   | { action: "job_log"; sessionId: string; jobId: string; page: number }
   | { action: "job_stop"; sessionId: string; jobId: string; page: number }
+  | { action: "file_page"; sessionId: string; ref: string; page: number }
+  | { action: "cite_file"; sessionId: string; ref: string; startLine: number; endLine: number }
   | { action: "open_help"; page: HelpPage }
   | { action: "open_workspace" }
   | { action: "open_control"; kind: ControlKind; sessionId?: string }

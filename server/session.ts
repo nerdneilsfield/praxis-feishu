@@ -1,4 +1,4 @@
-import { jobsCard, jobLogCard, formatPermissionsLabel, workspaceName } from "./cards.js";
+import { fileCard, jobsCard, jobLogCard, formatPermissionsLabel, workspaceName } from "./cards.js";
 import type {
   BusyBehavior,
   TurnProgress,
@@ -73,6 +73,8 @@ import type {
   TurnCancelParams,
   TurnStartParams,
   TurnStartResult,
+  WorkspaceFileReadParams,
+  WorkspaceFileReadResult,
   WatchNotification,
   WorkspaceDiffParams,
   WorkspaceDiffResult,
@@ -409,6 +411,75 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const listJobs = async (sessionId: string, page: number) => {
     const { jobs } = await rpc.call<JobsListResult>("jobs/list", { session_id: sessionId, origin });
     return jobsCard(sessionId, jobs, page);
+  };
+
+  let fileRefSeq = 0;
+  const fileRefs = new Map<string, { chatId: string; sessionId: string; workspace: string; path: string; revision: string }>();
+
+  const rememberFileRef = (chatId: string, sessionId: string, workspace: string, path: string, revision: string): string => {
+    for (const [key, entry] of fileRefs) {
+      if (entry.chatId === chatId && entry.sessionId === sessionId && entry.workspace === workspace && entry.path === path) {
+        entry.revision = revision;
+        return key;
+      }
+    }
+    const key = `f${++fileRefSeq}`;
+    if (fileRefs.size >= 200) {
+      const oldest = fileRefs.keys().next().value;
+      if (oldest) fileRefs.delete(oldest);
+    }
+    fileRefs.set(key, { chatId, sessionId, workspace, path, revision });
+    return key;
+  };
+
+  const decodeUtf8File = (res: WorkspaceFileReadResult): string[] => {
+    const buf = Buffer.from(res.bytes_base64 ?? "", "base64");
+    let text: string;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+    } catch {
+      throw new Error("该文件不是 UTF-8 文本，暂不支持在飞书预览。");
+    }
+    const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
+    if (clean.length === 0) return [];
+    const lines = clean.split(/\r\n|\n/);
+    if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  };
+
+  const stripQuotes = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
+      return trimmed.slice(1, -1);
+    }
+    return trimmed;
+  };
+
+  const readWorkspaceFile = async (workspace: string, filePath: string): Promise<WorkspaceFileReadResult> =>
+    rpc.call<WorkspaceFileReadResult>("workspace/fileRead", {
+      workspace,
+      path: filePath,
+      origin,
+    } satisfies WorkspaceFileReadParams);
+
+  const openFileCard = async (chatId: string, sessionId: string, workspace: string, rawTarget: string, page: number) => {
+    const candidate = stripQuotes(rawTarget);
+    let res: WorkspaceFileReadResult;
+    let targetLine: number | null = null;
+    try {
+      res = await readWorkspaceFile(workspace, candidate);
+    } catch (err) {
+      const match = /^(.*):([1-9]\d*)$/.exec(candidate);
+      if (err instanceof RpcCallError && err.dataCode === "not_found" && match && match[1]) {
+        targetLine = Number(match[2]);
+        res = await readWorkspaceFile(workspace, match[1]);
+      } else {
+        throw err;
+      }
+    }
+    const lines = decodeUtf8File(res);
+    const ref = rememberFileRef(chatId, sessionId, workspace, res.path, res.revision);
+    return fileCard({ sessionId, workspace, path: res.path, revision: res.revision, ref, lines, page, targetLine });
   };
 
   const historyPage = (sessionId: string, before?: number, turnId?: string, outline?: boolean) =>
@@ -1046,6 +1117,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         else await deps.feishu.sendCard(incoming.chatId, await artifactCard(sessionId, 0));
         return;
       }
+      if (command.kind === "file") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
+          return;
+        }
+        if (!command.target) {
+          await tell(incoming.chatId, "用法：/file <相对路径[:行号]>");
+          return;
+        }
+        await deps.feishu.sendCard(incoming.chatId, await openFileCard(incoming.chatId, sessionId, binding.workspace, command.target, 0));
+        return;
+      }
       if (command.kind === "outline" || command.kind === "jobs") {
         if (!sessionId) await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
         else await deps.feishu.sendCard(incoming.chatId, command.kind === "jobs" ? await listJobs(sessionId, 0) : await outlineCard(sessionId));
@@ -1391,6 +1474,57 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (action.action === "open_jobs") {
         return render(await listJobs(action.sessionId, action.page), "已刷新任务");
+      }
+      if (action.action === "file_page" || action.action === "cite_file") {
+        const binding = state.sessions[incoming.chatId];
+        const entry = fileRefs.get(action.ref);
+        if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId
+          || binding?.session_id !== action.sessionId || binding?.workspace !== entry.workspace) {
+          return failure("会话或工作区已切换，请重新打开文件。");
+        }
+        const res = await readWorkspaceFile(entry.workspace, entry.path);
+        const lines = decodeUtf8File(res);
+        if (action.action === "file_page") {
+          entry.revision = res.revision;
+          return render(fileCard({
+            sessionId: entry.sessionId,
+            workspace: entry.workspace,
+            path: res.path,
+            revision: res.revision,
+            ref: action.ref,
+            lines,
+            page: action.page,
+          }), "已读取文件", "info");
+        }
+        if (res.revision !== entry.revision) {
+          return failure("文件已更新，请刷新或重新打开后再引用。");
+        }
+        if (action.startLine > action.endLine || action.endLine > Math.max(lines.length, 1)) {
+          return failure("引用行号超出当前文件范围，请刷新后重试。");
+        }
+        const snippet = lines.slice(action.startLine - 1, action.endLine).join("\n");
+        const range = action.startLine === action.endLine ? `L${action.startLine}` : `L${action.startLine}-L${action.endLine}`;
+        const header = `引用文件 \`${res.path}\`（rev \`${res.revision.slice(0, 12)}\`，${range}）`;
+        let citation: string;
+        if (Buffer.byteLength(snippet, "utf8") <= 1500) {
+          const fence = snippet.includes("```") ? "````" : "```";
+          citation = `${header}\n${fence}\n${snippet}\n${fence}`;
+        } else {
+          citation = `${header}\n（所选内容超过引用预算，仅引用已保存位置。）`;
+        }
+        if (busy.has(entry.sessionId)) {
+          const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
+            session_id: entry.sessionId,
+            text: citation,
+            origin,
+            client_msg_id: incoming.messageId,
+            workspace: entry.workspace,
+          } satisfies InboxQueueParams);
+          if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
+          return { toast: { type: "success", content: "已引用并加入队列" } };
+        }
+        await startTurn(incoming.chatId, incoming.messageId, entry.workspace, { message: citation }, entry.sessionId);
+        return { toast: { type: "success", content: "已引用到原会话" } };
       }
       if (action.action === "job_log" || action.action === "job_stop") {
         const params = { job_id: action.jobId, origin };
@@ -1821,6 +1955,7 @@ type Command =
   | { kind: "revert" }
   | { kind: "fork"; prompt: string | null }
   | { kind: "artifacts" }
+  | { kind: "file"; target: string }
   | { kind: "outline" }
   | { kind: "jobs" }
   | { kind: "history"; more: boolean }
@@ -1876,6 +2011,9 @@ function parseCommand(raw: string): Command {
     return { kind: "fork", prompt: prompt || null };
   }
   if (text === "/artifacts") return { kind: "artifacts" };
+  if (text === "/file" || /^\/file\s+/.test(text)) {
+    return { kind: "file", target: text.slice("/file".length).trim() };
+  }
   if (text === "/outline") return { kind: "outline" };
   if (text === "/jobs") return { kind: "jobs" };
   if (text === "/history") return { kind: "history", more: false };

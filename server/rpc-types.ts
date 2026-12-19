@@ -308,7 +308,7 @@ timed_out: boolean
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "RpcErrorCode".
  */
-export type RpcErrorCode = ("not_found" | "busy" | "already_resolved" | "denied" | "limit" | "invalid" | "failed")
+export type RpcErrorCode = ("not_found" | "busy" | "already_resolved" | "denied" | "limit" | "invalid" | "conflict" | "failed")
 
 export interface RpcDocument {
 
@@ -1620,6 +1620,56 @@ origin?: (Origin | null)
  */
 export interface WorkspaceCompleteResult {
 entries: string[]
+}
+/**
+ * Parameters for `workspace/fileRead`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceFileReadParams".
+ */
+export interface WorkspaceFileReadParams {
+workspace: string
+path: string
+origin?: (Origin | null)
+if_revision?: (string | null)
+}
+/**
+ * Result for `workspace/fileRead`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceFileReadResult".
+ */
+export interface WorkspaceFileReadResult {
+path: string
+revision: string
+bytes_base64?: (string | null)
+unchanged?: boolean
+}
+/**
+ * Parameters for `workspace/fileWrite`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceFileWriteParams".
+ */
+export interface WorkspaceFileWriteParams {
+workspace: string
+path: string
+/**
+ * Expected SHA-256 revision of the existing file, or `null` to create a new file.
+ */
+expected_revision?: (string | null)
+bytes_base64: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `workspace/fileWrite`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceFileWriteResult".
+ */
+export interface WorkspaceFileWriteResult {
+path: string
+revision: string
 }
 /**
  * Parameters for `config/show`.

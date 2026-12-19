@@ -283,6 +283,95 @@ export function jobLogCard(job: JobInfo, log: JobsReadResult, page: number): Fei
   return card("日志末尾 · " + excerpt(job.name || job.command, 50), "blue", elements);
 }
 
+const FILE_PAGE_LINES = 40;
+const FILE_PAGE_CHAR_LIMIT = CARD_TEXT_LIMIT - 250;
+
+function isMarkdownPath(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".mdx");
+}
+
+function fileFence(text: string): string {
+  return text.includes("```") ? "````" : "```";
+}
+
+function truncateSafe(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  let end = limit;
+  if (text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
+  return text.slice(0, end) + "…";
+}
+
+function paginateFileLines(lines: string[], numbered: boolean): Array<{ startLine: number; endLine: number; text: string }> {
+  if (lines.length === 0) return [{ startLine: 1, endLine: 1, text: "（空文件）" }];
+  const pages: Array<{ startLine: number; endLine: number; text: string }> = [];
+  let start = 0;
+  while (start < lines.length) {
+    let end = start;
+    let total = 0;
+    const chunk: string[] = [];
+    while (end < lines.length && end - start < FILE_PAGE_LINES) {
+      const formatted = numbered ? `L${end + 1} | ${lines[end]!}` : lines[end]!;
+      const cost = formatted.length + (chunk.length > 0 ? 1 : 0);
+      if (chunk.length > 0 && total + cost > FILE_PAGE_CHAR_LIMIT) break;
+      chunk.push(chunk.length === 0 ? truncateSafe(formatted, FILE_PAGE_CHAR_LIMIT) : formatted);
+      total += chunk.length === 1 ? chunk[0]!.length : cost;
+      end += 1;
+    }
+    pages.push({ startLine: start + 1, endLine: end, text: chunk.join("\n") });
+    start = end;
+  }
+  return pages;
+}
+
+export function fileCard(input: {
+  sessionId: string;
+  workspace: string;
+  path: string;
+  revision: string;
+  ref: string;
+  lines: string[];
+  page: number;
+  targetLine?: number | null;
+}): FeishuCard {
+  const markdown = isMarkdownPath(input.path);
+  const pages = paginateFileLines(input.lines, !markdown);
+  let pageIndex = input.page;
+  if (input.targetLine && input.targetLine > 0) {
+    const found = pages.findIndex((p) => input.targetLine! >= p.startLine && input.targetLine! <= p.endLine);
+    if (found >= 0) pageIndex = found;
+  }
+  pageIndex = Math.max(0, Math.min(pageIndex, pages.length - 1));
+  const current = pages[pageIndex]!;
+  const body = markdown
+    ? current.text
+    : (() => {
+      const fence = fileFence(current.text);
+      return `${fence}\n${current.text}\n${fence}`;
+    })();
+  const rangeLabel = current.startLine === current.endLine ? `L${current.startLine}` : `L${current.startLine}-L${current.endLine}`;
+  const headerMeta = `工作区 \`${workspaceName(input.workspace)}\` · 会话 \`${input.sessionId.slice(0, 8)}\` · rev \`${input.revision.slice(0, 12)}\`\n第 ${pageIndex + 1}/${pages.length} 页 · ${rangeLabel} / 共 ${input.lines.length} 行`;
+  const elements: Array<Record<string, unknown>> = [
+    md(headerMeta),
+    md(body),
+  ];
+  if (pages.length > 1) {
+    if (pageIndex > 0) {
+      elements.push(button("上一页", { action: "file_page", sessionId: input.sessionId, ref: input.ref, page: pageIndex - 1 }));
+    }
+    if (pageIndex < pages.length - 1) {
+      elements.push(button("下一页", { action: "file_page", sessionId: input.sessionId, ref: input.ref, page: pageIndex + 1 }));
+    }
+  }
+  elements.push(button(
+    `引用 ${rangeLabel} 到当前会话`,
+    { action: "cite_file", sessionId: input.sessionId, ref: input.ref, startLine: current.startLine, endLine: current.endLine },
+    "primary",
+  ));
+  elements.push(button("刷新", { action: "file_page", sessionId: input.sessionId, ref: input.ref, page: pageIndex }));
+  return menuCard("文件 · " + excerpt(input.path, 50), "blue", elements, "turns");
+}
+
 function statusDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const days = Math.floor(seconds / 86400);
@@ -817,7 +906,7 @@ export function createCardBuilders(): CardBuilders {
       ] : [];
       const groups = {
         sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
-        turns: ["消息与回合", "`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
+        turns: ["消息与回合", "`/file 路径[:行]` 查看与引用文件 · `/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
         tools: ["状态与维护", "`/overview` 总览 · `/status` 当前状态 · `/logs [行数]` 日志\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine` 提炼"],
       } as const;
