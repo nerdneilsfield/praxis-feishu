@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { fileCard, jobsCard, jobLogCard, formatPermissionsLabel, workspaceName } from "./cards.js";
 import type {
   BusyBehavior,
@@ -413,22 +414,21 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return jobsCard(sessionId, jobs, page);
   };
 
-  let fileRefSeq = 0;
-  const fileRefs = new Map<string, { chatId: string; sessionId: string; workspace: string; path: string; revision: string }>();
+  const fileRefs = new Map<string, Readonly<{ chatId: string; sessionId: string; workspace: string; path: string; revision: string }>>();
 
   const rememberFileRef = (chatId: string, sessionId: string, workspace: string, path: string, revision: string): string => {
     for (const [key, entry] of fileRefs) {
-      if (entry.chatId === chatId && entry.sessionId === sessionId && entry.workspace === workspace && entry.path === path) {
-        entry.revision = revision;
+      if (entry.chatId === chatId && entry.sessionId === sessionId && entry.workspace === workspace && entry.path === path && entry.revision === revision) {
         return key;
       }
     }
-    const key = `f${++fileRefSeq}`;
+    let key = randomBytes(6).toString("base64url");
+    while (fileRefs.has(key)) key = randomBytes(6).toString("base64url");
     if (fileRefs.size >= 200) {
       const oldest = fileRefs.keys().next().value;
       if (oldest) fileRefs.delete(oldest);
     }
-    fileRefs.set(key, { chatId, sessionId, workspace, path, revision });
+    fileRefs.set(key, Object.freeze({ chatId, sessionId, workspace, path, revision }));
     return key;
   };
 
@@ -1485,13 +1485,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         const res = await readWorkspaceFile(entry.workspace, entry.path);
         const lines = decodeUtf8File(res);
         if (action.action === "file_page") {
-          entry.revision = res.revision;
+          const nextRef = res.revision === entry.revision
+            ? action.ref
+            : rememberFileRef(entry.chatId, entry.sessionId, entry.workspace, res.path, res.revision);
           return render(fileCard({
             sessionId: entry.sessionId,
             workspace: entry.workspace,
             path: res.path,
             revision: res.revision,
-            ref: action.ref,
+            ref: nextRef,
             lines,
             page: action.page,
           }), "已读取文件", "info");

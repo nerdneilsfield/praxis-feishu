@@ -295,31 +295,66 @@ function fileFence(text: string): string {
   return text.includes("```") ? "````" : "```";
 }
 
-function truncateSafe(text: string, limit: number): string {
+function sliceSafe(text: string, maxLen: number): string {
+  const limit = Math.max(1, maxLen);
   if (text.length <= limit) return text;
   let end = limit;
-  if (text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
-  return text.slice(0, end) + "…";
+  if (text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) {
+    end = end > 1 ? end - 1 : 2;
+  }
+  return text.slice(0, end);
 }
 
-function paginateFileLines(lines: string[], numbered: boolean): Array<{ startLine: number; endLine: number; text: string }> {
+interface FilePage {
+  startLine: number;
+  endLine: number;
+  text: string;
+  continuation?: boolean;
+}
+
+function paginateFileLines(lines: string[], numbered: boolean): FilePage[] {
   if (lines.length === 0) return [{ startLine: 1, endLine: 1, text: "（空文件）" }];
-  const pages: Array<{ startLine: number; endLine: number; text: string }> = [];
+  const pages: FilePage[] = [];
   let start = 0;
   while (start < lines.length) {
     let end = start;
     let total = 0;
     const chunk: string[] = [];
     while (end < lines.length && end - start < FILE_PAGE_LINES) {
-      const formatted = numbered ? `L${end + 1} | ${lines[end]!}` : lines[end]!;
+      const lineNo = end + 1;
+      const prefix = numbered ? `L${lineNo} | ` : "";
+      const rawLine = lines[end]!;
+      const formatted = prefix + rawLine;
       const cost = formatted.length + (chunk.length > 0 ? 1 : 0);
       if (chunk.length > 0 && total + cost > FILE_PAGE_CHAR_LIMIT) break;
-      chunk.push(chunk.length === 0 ? truncateSafe(formatted, FILE_PAGE_CHAR_LIMIT) : formatted);
-      total += chunk.length === 1 ? chunk[0]!.length : cost;
+      if (formatted.length > FILE_PAGE_CHAR_LIMIT) {
+        let offset = 0;
+        let part = 0;
+        while (offset < rawLine.length) {
+          const partPrefix = numbered ? (part === 0 ? `L${lineNo} | ` : `L${lineNo} (续) | `) : "";
+          const piece = sliceSafe(rawLine.slice(offset), FILE_PAGE_CHAR_LIMIT - partPrefix.length);
+          pages.push({
+            startLine: lineNo,
+            endLine: lineNo,
+            text: partPrefix + piece,
+            ...(part > 0 ? { continuation: true } : {}),
+          });
+          offset += piece.length;
+          part += 1;
+        }
+        start = end + 1;
+        end = start;
+        chunk.length = 0;
+        break;
+      }
+      chunk.push(formatted);
+      total += cost;
       end += 1;
     }
-    pages.push({ startLine: start + 1, endLine: end, text: chunk.join("\n") });
-    start = end;
+    if (chunk.length > 0) {
+      pages.push({ startLine: start + 1, endLine: end, text: chunk.join("\n") });
+      start = end;
+    }
   }
   return pages;
 }
@@ -350,7 +385,8 @@ export function fileCard(input: {
       return `${fence}\n${current.text}\n${fence}`;
     })();
   const rangeLabel = current.startLine === current.endLine ? `L${current.startLine}` : `L${current.startLine}-L${current.endLine}`;
-  const headerMeta = `工作区 \`${workspaceName(input.workspace)}\` · 会话 \`${input.sessionId.slice(0, 8)}\` · rev \`${input.revision.slice(0, 12)}\`\n第 ${pageIndex + 1}/${pages.length} 页 · ${rangeLabel} / 共 ${input.lines.length} 行`;
+  const cont = current.continuation ? "（续）" : "";
+  const headerMeta = `工作区 \`${workspaceName(input.workspace)}\` · 会话 \`${input.sessionId.slice(0, 8)}\` · rev \`${input.revision.slice(0, 12)}\`\n第 ${pageIndex + 1}/${pages.length} 页 · ${rangeLabel}${cont} / 共 ${input.lines.length} 行`;
   const elements: Array<Record<string, unknown>> = [
     md(headerMeta),
     md(body),

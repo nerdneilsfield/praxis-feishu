@@ -252,4 +252,136 @@ describe("F6b file card pagination and citation routing", () => {
     expect(wsRes.toast.content).toContain("会话或工作区已切换");
     await session.close();
   });
+
+  test("uses immutable random refs per revision across reopen, refresh, and restart", async () => {
+    let rev = "rev-a1-000000";
+    let noteBody = "v1-content\n";
+    const store = memoryStore();
+    store.state.sessions.oc = { workspace: "/ws/a", session_id: "sess-a" };
+    const feishu = recordingFeishu();
+    const rpc = fakeRpc({
+      "workspace/fileRead": (params) => {
+        const p = params as { path: string };
+        if (p.path === "other.md") {
+          return { path: p.path, revision: "rev-other", bytes_base64: Buffer.from("other\n", "utf8").toString("base64") };
+        }
+        return { path: p.path, revision: rev, bytes_base64: Buffer.from(noteBody, "utf8").toString("base64") };
+      },
+    });
+    const session1 = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: rpc.client,
+      feishu: feishu.port,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session1.startup();
+
+    await session1.handleText({ messageId: "o1", chatId: "oc", text: "/file note.md" });
+    const cardA = feishu.cards.at(-1)!;
+    const citeA = stripRevision(findButtons(cardA).find((b) => b.label.startsWith("引用 "))!.value) as Extract<CardAction, { action: "cite_file" }>;
+    const refreshA = stripRevision(findButtons(cardA).find((b) => b.label === "刷新")!.value);
+    expect(citeA.ref).not.toBe("f1");
+
+    // File updates; opening /file note.md (card B) and refreshing card A (card C) MUST allocate a new ref
+    // and must NOT let old card A cite v2.
+    noteBody = "v2-content\n";
+    rev = "rev-a2-000000";
+    await session1.handleText({ messageId: "o2", chatId: "oc", text: "/file note.md" });
+    const cardB = feishu.cards.at(-1)!;
+    const citeB = stripRevision(findButtons(cardB).find((b) => b.label.startsWith("引用 "))!.value) as Extract<CardAction, { action: "cite_file" }>;
+    expect(citeB.ref).not.toBe(citeA.ref);
+
+    const cardCRes = await session1.handleCardAction({ messageId: "rf1", chatId: "oc", action: refreshA });
+    const citeC = stripRevision(findButtons(cardCRes.card!.data).find((b) => b.label.startsWith("引用 "))!.value) as Extract<CardAction, { action: "cite_file" }>;
+    expect(citeC.ref).not.toBe(citeA.ref);
+
+    const staleARes = await session1.handleCardAction({ messageId: "ca", chatId: "oc", action: citeA });
+    expect(staleARes.toast.type).toBe("error");
+    expect(staleARes.toast.content).toContain("文件已更新");
+    expect(rpc.calls.some((c) => c.method === "turn/start")).toBe(false);
+
+    const okBRes = await session1.handleCardAction({ messageId: "cb", chatId: "oc", action: citeB });
+    expect(okBRes.toast.type).toBe("success");
+    await session1.close();
+
+    // Restart simulation: opening a different file must never collide with old card A's ref.
+    const session2 = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: rpc.client,
+      feishu: feishu.port,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session2.startup();
+    await session2.handleText({ messageId: "o3", chatId: "oc", text: "/file other.md" });
+    const otherCite = stripRevision(findButtons(feishu.cards.at(-1)!).find((b) => b.label.startsWith("引用 "))!.value) as Extract<CardAction, { action: "cite_file" }>;
+    expect(otherCite.ref).not.toBe(citeA.ref);
+    const turnsBefore = rpc.calls.filter((c) => c.method === "turn/start").length;
+    const afterRestartRes = await session2.handleCardAction({ messageId: "cr", chatId: "oc", action: citeA });
+    expect(afterRestartRes.toast.type).toBe("error");
+    expect(afterRestartRes.toast.content).toContain("会话或工作区已切换");
+    expect(rpc.calls.filter((c) => c.method === "turn/start").length).toBe(turnsBefore);
+    await session2.close();
+  });
+
+  test("splits a single long line across continuation pages without truncation and preserves line number", async () => {
+    const longLine = "A".repeat(3244) + "😀" + "B".repeat(500) + "TAIL-END-MARKER";
+    const csv = `col\n${longLine}\nnext\n`;
+    const store = memoryStore();
+    store.state.sessions.oc = { workspace: "/ws/a", session_id: "sess-a" };
+    const feishu = recordingFeishu();
+    const rpc = fakeRpc({
+      "workspace/fileRead": (params) => {
+        const p = params as { path: string };
+        if (p.path !== "wide.csv") throw new RpcCallError("missing", -32000, "not_found");
+        return {
+          path: "wide.csv",
+          revision: "rev-wide-0000",
+          bytes_base64: Buffer.from(csv, "utf8").toString("base64"),
+        };
+      },
+    });
+    const session = await createSession({
+      ownerOpenId: "ou_owner",
+      store,
+      rpc: rpc.client,
+      feishu: feishu.port,
+      cards: createCardBuilders(),
+      version: "0",
+    });
+    await session.startup();
+
+    await session.handleText({ messageId: "w1", chatId: "oc", text: "/file wide.csv:2" });
+    const page0 = feishu.cards.at(-1)!;
+    const page0Str = JSON.stringify(page0);
+    expect(page0Str).toContain("L2 |");
+    expect(page0Str).not.toContain("TAIL-END-MARKER");
+    const nextBtn = findButtons(page0).find((b) => b.label === "下一页")!;
+
+    const page1Res = await session.handleCardAction({
+      messageId: "w2",
+      chatId: "oc",
+      action: stripRevision(nextBtn.value),
+    });
+    const page1 = page1Res.card!.data;
+    const page1Str = JSON.stringify(page1);
+    expect(page1Str).toContain("L2（续）");
+    expect(page1Str).toContain("L2 (续) |");
+    expect(page1Str).toContain("😀");
+    expect(page1Str).toContain("TAIL-END-MARKER");
+
+    const citeBtn = findButtons(page1).find((b) => b.label.startsWith("引用 "))!;
+    const citeAction = stripRevision(citeBtn.value) as Extract<CardAction, { action: "cite_file" }>;
+    expect(citeAction.startLine).toBe(2);
+    expect(citeAction.endLine).toBe(2);
+    const citeRes = await session.handleCardAction({ messageId: "w3", chatId: "oc", action: citeAction });
+    expect(citeRes.toast.type).toBe("success");
+    const msg = ((rpc.calls.filter((c) => c.method === "turn/start").at(-1)!.params) as { turn: { message: string } }).turn.message;
+    expect(msg).toContain("L2");
+    expect(msg).toContain("超过引用预算");
+    await session.close();
+  });
 });
