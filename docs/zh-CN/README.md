@@ -44,8 +44,8 @@ allow = ["read", "message", "control", "decide"]
 
 | 权限 | 本 bridge 用它做的事 |
 | --- | --- |
-| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
-| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel`、`web/crawl`（按 `url` 启动） |
+| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/handoffRead`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
+| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`session/handoff`（同时需要 `read`）、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel`、`web/crawl`（按 `url` 启动） |
 | `control` | `/refine`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload`、`/drop`、`/queue clear` |
 | `decide` | `decision/answer` |
 
@@ -95,6 +95,7 @@ allow = ["read", "message", "control", "decide"]
 | `/permissions [预设] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <目录>]` | 打开权限设置卡（含四个预设及网络 / GPU 开关，按钮绑定原会话）或直接通过参数设置。 |
 | `/behavior [queue\|steer\|redirect]` | 设置会话运行中收到普通消息的默认处理方式（排队、补充或改向）。 |
 | `/outline` | 在帮助或历史卡片点“回复目录”，按时间倒序选取已完成的回复。长答复可翻页，点“返回回复目录”回到原页。 |
+| `/handoff [--file 路径]... [--through-seq N] [--before N] [--after N] [--format prompt\|bundle] [说明]` / `/handoff show <ID>` | 通过 `session/handoff`（需 `read`+`message`）或 `session/handoffRead`（需 `read`）生成或查看跨 Agent 交接总结与可选文件快照；支持卡片分页、一键发送可复制纯文本、按段通过 `artifacts/read` 读取附件；绑定原会话与工作区并拒绝陈旧卡片，绝不自动发送给未知 Agent。 |
 | `/search <关键词> [--backend auto\|mcp\|crw\|firecrawl\|praxis] [--limit N]` | 通过 `web/search` 搜索网页，分页展示并过滤非 `http://`/`https://` 链接，支持一键抓取与引用到原会话。 |
 | `/fetch <URL> [--raw]` | 通过 `web/fetch` 读取网页正文；结果截断且含 `output_id` 时支持通过 `artifacts/read` 分页读取完整归档，支持引用。 |
 | `/scrape <URL> [--backend auto\|local\|mcp\|crw\|firecrawl] [--full] [--max-length N]` | 通过 `web/scrape` 抓取元数据、Markdown 和安全链接（HTTP/MCP 错误直接展示，不静默回退），支持归档读取与引用。 |

@@ -46,8 +46,8 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
-| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel`, `web/crawl` (start by `url`) |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/handoffRead`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
+| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `session/handoff` (also requires `read`), `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel`, `web/crawl` (start by `url`) |
 | `control` | `/refine`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload`, `/drop`, `/queue clear` |
 | `decide` | `decision/answer` |
 
@@ -98,6 +98,7 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/behavior [queue\|steer\|redirect]` | Chooses how plain messages are delivered while the bound session is busy. |
 | `/outline` | Browse completed replies newest first. Select a reply to read it and return to the same page. |
 | `/sources` | Pages persisted web search results and citations from `session/webSearches`. Filters to `http://`/`https://` URLs and attaches immutable random citation refs bound to the original session and workspace (stale or cross-session clicks are rejected). |
+| `/handoff [--file path]... [--through-seq N] [--before N] [--after N] [--format prompt\|bundle] [note]` / `/handoff show <id>` | Creates (`read` + `message`) or reads (`read`) a distilled cross-agent handoff prompt + optional file snapshots via `session/handoff` / `session/handoffRead`. Paginates long prompts, offers one-click plain-text copy and `artifacts/read` attachment paging, binds refs strictly to the original chat/workspace/session, and never auto-sends to an unknown agent. |
 | `/search <query> [--backend auto\|mcp\|crw\|firecrawl\|praxis] [--limit N]` | Searches the web via `web/search` with paginated results, safe `http://`/`https://` URL filtering, one-click scrape (`web_scrape_url`), and session-bound citations (`web_cite`). |
 | `/fetch <url> [--raw]` | Fetches a page via `web/fetch` with paginated text, full archive reading via `artifacts/read` when truncated (`output_id`), and citations. |
 | `/scrape <url> [--backend auto\|local\|mcp\|crw\|firecrawl] [--full] [--max-length N]` | Scrapes metadata, markdown, and safe links via `web/scrape` (no silent fallback on HTTP/MCP errors) with archive pagination and citations. |

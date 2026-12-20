@@ -186,6 +186,13 @@ export type WorkspaceDiffStatus = ("changes" | "clean" | "empty_repository" | "n
  */
 export type ScheduleKind = ("at" | "every" | "cron")
 /**
+ * Output format for `session/handoff`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "HandoffFormat".
+ */
+export type HandoffFormat = ("prompt" | "bundle")
+/**
  * Notification payload sent under `session/notification`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -2604,6 +2611,69 @@ start_index?: (number | null)
 end_index?: (number | null)
 }
 /**
+ * Parameters for `session/handoff`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionHandoffParams".
+ */
+export interface SessionHandoffParams {
+session_id: string
+through_seq?: (number | null)
+before?: (number | null)
+after?: (number | null)
+files?: string[]
+format?: (HandoffFormat | null)
+note?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Immutable agent handoff returned by `session/handoff` and `session/handoffRead`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "HandoffResult".
+ */
+export interface HandoffResult {
+handoff_id: string
+session_id: string
+workspace: string
+workspace_label: string
+through_seq: number
+before: number
+after: number
+format: HandoffFormat
+history_command: string
+prompt: string
+artifacts?: ArtifactInfo[]
+created_at: number
+}
+/**
+ * Metadata for a registered session artifact (no file bytes included).
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ArtifactInfo".
+ */
+export interface ArtifactInfo {
+id: string
+session_id: string
+turn_id?: (string | null)
+name?: (string | null)
+mime?: (string | null)
+size: number
+sha256?: (string | null)
+created_at?: (number | null)
+}
+/**
+ * Parameters for `session/handoffRead`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionHandoffReadParams".
+ */
+export interface SessionHandoffReadParams {
+handoff_id: string
+session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
  * Parameters for `web/search`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -2818,22 +2888,6 @@ origin?: (Origin | null)
  */
 export interface ArtifactsListResult {
 artifacts: ArtifactInfo[]
-}
-/**
- * Metadata for a registered session artifact (no file bytes included).
- *
- * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "ArtifactInfo".
- */
-export interface ArtifactInfo {
-id: string
-session_id: string
-turn_id?: (string | null)
-name?: (string | null)
-mime?: (string | null)
-size: number
-sha256?: (string | null)
-created_at?: (number | null)
 }
 /**
  * Parameters for `artifacts/get`.

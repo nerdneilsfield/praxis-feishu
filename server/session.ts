@@ -13,6 +13,13 @@ import {
   webSearchCard,
   type WebSearchCiteItem,
 } from "./web-cards.js";
+import {
+  handoffArtifactCard,
+  handoffCard,
+  handoffErrorCard,
+  handoffLoadingCard,
+  splitPlainPromptChunks,
+} from "./handoff-cards.js";
 import type {
   BusyBehavior,
   TurnProgress,
@@ -69,6 +76,10 @@ import type {
   SessionEvent,
   SessionForkParams,
   SessionForkResult,
+  HandoffFormat,
+  HandoffResult,
+  SessionHandoffParams,
+  SessionHandoffReadParams,
   ArtifactsListResult,
   ArtifactReadResult,
   SessionHistoryParams,
@@ -482,6 +493,134 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }>;
   const webRefs = new Map<string, WebRefEntry>();
   const webCardGen = new Map<string, number>();
+
+  type HandoffRefEntry = Readonly<{
+    chatId: string;
+    workspace: string;
+    sessionId: string;
+    handoff: HandoffResult;
+  }>;
+  const handoffRefs = new Map<string, HandoffRefEntry>();
+  const handoffCardGen = new Map<string, number>();
+
+  const nextHandoffCardGen = (messageId: string): number => {
+    const next = (handoffCardGen.get(messageId) ?? 0) + 1;
+    if (handoffCardGen.size >= 200 && !handoffCardGen.has(messageId)) {
+      const oldest = handoffCardGen.keys().next().value;
+      if (oldest) handoffCardGen.delete(oldest);
+    }
+    handoffCardGen.set(messageId, next);
+    return next;
+  };
+
+  const rememberHandoffRef = (entry: HandoffRefEntry): string => {
+    let key = randomBytes(6).toString("base64url");
+    while (handoffRefs.has(key)) key = randomBytes(6).toString("base64url");
+    if (handoffRefs.size >= 200) {
+      const oldest = handoffRefs.keys().next().value;
+      if (oldest) handoffRefs.delete(oldest);
+    }
+    handoffRefs.set(key, Object.freeze(entry));
+    return key;
+  };
+
+  const formatHandoffRpcError = (err: unknown, op: string): string => {
+    if (err instanceof RpcCallError) {
+      if (err.dataCode === "denied") return `${op} 被拒绝：当前账号或工作区缺少所需权限（创建需 read+message，读取需 read，且工作区须已信任）。`;
+      if (err.dataCode === "not_found") return `${op} 失败：未找到对应交接记录或不属于当前会话。`;
+      if (err.dataCode === "limit") return `${op} 超出限制：${err.message}`;
+      if (err.dataCode === "invalid") return `${op} 参数无效：${err.message}`;
+      return `${op} 失败（${err.dataCode ?? err.rpcCode}）：${err.message}`;
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  const runHandoffCommand = async (chatId: string, command: Extract<Command, { kind: "handoff" }>): Promise<void> => {
+    const binding = state.sessions[chatId];
+    const currentSessionId = binding?.session_id ?? null;
+    if (command.parseError) {
+      await deps.feishu.sendCard(chatId, handoffErrorCard({
+        command: "/handoff",
+        target: command.rawArg || "(参数错误)",
+        workspace: binding?.workspace ?? null,
+        sessionId: currentSessionId,
+        message: command.parseError,
+      }));
+      return;
+    }
+    if (!binding || !currentSessionId) {
+      await deps.feishu.sendCard(chatId, handoffErrorCard({
+        command: "/handoff",
+        target: command.mode === "show" ? command.handoffId : "当前会话",
+        workspace: binding?.workspace ?? null,
+        sessionId: currentSessionId,
+        message: "当前还没有绑定会话。请先用 /sessions 选择一个会话后再执行 /handoff。",
+      }));
+      return;
+    }
+    const targetLabel = command.mode === "show"
+      ? command.handoffId
+      : command.files.length > 0
+      ? `bundle (${command.files.join(", ")})`
+      : "prompt";
+    const cardMsgId = await deps.feishu.sendCard(chatId, handoffLoadingCard({
+      command: command.mode === "show" ? "/handoff show" : "/handoff",
+      target: targetLabel,
+      workspace: binding.workspace,
+      sessionId: currentSessionId,
+      detail: command.mode === "show"
+        ? "正在读取交接记录，完成后自动更新本卡片…"
+        : "正在由 Daemon 生成跨 Agent 交接总结，完成后自动更新本卡片…",
+    }));
+    try {
+      const handoff = command.mode === "show"
+        ? await rpc.call<HandoffResult>("session/handoffRead", {
+          handoff_id: command.handoffId,
+          session_id: currentSessionId,
+          origin,
+        } satisfies SessionHandoffReadParams)
+        : await rpc.call<HandoffResult>("session/handoff", {
+          session_id: currentSessionId,
+          ...(command.throughSeq !== undefined ? { through_seq: command.throughSeq } : {}),
+          ...(command.before !== undefined ? { before: command.before } : {}),
+          ...(command.after !== undefined ? { after: command.after } : {}),
+          ...(command.files.length > 0 ? { files: command.files } : {}),
+          ...(command.format ? { format: command.format } : {}),
+          ...(command.note ? { note: command.note } : {}),
+          origin,
+        } satisfies SessionHandoffParams);
+      const afterBinding = state.sessions[chatId];
+      if (!afterBinding || afterBinding.workspace !== binding.workspace || (afterBinding.session_id ?? null) !== currentSessionId) {
+        await deps.feishu.updateCard(cardMsgId, handoffErrorCard({
+          command: "/handoff",
+          target: targetLabel,
+          message: "生成交接期间会话或工作区已切换，结果未展示。请重新执行 /handoff。",
+        }));
+        return;
+      }
+      const ref = rememberHandoffRef({
+        chatId,
+        workspace: binding.workspace,
+        sessionId: currentSessionId,
+        handoff,
+      });
+      await deps.feishu.updateCard(cardMsgId, handoffCard({
+        ref,
+        workspace: binding.workspace,
+        sessionId: currentSessionId,
+        handoff,
+        page: 0,
+      }));
+    } catch (err) {
+      await deps.feishu.updateCard(cardMsgId, handoffErrorCard({
+        command: command.mode === "show" ? "/handoff show" : "/handoff",
+        target: targetLabel,
+        workspace: binding.workspace,
+        sessionId: currentSessionId,
+        message: formatHandoffRpcError(err, command.mode === "show" ? "session/handoffRead" : "session/handoff"),
+      }));
+    }
+  };
 
   const nextWebCardGen = (messageId: string): number => {
     const next = (webCardGen.get(messageId) ?? 0) + 1;
@@ -1584,6 +1723,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await runWebCommand(incoming.chatId, command);
         return;
       }
+      if (command.kind === "handoff") {
+        await runHandoffCommand(incoming.chatId, command);
+        return;
+      }
       if (command.kind === "history") {
         if (!binding || !sessionId) {
           await tell(incoming.chatId, "还没有会话。先用 /sessions 选择或发一条消息。");
@@ -2269,6 +2412,117 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           toast: { type: "loading", content: "正在抓取网页…" },
         };
       }
+      if (
+        action.action === "handoff_page" ||
+        action.action === "handoff_copy_text" ||
+        action.action === "handoff_artifact"
+      ) {
+        const entry = handoffRefs.get(action.ref);
+        const binding = state.sessions[incoming.chatId];
+        if (
+          !entry ||
+          entry.chatId !== incoming.chatId ||
+          !binding ||
+          binding.workspace !== entry.workspace ||
+          (binding.session_id ?? null) !== entry.sessionId
+        ) {
+          return failure("该交接卡片已过期或会话已切换，请重新运行 /handoff。");
+        }
+        if (action.action === "handoff_page") {
+          nextHandoffCardGen(incoming.messageId);
+          return render(
+            handoffCard({
+              ref: action.ref,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              handoff: entry.handoff,
+              page: action.page,
+            }),
+            `已切换至第 ${action.page + 1} 页`,
+            "info",
+          );
+        }
+        if (action.action === "handoff_copy_text") {
+          const chunks = splitPlainPromptChunks(entry.handoff.prompt);
+          void Promise.resolve().then(async () => {
+            for (const chunk of chunks) {
+              await deps.feishu.sendText(incoming.chatId, chunk);
+            }
+          }).catch((err: unknown) => logError("feishu.handoff.copy.failed", err, { messageId: incoming.messageId }));
+          return {
+            toast: {
+              type: "success",
+              content: chunks.length > 1 ? `已分 ${chunks.length} 段发送可复制文本` : "已发送可复制的交接文本",
+            },
+          };
+        }
+        const art = (entry.handoff.artifacts ?? []).find((item) => item.id === action.artifactId);
+        if (!art) {
+          return failure("所选附件不属于该交接记录，请重新运行 /handoff。");
+        }
+        const gen = nextHandoffCardGen(incoming.messageId);
+        const artName = art.name || art.id;
+        void Promise.resolve().then(async () => {
+          try {
+            const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
+              session_id: entry.sessionId,
+              ref: art.id,
+              offset: action.offset,
+              limit: 3000,
+              origin,
+            });
+            if (handoffCardGen.get(incoming.messageId) !== gen) return;
+            const current = state.sessions[incoming.chatId];
+            if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+              await deps.feishu.updateCard(incoming.messageId, handoffErrorCard({
+                command: "附件读取",
+                target: artName,
+                message: "读取附件期间会话或工作区已切换，结果未应用。",
+              }));
+              return;
+            }
+            const rawBuf = Buffer.from(chunk.data, "base64");
+            const { text, consumedBytes } = decodeUtf8ArchiveChunk(rawBuf, chunk.eof);
+            const nextOffset = chunk.eof ? chunk.nextOffset : action.offset + consumedBytes;
+            await deps.feishu.updateCard(incoming.messageId, handoffArtifactCard({
+              ref: action.ref,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              handoffId: entry.handoff.handoff_id,
+              artifactId: art.id,
+              name: artName,
+              mime: art.mime ?? null,
+              text,
+              offset: action.offset,
+              nextOffset,
+              eof: chunk.eof && consumedBytes === rawBuf.length,
+              totalSize: chunk.size,
+            }));
+          } catch (err) {
+            if (handoffCardGen.get(incoming.messageId) !== gen) return;
+            await deps.feishu.updateCard(incoming.messageId, handoffErrorCard({
+              command: "附件读取",
+              target: artName,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              message: formatHandoffRpcError(err, "artifacts/read"),
+            }));
+          }
+        }).catch((err: unknown) => logError("feishu.handoff.artifact.failed", err, { messageId: incoming.messageId }));
+        return {
+          card: {
+            type: "raw",
+            data: handoffLoadingCard({
+              command: "交接附件",
+              target: artName,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              detail: "正在通过 Daemon 读取附件快照，完成后自动更新本卡片…",
+            }),
+          },
+          toast: { type: "loading", content: "正在读取附件…" },
+        };
+      }
       if (action.action === "file_page" || action.action === "cite_file") {
         const binding = state.sessions[incoming.chatId];
         const entry = fileRefs.get(action.ref);
@@ -2760,6 +3014,25 @@ type Command =
   | { kind: "web_scrape"; url: string; backend?: string; onlyMainContent: boolean; maxLength?: number; includeTags: string[]; excludeTags: string[]; parseError?: string }
   | { kind: "web_map"; url: string; search?: string; limit?: number; includePaths: string[]; excludePaths: string[]; backend?: string; parseError?: string }
   | { kind: "web_crawl"; url?: string; jobId?: string; limit?: number; maxDepth?: number; includePaths: string[]; excludePaths: string[]; backend?: string; parseError?: string }
+  | {
+    kind: "handoff";
+    mode: "create";
+    rawArg: string;
+    files: string[];
+    throughSeq?: number;
+    before?: number;
+    after?: number;
+    format?: HandoffFormat;
+    note?: string;
+    parseError?: string;
+  }
+  | {
+    kind: "handoff";
+    mode: "show";
+    rawArg: string;
+    handoffId: string;
+    parseError?: string;
+  }
   | { kind: "history"; more: boolean }
   | { kind: "queue"; clear: boolean }
   | { kind: "drop"; seq: number }
@@ -2848,6 +3121,9 @@ function parseCommand(raw: string): Command {
   if (control) return { kind: "control", field: control[1] as ControlKind, value: control[2] ?? "" };
   if (text === "/cancel") return { kind: "cancel" };
   if (text === "/compact") return { kind: "compact" };
+  if (text === "/handoff" || (text.startsWith("/handoff") && /\s/.test(text.charAt("/handoff".length)))) {
+    return parseHandoffArgs(text.slice("/handoff".length).trim());
+  }
   if (text === "/fold") return { kind: "fold" };
   if (text === "/unfold") return { kind: "unfold" };
   if (text === "/reload") return { kind: "reload" };
@@ -3423,4 +3699,111 @@ function choiceList(value: unknown): string[] {
 
 function textOrNull(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
+}
+
+export function parseHandoffArgs(rawArg: string): Extract<Command, { kind: "handoff" }> {
+  const usage = "用法：/handoff [--file <路径>]... [--through-seq <N>] [--before <N>] [--after <N>] [--format prompt|bundle] [说明] 或 /handoff show <ID>";
+  let words: string[];
+  try {
+    words = splitWords(rawArg);
+  } catch (err) {
+    return {
+      kind: "handoff",
+      mode: "create",
+      rawArg,
+      files: [],
+      parseError: err instanceof Error ? err.message : usage,
+    };
+  }
+  if (words[0] === "show") {
+    const id = words[1]?.trim() ?? "";
+    if (!id || words.length > 2) {
+      return { kind: "handoff", mode: "show", rawArg, handoffId: id, parseError: usage };
+    }
+    return { kind: "handoff", mode: "show", rawArg, handoffId: id };
+  }
+
+  const files: string[] = [];
+  let throughSeq: number | undefined;
+  let before: number | undefined;
+  let after: number | undefined;
+  let format: HandoffFormat | undefined;
+  const noteParts: string[] = [];
+  let endOfFlags = false;
+
+  const parseIntFlag = (name: string, val: string | undefined, min: number, max?: number): number | string => {
+    if (!val || !/^#?\d+$/.test(val)) return `${name} 需要非负整数。${usage}`;
+    const n = Number(val.replace(/^#/, ""));
+    if (!Number.isSafeInteger(n) || n < min || (max !== undefined && n > max)) {
+      return max !== undefined ? `${name} 必须在 ${min}..=${max} 之间。` : `${name} 无效。`;
+    }
+    return n;
+  };
+
+  for (let i = 0; i < words.length; i += 1) {
+    const tok = words[i]!;
+    if (!endOfFlags && tok === "--") {
+      endOfFlags = true;
+      continue;
+    }
+    if (!endOfFlags) {
+      if (tok === "--file" || tok === "-f") {
+        const val = words[++i];
+        if (!val) return { kind: "handoff", mode: "create", rawArg, files, parseError: usage };
+        files.push(val);
+        continue;
+      }
+      if (tok === "--through-seq") {
+        const parsed = parseIntFlag("--through-seq", words[++i], 0);
+        if (typeof parsed === "string") return { kind: "handoff", mode: "create", rawArg, files, parseError: parsed };
+        throughSeq = parsed;
+        continue;
+      }
+      if (tok === "--before") {
+        const parsed = parseIntFlag("--before", words[++i], 0, 100);
+        if (typeof parsed === "string") return { kind: "handoff", mode: "create", rawArg, files, parseError: parsed };
+        before = parsed;
+        continue;
+      }
+      if (tok === "--after") {
+        const parsed = parseIntFlag("--after", words[++i], 0, 100);
+        if (typeof parsed === "string") return { kind: "handoff", mode: "create", rawArg, files, parseError: parsed };
+        after = parsed;
+        continue;
+      }
+      if (tok === "--format") {
+        const val = words[++i];
+        if (val !== "prompt" && val !== "bundle") {
+          return { kind: "handoff", mode: "create", rawArg, files, parseError: "format 仅支持 prompt 或 bundle。" };
+        }
+        format = val;
+        continue;
+      }
+      if (tok.startsWith("--")) {
+        return { kind: "handoff", mode: "create", rawArg, files, parseError: `未知选项 ${tok}。${usage}` };
+      }
+    }
+    noteParts.push(tok);
+  }
+  if (format === "prompt" && files.length > 0) {
+    return {
+      kind: "handoff",
+      mode: "create",
+      rawArg,
+      files,
+      parseError: "format=prompt 不能附带 --file；请使用 --format bundle 或省略 --format。",
+    };
+  }
+  const note = noteParts.length > 0 ? noteParts.join(" ") : undefined;
+  return {
+    kind: "handoff",
+    mode: "create",
+    rawArg,
+    files,
+    ...(throughSeq !== undefined ? { throughSeq } : {}),
+    ...(before !== undefined ? { before } : {}),
+    ...(after !== undefined ? { after } : {}),
+    ...(format ? { format } : {}),
+    ...(note ? { note } : {}),
+  };
 }

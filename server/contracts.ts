@@ -275,6 +275,9 @@ export type CardAction =
   | { action: "web_crawl_refresh"; ref: string }
   | { action: "web_archive_more"; ref: string; offset: number }
   | { action: "web_scrape_url"; ref: string; index: number }
+  | { action: "handoff_page"; ref: string; page: number }
+  | { action: "handoff_copy_text"; ref: string }
+  | { action: "handoff_artifact"; ref: string; artifactId: string; offset: number }
   | { action: "job_log"; sessionId: string; jobId: string; page: number }
   | { action: "job_stop"; sessionId: string; jobId: string; page: number }
   | { action: "file_page"; sessionId: string; ref: string; page: number }

@@ -737,6 +737,174 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       [...full.sent, ...full.updated].some((item) => JSON.stringify(item).includes("cited answer")),
     );
   }, 60_000);
+
+  test("handoff commands enforce permissions, paginate attachments, copy text without starting turns, and reject stale refs", async () => {
+    const root = await mkdtemp(join(tmpdir(), "px-feishu-handoff-"));
+    const home = join(root, "home");
+    const workspace = await realpath(await mkdtemp(join(root, "ws-")));
+    const state = join(root, "state");
+    await mkdir(home, { recursive: true });
+    await mkdir(state, { recursive: true });
+    await writeFile(join(workspace, "notes.md"), "# Handoff Snapshot\n中文内容与关键步骤\n");
+
+    const stub = await startStub([sse("initial handoff summary reply")]);
+    const configPath = join(root, "config.toml");
+    await writeFile(configPath, [
+      "[model]",
+      'name = "rpc-test"',
+      `base_url = "${stub.url}"`,
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_ro"',
+      'allow = ["read"]',
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_owner"',
+      'allow = ["read", "message", "control", "decide"]',
+      "",
+    ].join("\n"));
+
+    const env = cleanEnv(home);
+    await exec(PRAXIS, ["--state-dir", state, "--config", configPath, "daemon", "start"], { env });
+    stops.push(async () => {
+      await exec(PRAXIS, ["--state-dir", state, "daemon", "stop"], { env }).catch(() => undefined);
+      await stub.close();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+    let sharedSessionId = "";
+    try {
+      await initializeRpc(trust, "0");
+      await trust.call("workspace/trust", { workspace, set: true });
+      const created = await trust.call<{ session_id: string }>("session/create", { workspace });
+      sharedSessionId = created.session_id;
+    } finally {
+      trust.close();
+    }
+
+    const socketPath = daemonSocketPath(state);
+    const makeHarness = async (ownerOpenId: string, chatId: string, stateFile: string) => {
+      const sent: Array<{ messageId: string; text?: string; card?: unknown }> = [];
+      const updated: Array<{ messageId: string; card: unknown }> = [];
+      let cardN = 0;
+      const port: FeishuPort = {
+        async sendText(_chat, text) { sent.push({ messageId: `txt_${sent.length + 1}`, text }); },
+        async sendCard(_chat, card) {
+          cardN += 1;
+          const id = `om_${ownerOpenId}_${cardN}`;
+          sent.push({ messageId: id, card });
+          return id;
+        },
+        async updateCard(messageId, card) { updated.push({ messageId, card }); },
+      };
+      const store = createFileStore(join(root, stateFile));
+      await store.save({
+        version: 5,
+        cursor: 0,
+        sessions: { [chatId]: { workspace, session_id: sharedSessionId } },
+        watched: {},
+        liveRefresh: true,
+        behavior: "queue",
+      });
+      const session = await createSession({
+        ownerOpenId,
+        version: "0",
+        store,
+        feishu: port,
+        cards: createCardBuilders(),
+        rpc: attachRpc(createConnection(socketPath)),
+        reconnect: () => openPraxisLink({ socketPath }),
+        reconnectDelayMs: 50,
+      });
+      stops.push(() => session.close());
+      await session.startup();
+      const latestCard = (id: string) => {
+        const up = [...updated].reverse().find((u) => u.messageId === id);
+        return up?.card ?? sent.find((s) => s.messageId === id)?.card;
+      };
+      return { session, sent, updated, latestCard };
+    };
+
+    // 1. Full origin runs a turn, then creates a bundle handoff with notes.md.
+    const full = await makeHarness("ou_owner", "oc_full", "bridge-full.json");
+    await full.session.handleText({ messageId: "m1", chatId: "oc_full", text: "prepare release handoff" });
+    await waitFor("initial reply", () =>
+      [...full.sent, ...full.updated].some((item) => JSON.stringify(item).includes("initial handoff summary reply")),
+    );
+
+    const turnCountBeforeHandoff = full.sent.length;
+    await full.session.handleText({
+      messageId: "m_handoff",
+      chatId: "oc_full",
+      text: "/handoff --file notes.md verify release checklist",
+    });
+    const handoffCardId = full.sent.at(-1)!.messageId;
+    await waitFor("handoff card ready", () =>
+      JSON.stringify(full.latestCard(handoffCardId)).includes("praxis handoff show"),
+    );
+    const renderedCard = full.latestCard(handoffCardId);
+    const renderedJson = JSON.stringify(renderedCard);
+    expect(renderedJson).toContain("initial handoff summary reply");
+    expect(renderedJson).toContain("verify release checklist");
+    expect(renderedJson).toContain("notes.md");
+
+    const idMatch = /praxis handoff show ([0-9a-f-]+) --json/.exec(renderedJson);
+    expect(idMatch?.[1]).toBeTruthy();
+    const handoffId = idMatch![1]!;
+
+    // 2. Copy button sends plain-text prompt via sendText without starting a turn.
+    const copyVal = callbackValues(renderedCard).find((v) => v.action === "handoff_copy_text")!;
+    expect(copyVal).toBeDefined();
+    const copyRes = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: copyVal as CardAction,
+    });
+    expect(copyRes.toast.type).toBe("success");
+    await waitFor("plain copy text sent", () =>
+      full.sent.some((s) => typeof s.text === "string" && s.text.includes(`praxis handoff show ${handoffId} --json`)),
+    );
+    // Ensure no new turn card was opened by copy action.
+    expect(full.sent.slice(turnCountBeforeHandoff).filter((s) => s.card && JSON.stringify(s.card).includes("思考中")).length).toBe(0);
+
+    // 3. Attachment button returns loading card immediately (< 3s) and reads exact UTF-8 bytes asynchronously.
+    const artVal = callbackValues(renderedCard).find((v) => v.action === "handoff_artifact")!;
+    expect(artVal).toBeDefined();
+    const artRes = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: artVal as CardAction,
+    });
+    expect(artRes.toast.type).toBe("loading");
+    await waitFor("artifact content loaded", () =>
+      JSON.stringify(full.latestCard(handoffCardId)).includes("中文内容与关键步骤"),
+    );
+
+    // 4. Read-only origin is denied on /handoff create, but allowed on /handoff show <id>.
+    const ro = await makeHarness("ou_ro", "oc_ro", "bridge-ro.json");
+    await ro.session.handleText({ messageId: "ro_create", chatId: "oc_ro", text: "/handoff" });
+    const roCreateId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro handoff create denied", () =>
+      JSON.stringify(ro.latestCard(roCreateId)).includes("被拒绝"),
+    );
+
+    await ro.session.handleText({ messageId: "ro_show", chatId: "oc_ro", text: `/handoff show ${handoffId}` });
+    const roShowId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro handoff show ok", () =>
+      JSON.stringify(ro.latestCard(roShowId)).includes("verify release checklist"),
+    );
+
+    // 5. Switching to a new session invalidates the old handoff card ref (stale ref rejected).
+    await full.session.handleText({ messageId: "m_new", chatId: "oc_full", text: "/new" });
+    const staleRes = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: copyVal as CardAction,
+    });
+    expect(staleRes.toast.type).toBe("error");
+    expect(staleRes.toast.content).toContain("已过期");
+  }, 60_000);
 });
 
 function callbackValues(node: unknown): Array<Record<string, unknown>> {
