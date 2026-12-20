@@ -861,7 +861,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
       chatId: "oc_full",
       action: copyVal as CardAction,
     });
-    expect(copyRes.toast.type).toBe("success");
+    expect(copyRes.toast.type).toBe("info");
     await waitFor("plain copy text sent", () =>
       full.sent.some((s) => typeof s.text === "string" && s.text.includes(`praxis handoff show ${handoffId} --json`)),
     );
@@ -894,6 +894,33 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await waitFor("ro handoff show ok", () =>
       JSON.stringify(ro.latestCard(roShowId)).includes("verify release checklist"),
     );
+
+    // 4b. Creating a second handoff in the same session does NOT overwrite or break the first handoff.
+    await full.session.handleText({
+      messageId: "m_handoff_2",
+      chatId: "oc_full",
+      text: "/handoff second snapshot note",
+    });
+    const secondCardId = full.sent.at(-1)!.messageId;
+    await waitFor("second handoff ready", () =>
+      JSON.stringify(full.latestCard(secondCardId)).includes("second snapshot note"),
+    );
+    const secondIdMatch = /praxis handoff show ([0-9a-f-]+) --json/.exec(JSON.stringify(full.latestCard(secondCardId)));
+    expect(secondIdMatch?.[1]).toBeTruthy();
+    expect(secondIdMatch![1]).not.toBe(handoffId);
+    // First handoff remains independently readable via /handoff show and its old card still responds while session matches.
+    await full.session.handleText({ messageId: "m_show_1", chatId: "oc_full", text: `/handoff show ${handoffId}` });
+    const show1Id = full.sent.at(-1)!.messageId;
+    await waitFor("first handoff still readable", () =>
+      JSON.stringify(full.latestCard(show1Id)).includes("verify release checklist"),
+    );
+    const firstPageBtn = callbackValues(renderedCard).find((v) => v.action === "handoff_copy_text")!;
+    const stillValidRes = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: firstPageBtn as CardAction,
+    });
+    expect(stillValidRes.toast.type).toBe("info");
 
     // 5. Switching to a new session invalidates the old handoff card ref (stale ref rejected).
     await full.session.handleText({ messageId: "m_new", chatId: "oc_full", text: "/new" });

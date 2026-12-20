@@ -2446,13 +2446,17 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           const chunks = splitPlainPromptChunks(entry.handoff.prompt);
           void Promise.resolve().then(async () => {
             for (const chunk of chunks) {
+              const current = state.sessions[incoming.chatId];
+              if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+                return;
+              }
               await deps.feishu.sendText(incoming.chatId, chunk);
             }
           }).catch((err: unknown) => logError("feishu.handoff.copy.failed", err, { messageId: incoming.messageId }));
           return {
             toast: {
-              type: "success",
-              content: chunks.length > 1 ? `已分 ${chunks.length} 段发送可复制文本` : "已发送可复制的交接文本",
+              type: "info",
+              content: chunks.length > 1 ? `正在分 ${chunks.length} 段发送可复制文本…` : "正在发送可复制的交接文本…",
             },
           };
         }
