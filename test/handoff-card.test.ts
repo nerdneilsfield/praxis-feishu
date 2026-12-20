@@ -31,7 +31,7 @@ function makeHandoff(overrides: Partial<HandoffResult> = {}): HandoffResult {
     prompt: "# Praxis Session Handoff (12345678)\n\n## Summary\n- Goal: ship handoff\n\n## Evidence & CLI Pointers\n- `praxis handoff show 12345678 --json`",
     artifacts: [
       { id: "art-1", session_id: "sess-12345678", name: "docs/plan.md", mime: "text/markdown", size: 512 },
-      { id: "art-2", session_id: "sess-12345678", name: "src/very-long-module-filename-for-testing.rs", mime: "text/x-rust", size: 1024 },
+      { id: "art-2", session_id: "sess-12345678", name: "diagram.png", mime: "image/png", size: 4096 },
     ],
     created_at: 1700000000000,
     ...overrides,
@@ -62,9 +62,16 @@ describe("handoff cards", () => {
       const label = ((btn.text as { content?: string })?.content ?? "");
       expect(label).not.toContain("\n");
     }
-    const actions = buttons.map((b) => (b.behaviors as Array<{ value: Record<string, unknown> }>)[0]!.value.action);
+    const vals = buttons.map((b) => (b.behaviors as Array<{ value: Record<string, unknown> }>)[0]!.value);
+    const actions = vals.map((v) => v.action);
     expect(actions).toContain("handoff_copy_text");
     expect(actions).toContain("handoff_artifact");
+    expect(actions).toContain("handoff_artifact_download");
+    // Text attachment has both preview and download; binary image.png has download only (no UTF-8 preview).
+    expect(vals.some((v) => v.action === "handoff_artifact" && v.artifactId === "art-1")).toBe(true);
+    expect(vals.some((v) => v.action === "handoff_artifact" && v.artifactId === "art-2")).toBe(false);
+    expect(vals.some((v) => v.action === "handoff_artifact_download" && v.artifactId === "art-1" && v.handoffId === "12345678-aaaa-bbbb-cccc-1234567890ab")).toBe(true);
+    expect(vals.some((v) => v.action === "handoff_artifact_download" && v.artifactId === "art-2" && v.handoffId === "12345678-aaaa-bbbb-cccc-1234567890ab")).toBe(true);
   });
 
   test("paginates long prompts and renders next/prev buttons", () => {
@@ -111,6 +118,7 @@ describe("handoff cards", () => {
     expect(json).toContain("````");
     const vals = allButtons(card).map((b) => (b.behaviors as Array<{ value: Record<string, unknown> }>)[0]!.value);
     expect(vals.some((v) => v.action === "handoff_artifact" && v.offset === 24)).toBe(true);
+    expect(vals.some((v) => v.action === "handoff_artifact_download" && v.artifactId === "art-1")).toBe(true);
     expect(vals.some((v) => v.action === "handoff_page" && v.page === 0)).toBe(true);
   });
 
@@ -125,13 +133,18 @@ describe("handoff cards", () => {
 
     const err = handoffErrorCard({
       command: "/handoff",
-      target: "notes.md",
+      target: "image.png",
       workspace: "/Users/dev/demo",
       sessionId: "sess-1",
-      message: "denied",
+      message: "binary content",
+      download: { ref: "ref-1", handoffId: "h-1", artifactId: "art-2", label: "image.png" },
+      backRef: "ref-1",
     });
     expect(JSON.stringify(err)).toContain("失败");
-    expect(JSON.stringify(err)).toContain("denied");
+    expect(JSON.stringify(err)).toContain("binary content");
+    const errVals = allButtons(err).map((b) => (b.behaviors as Array<{ value: Record<string, unknown> }>)[0]!.value);
+    expect(errVals.some((v) => v.action === "handoff_artifact_download" && v.artifactId === "art-2" && v.handoffId === "h-1")).toBe(true);
+    expect(errVals.some((v) => v.action === "handoff_page" && v.ref === "ref-1")).toBe(true);
 
     const chunks = splitPlainPromptChunks("line\n".repeat(1200), 1000);
     expect(chunks.length).toBeGreaterThan(1);

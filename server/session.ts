@@ -2415,7 +2415,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (
         action.action === "handoff_page" ||
         action.action === "handoff_copy_text" ||
-        action.action === "handoff_artifact"
+        action.action === "handoff_artifact" ||
+        action.action === "handoff_artifact_download"
       ) {
         const entry = handoffRefs.get(action.ref);
         const binding = state.sessions[incoming.chatId];
@@ -2460,6 +2461,64 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             },
           };
         }
+        if (action.action === "handoff_artifact_download") {
+          if (!deps.feishu.sendFile) return failure("当前连接不支持发送文件");
+          if (action.handoffId !== entry.handoff.handoff_id) {
+            return failure("交接记录不匹配，请使用最新卡片重试。");
+          }
+          const art = (entry.handoff.artifacts ?? []).find((item) => item.id === action.artifactId);
+          if (!art) {
+            return failure("所选附件不属于该交接记录，请重新运行 /handoff。");
+          }
+          const sendFile = deps.feishu.sendFile;
+          const artName = art.name || art.id;
+          void Promise.resolve().then(async () => {
+            try {
+              const parts: Buffer[] = [];
+              let offset = 0;
+              let resolvedName = artName;
+              for (;;) {
+                const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
+                  session_id: entry.sessionId,
+                  ref: art.id,
+                  offset,
+                  origin,
+                });
+                const current = state.sessions[incoming.chatId];
+                if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+                  return;
+                }
+                if (chunk.name) resolvedName = chunk.name;
+                parts.push(Buffer.from(chunk.data, "base64"));
+                if (chunk.eof) {
+                  await sendFile(incoming.chatId, resolvedName, Buffer.concat(parts));
+                  return;
+                }
+                if (chunk.nextOffset <= offset) {
+                  throw new Error("artifacts/read 返回无效的分页偏移");
+                }
+                offset = chunk.nextOffset;
+              }
+            } catch (err) {
+              logError("feishu.handoff.download.failed", err, { messageId: incoming.messageId, artifactId: art.id });
+              const current = state.sessions[incoming.chatId];
+              if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+                return;
+              }
+              await deps.feishu.sendCard(incoming.chatId, handoffErrorCard({
+                command: "附件下载",
+                target: artName,
+                workspace: entry.workspace,
+                sessionId: entry.sessionId,
+                message: formatHandoffRpcError(err, "artifacts/read"),
+                backRef: action.ref,
+              })).catch(() => undefined);
+            }
+          }).catch((err: unknown) => logError("feishu.handoff.download.failed", err, { messageId: incoming.messageId }));
+          return {
+            toast: { type: "info", content: `正在发送附件 ${artName}…` },
+          };
+        }
         const art = (entry.handoff.artifacts ?? []).find((item) => item.id === action.artifactId);
         if (!art) {
           return failure("所选附件不属于该交接记录，请重新运行 /handoff。");
@@ -2486,7 +2545,29 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
               return;
             }
             const rawBuf = Buffer.from(chunk.data, "base64");
-            const { text, consumedBytes } = decodeUtf8ArchiveChunk(rawBuf, chunk.eof);
+            let text: string;
+            let consumedBytes: number;
+            try {
+              const decoded = decodeUtf8ArchiveChunk(rawBuf, chunk.eof);
+              text = decoded.text;
+              consumedBytes = decoded.consumedBytes;
+            } catch {
+              await deps.feishu.updateCard(incoming.messageId, handoffErrorCard({
+                command: "附件预览",
+                target: artName,
+                workspace: entry.workspace,
+                sessionId: entry.sessionId,
+                message: "该附件为二进制或非 UTF-8 内容，无法文本预览，请点击下方按钮直接下载原文件。",
+                download: {
+                  ref: action.ref,
+                  handoffId: entry.handoff.handoff_id,
+                  artifactId: art.id,
+                  label: artName,
+                },
+                backRef: action.ref,
+              }));
+              return;
+            }
             const nextOffset = chunk.eof ? chunk.nextOffset : action.offset + consumedBytes;
             await deps.feishu.updateCard(incoming.messageId, handoffArtifactCard({
               ref: action.ref,
@@ -2510,6 +2591,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
               workspace: entry.workspace,
               sessionId: entry.sessionId,
               message: formatHandoffRpcError(err, "artifacts/read"),
+              download: {
+                ref: action.ref,
+                handoffId: entry.handoff.handoff_id,
+                artifactId: art.id,
+                label: artName,
+              },
+              backRef: action.ref,
             }));
           }
         }).catch((err: unknown) => logError("feishu.handoff.artifact.failed", err, { messageId: incoming.messageId }));

@@ -39,18 +39,52 @@ export function handoffLoadingCard(input: {
   return menuCard(`praxis · ${input.command} · 处理中`, "blue", [md(lines.join("\n"))], "turns");
 }
 
+export function isTextPreviewableArtifact(art: ArtifactInfo): boolean {
+  const mime = (art.mime ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
+  if (mime.startsWith("text/")) return true;
+  return (
+    mime === "application/json" ||
+    mime === "application/xml" ||
+    mime === "application/javascript" ||
+    mime === "application/toml" ||
+    mime === "application/yaml" ||
+    mime === "application/x-yaml" ||
+    mime === "application/x-sh" ||
+    mime === "application/x-python" ||
+    mime === "application/x-rust" ||
+    mime === "image/svg+xml"
+  );
+}
+
 export function handoffErrorCard(input: {
   command: string;
   target: string;
   message: string;
   workspace?: string | null;
   sessionId?: string | null;
+  download?: { ref: string; handoffId: string; artifactId: string; label?: string } | null;
+  backRef?: string | null;
 }): FeishuCard {
   const lines: string[] = [];
   if (input.workspace) lines.push(scopeMeta(input.workspace, input.sessionId ?? null));
   if (input.target) lines.push(`目标：\`${excerpt(input.target, 180)}\``);
   lines.push(`错误：${excerpt(input.message, 600)}`);
-  return menuCard(`praxis · ${input.command} · 失败`, "orange", [md(lines.join("\n"))], "turns");
+  const elements: Array<Record<string, unknown>> = [md(lines.join("\n"))];
+  if (input.download) {
+    const label = input.download.label ? `下载附件：${shortLabel(input.download.label, 20)}` : "下载原文件";
+    elements.push(
+      button(label, {
+        action: "handoff_artifact_download",
+        ref: input.download.ref,
+        handoffId: input.download.handoffId,
+        artifactId: input.download.artifactId,
+      }, "primary"),
+    );
+  }
+  if (input.backRef) {
+    elements.push(button("返回交接摘要", { action: "handoff_page", ref: input.backRef, page: 0 }));
+  }
+  return menuCard(`praxis · ${input.command} · 失败`, "orange", elements, "turns");
 }
 
 export function handoffCard(input: {
@@ -88,13 +122,23 @@ export function handoffCard(input: {
   }
 
   for (const art of artifacts.slice(0, ARTIFACT_BUTTON_LIMIT)) {
-    const label = shortLabel(art.name || art.id, 22);
+    const label = shortLabel(art.name || art.id, 20);
+    if (isTextPreviewableArtifact(art)) {
+      elements.push(
+        button(`预览附件：${label}`, {
+          action: "handoff_artifact",
+          ref,
+          artifactId: art.id,
+          offset: 0,
+        }),
+      );
+    }
     elements.push(
-      button(`读取附件：${label}`, {
-        action: "handoff_artifact",
+      button(`下载附件：${label}`, {
+        action: "handoff_artifact_download",
         ref,
+        handoffId: handoff.handoff_id,
         artifactId: art.id,
-        offset: 0,
       }),
     );
   }
@@ -142,6 +186,14 @@ export function handoffArtifactCard(input: {
       }, "primary"),
     );
   }
+  elements.push(
+    button("下载原文件", {
+      action: "handoff_artifact_download",
+      ref: input.ref,
+      handoffId: input.handoffId,
+      artifactId: input.artifactId,
+    }),
+  );
   elements.push(button("返回交接摘要", { action: "handoff_page", ref: input.ref, page: 0 }));
   return menuCard(`praxis · 交接附件 · ${shortLabel(input.name, 20)}`, "blue", elements, "turns");
 }

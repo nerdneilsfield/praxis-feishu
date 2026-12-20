@@ -51,6 +51,7 @@ const cardActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("handoff_page"), ref: z.string().min(1), page: z.number().int().nonnegative() }),
   z.object({ action: z.literal("handoff_copy_text"), ref: z.string().min(1) }),
   z.object({ action: z.literal("handoff_artifact"), ref: z.string().min(1), artifactId: z.string().min(1), offset: z.number().int().nonnegative() }),
+  z.object({ action: z.literal("handoff_artifact_download"), ref: z.string().min(1), handoffId: z.string().min(1), artifactId: z.string().min(1) }),
   z.object({ action: z.enum(["job_log", "job_stop"]), ...jobsTarget, jobId: z.string().min(1) }),
   z.object({ action: z.literal("file_page"), sessionId: jobsTarget.sessionId, ref: z.string().min(1), page: z.number().int().nonnegative() }),
   z.object({ action: z.literal("cite_file"), sessionId: jobsTarget.sessionId, ref: z.string().min(1), startLine: z.number().int().positive(), endLine: z.number().int().positive() }),

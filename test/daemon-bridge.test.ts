@@ -746,6 +746,10 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await mkdir(home, { recursive: true });
     await mkdir(state, { recursive: true });
     await writeFile(join(workspace, "notes.md"), "# Handoff Snapshot\n中文内容与关键步骤\n");
+    // Multi-page binary PNG payload (> 100 KiB with non-UTF-8 bytes) to exercise full artifacts/read pagination + sendFile.
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x80]);
+    const binaryPayload = Buffer.concat([pngHeader, Buffer.alloc(140_000, 0xab), Buffer.from([0xde, 0xad, 0xbe, 0xef])]);
+    await writeFile(join(workspace, "image.png"), binaryPayload);
 
     const stub = await startStub([sse("initial handoff summary reply")]);
     const configPath = join(root, "config.toml");
@@ -786,9 +790,11 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     const socketPath = daemonSocketPath(state);
     const makeHarness = async (ownerOpenId: string, chatId: string, stateFile: string) => {
       const sent: Array<{ messageId: string; text?: string; card?: unknown }> = [];
+      const sentFiles: Array<{ fileName: string; bytes: Buffer }> = [];
       const updated: Array<{ messageId: string; card: unknown }> = [];
       let cardN = 0;
       const port: FeishuPort = {
+        async sendFile(_chat, fileName, source) { sentFiles.push({ fileName, bytes: Buffer.from(source) }); },
         async sendText(_chat, text) { sent.push({ messageId: `txt_${sent.length + 1}`, text }); },
         async sendCard(_chat, card) {
           cardN += 1;
@@ -823,7 +829,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
         const up = [...updated].reverse().find((u) => u.messageId === id);
         return up?.card ?? sent.find((s) => s.messageId === id)?.card;
       };
-      return { session, sent, updated, latestCard };
+      return { session, sent, sentFiles, updated, latestCard };
     };
 
     // 1. Full origin runs a turn, then creates a bundle handoff with notes.md.
@@ -837,7 +843,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await full.session.handleText({
       messageId: "m_handoff",
       chatId: "oc_full",
-      text: "/handoff --file notes.md verify release checklist",
+      text: "/handoff --file notes.md --file image.png verify release checklist",
     });
     const handoffCardId = full.sent.at(-1)!.messageId;
     await waitFor("handoff card ready", () =>
@@ -848,6 +854,7 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(renderedJson).toContain("initial handoff summary reply");
     expect(renderedJson).toContain("verify release checklist");
     expect(renderedJson).toContain("notes.md");
+    expect(renderedJson).toContain("image.png");
 
     const idMatch = /praxis handoff show ([0-9a-f-]+) --json/.exec(renderedJson);
     expect(idMatch?.[1]).toBeTruthy();
@@ -868,9 +875,14 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     // Ensure no new turn card was opened by copy action.
     expect(full.sent.slice(turnCountBeforeHandoff).filter((s) => s.card && JSON.stringify(s.card).includes("思考中")).length).toBe(0);
 
-    // 3. Attachment button returns loading card immediately (< 3s) and reads exact UTF-8 bytes asynchronously.
-    const artVal = callbackValues(renderedCard).find((v) => v.action === "handoff_artifact")!;
-    expect(artVal).toBeDefined();
+    // 3. Text attachment still supports UTF-8 paginated preview; binary image.png supports multi-page download via sendFile.
+    const cardCallbacks = callbackValues(renderedCard);
+    const previewCallbacks = cardCallbacks.filter((v) => v.action === "handoff_artifact");
+    const downloadCallbacks = cardCallbacks.filter((v) => v.action === "handoff_artifact_download");
+    expect(previewCallbacks.length).toBe(1); // only notes.md, not image.png
+    expect(downloadCallbacks.length).toBe(2); // both notes.md and image.png
+
+    const artVal = previewCallbacks[0]!;
     const artRes = await full.session.handleCardAction({
       messageId: handoffCardId,
       chatId: "oc_full",
@@ -880,6 +892,46 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await waitFor("artifact content loaded", () =>
       JSON.stringify(full.latestCard(handoffCardId)).includes("中文内容与关键步骤"),
     );
+
+    const pngDownloadVal = downloadCallbacks.find((v) => v.artifactId !== artVal.artifactId)!;
+    expect(pngDownloadVal).toBeDefined();
+    expect(pngDownloadVal.handoffId).toBe(handoffId);
+    const dlRes = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: pngDownloadVal as CardAction,
+    });
+    expect(dlRes.toast.type).toBe("info");
+    await waitFor("binary image.png delivered via sendFile", () =>
+      full.sentFiles.some((f) => f.fileName === "image.png"),
+    );
+    const deliveredPng = full.sentFiles.find((f) => f.fileName === "image.png")!;
+    expect(deliveredPng.bytes.equals(binaryPayload)).toBe(true);
+
+    // 3b. Forged artifactId or mismatched handoffId must be rejected without calling sendFile.
+    const forgedArt = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: {
+        action: "handoff_artifact_download",
+        ref: String(pngDownloadVal.ref),
+        handoffId,
+        artifactId: "forged-artifact-id",
+      },
+    });
+    expect(forgedArt.toast.type).toBe("error");
+    const forgedHandoff = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: {
+        action: "handoff_artifact_download",
+        ref: String(pngDownloadVal.ref),
+        handoffId: "00000000-0000-0000-0000-000000000000",
+        artifactId: String(pngDownloadVal.artifactId),
+      },
+    });
+    expect(forgedHandoff.toast.type).toBe("error");
+    expect(full.sentFiles.length).toBe(1);
 
     // 4. Read-only origin is denied on /handoff create, but allowed on /handoff show <id>.
     const ro = await makeHarness("ou_ro", "oc_ro", "bridge-ro.json");
@@ -931,6 +983,13 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     });
     expect(staleRes.toast.type).toBe("error");
     expect(staleRes.toast.content).toContain("已过期");
+    const staleDlRes = await full.session.handleCardAction({
+      messageId: handoffCardId,
+      chatId: "oc_full",
+      action: pngDownloadVal as CardAction,
+    });
+    expect(staleDlRes.toast.type).toBe("error");
+    expect(staleDlRes.toast.content).toContain("已过期");
   }, 60_000);
 });
 
