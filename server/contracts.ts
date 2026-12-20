@@ -270,6 +270,11 @@ export type CardAction =
   | { action: "open_jobs"; sessionId: string; page: number }
   | { action: "open_sources"; sessionId: string; beforeSeq?: number }
   | { action: "cite_source"; sessionId: string; ref: string }
+  | { action: "web_page"; ref: string; page: number }
+  | { action: "web_cite"; ref: string; index?: number }
+  | { action: "web_crawl_refresh"; ref: string }
+  | { action: "web_archive_more"; ref: string; offset: number }
+  | { action: "web_scrape_url"; ref: string; index: number }
   | { action: "job_log"; sessionId: string; jobId: string; page: number }
   | { action: "job_stop"; sessionId: string; jobId: string; page: number }
   | { action: "file_page"; sessionId: string; ref: string; page: number }

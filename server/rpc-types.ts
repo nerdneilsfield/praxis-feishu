@@ -155,6 +155,11 @@ export type ForkBoundary = ("before" | "after")
  */
 export type SessionRunState = ("running" | "idle")
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SearchSort".
+ */
+export type SearchSort = ("recent" | "relevance")
+/**
  * Project trust state.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -571,6 +576,11 @@ lines?: (number | null)
 level?: (string | null)
 bridge?: (string | null)
 stderr?: (boolean | null)
+grep?: string[]
+exclude?: string[]
+target?: (string | null)
+since?: (string | null)
+until?: (string | null)
 origin?: (Origin | null)
 }
 /**
@@ -1259,16 +1269,21 @@ kinds?: (string[] | null)
 before?: (number | null)
 limit?: (number | null)
 origin?: (Origin | null)
+exclude?: string[]
+since?: (string | null)
+until?: (string | null)
+sort?: (SearchSort | null)
 }
 /**
- * Both constraints, when present, apply before pagination.
+ * All constraints, when present, apply before pagination.
  */
 export interface SearchScope {
 session_id?: (string | null)
 project?: (string | null)
+group?: (string | null)
 }
 /**
- * Both constraints, when present, apply before pagination.
+ * All constraints, when present, apply before pagination.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SearchScope".
@@ -1276,6 +1291,7 @@ project?: (string | null)
 export interface SearchScope1 {
 session_id?: (string | null)
 project?: (string | null)
+group?: (string | null)
 }
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1299,6 +1315,14 @@ cursor: number
 at: string
 kind: string
 snippet: string
+/**
+ * Sorted, non-overlapping UTF-8 byte ranges relative to `snippet`.
+ */
+match_ranges?: [unknown, unknown][]
+/**
+ * Relevance score (higher is better) when `sort=relevance` and positive terms exist.
+ */
+score?: (number | null)
 }
 /**
  * Parameters for `session/historyPage`.
@@ -1335,6 +1359,32 @@ export interface SessionHistoryPageResult {
  */
 events: SessionEvent[]
 has_more: boolean
+}
+/**
+ * Parameters for `session/historyAround`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionHistoryAroundParams".
+ */
+export interface SessionHistoryAroundParams {
+session_id: string
+seq: number
+before?: (number | null)
+after?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/historyAround`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionHistoryAroundResult".
+ */
+export interface SessionHistoryAroundResult {
+session_id: string
+center_seq: number
+events: SessionEvent[]
+before_truncated: boolean
+after_truncated: boolean
 }
 /**
  * Parameters for `session/blob`.
@@ -2552,6 +2602,201 @@ url: string
 title?: (string | null)
 start_index?: (number | null)
 end_index?: (number | null)
+}
+/**
+ * Parameters for `web/search`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebSearchParams".
+ */
+export interface WebSearchParams {
+workspace: string
+query: string
+limit?: (number | null)
+backend?: (string | null)
+session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `web/search`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebSearchRpcResult".
+ */
+export interface WebSearchRpcResult {
+ok: boolean
+backend: string
+query: string
+call_id: string
+results?: WebSearchResult[]
+citations?: WebCitation[]
+provider_executed?: boolean
+error?: (string | null)
+session_id?: (string | null)
+}
+/**
+ * Parameters for `web/fetch`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebFetchParams".
+ */
+export interface WebFetchParams {
+workspace: string
+url: string
+raw?: boolean
+session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `web/fetch`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebFetchResult".
+ */
+export interface WebFetchResult {
+ok: boolean
+url: string
+status?: (number | null)
+content_type?: (string | null)
+text?: (string | null)
+output_id?: (string | null)
+truncated?: boolean
+error?: (string | null)
+}
+/**
+ * Parameters for `web/scrape`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebScrapeParams".
+ */
+export interface WebScrapeParams {
+workspace: string
+url: string
+formats?: string[]
+only_main_content?: boolean
+include_tags?: string[]
+exclude_tags?: string[]
+max_length?: (number | null)
+backend?: (string | null)
+session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Unified result returned by `web.scrape`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebScrapeResult".
+ */
+export interface WebScrapeResult {
+ok: boolean
+backend: string
+url: string
+final_url: string
+status: number
+content_type: string
+title?: (string | null)
+description?: (string | null)
+canonical?: (string | null)
+language?: (string | null)
+markdown?: (string | null)
+html?: (string | null)
+links?: WebLink[]
+output_id?: (string | null)
+truncated?: boolean
+error?: (string | null)
+}
+/**
+ * One extracted, absolutized, deduplicated hyperlink from a scraped HTML page.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebLink".
+ */
+export interface WebLink {
+url: string
+text?: (string | null)
+title?: (string | null)
+}
+/**
+ * Parameters for `web/map`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebMapParams".
+ */
+export interface WebMapParams {
+workspace: string
+url: string
+search?: (string | null)
+limit?: (number | null)
+include_paths?: string[]
+exclude_paths?: string[]
+backend?: (string | null)
+session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Unified result returned by `web.map`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebMapResult".
+ */
+export interface WebMapResult {
+ok: boolean
+backend: string
+url: string
+final_url: string
+status: number
+links?: WebMapEntry[]
+truncated?: boolean
+error?: (string | null)
+}
+/**
+ * One discovered, normalized, same-origin URL entry from `web.map`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebMapEntry".
+ */
+export interface WebMapEntry {
+url: string
+title?: (string | null)
+description?: (string | null)
+source: string
+}
+/**
+ * Parameters for `web/crawl`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebCrawlParams".
+ */
+export interface WebCrawlParams {
+workspace: string
+url?: (string | null)
+job_id?: (string | null)
+limit?: (number | null)
+max_depth?: (number | null)
+include_paths?: string[]
+exclude_paths?: string[]
+backend?: (string | null)
+session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Unified result returned by `web.crawl`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WebCrawlResult".
+ */
+export interface WebCrawlResult {
+ok: boolean
+backend: string
+url?: (string | null)
+job_id?: (string | null)
+status?: (string | null)
+total?: (number | null)
+completed?: (number | null)
+pages?: WebScrapeResult[]
+output_id?: (string | null)
+truncated?: boolean
+error?: (string | null)
 }
 /**
  * Parameters for `artifacts/list`.

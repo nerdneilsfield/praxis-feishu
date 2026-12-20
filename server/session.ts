@@ -1,5 +1,18 @@
 import { randomBytes } from "node:crypto";
 import { fileCard, jobsCard, jobLogCard, sourcesCard, formatPermissionsLabel, workspaceName } from "./cards.js";
+import {
+  collectSearchItems,
+  isSafeHttpUrl,
+  webArchiveCard,
+  webCrawlCard,
+  webErrorCard,
+  webFetchCard,
+  webLoadingCard,
+  webMapCard,
+  webScrapeCard,
+  webSearchCard,
+  type WebSearchCiteItem,
+} from "./web-cards.js";
 import type {
   BusyBehavior,
   TurnProgress,
@@ -75,6 +88,16 @@ import type {
   TurnCancelParams,
   TurnStartParams,
   TurnStartResult,
+  WebCrawlParams,
+  WebCrawlResult,
+  WebFetchParams,
+  WebFetchResult,
+  WebMapParams,
+  WebMapResult,
+  WebScrapeParams,
+  WebScrapeResult,
+  WebSearchParams,
+  WebSearchRpcResult,
   WorkspaceFileReadParams,
   WorkspaceFileReadResult,
   WatchNotification,
@@ -417,6 +440,350 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const fileRefs = new Map<string, Readonly<{ chatId: string; sessionId: string; workspace: string; path: string; revision: string }>>();
   const searchRefs = new Map<string, Readonly<{ chatId: string; sessionId: string; workspace: string; seq: number; callId: string; title: string; url: string }>>();
+  type WebRefEntry =
+    | Readonly<{
+      kind: "search";
+      chatId: string;
+      workspace: string;
+      sessionId: string | null;
+      result: WebSearchRpcResult;
+      items: WebSearchCiteItem[];
+    }>
+    | Readonly<{
+      kind: "fetch";
+      chatId: string;
+      workspace: string;
+      sessionId: string | null;
+      result: WebFetchResult;
+    }>
+    | Readonly<{
+      kind: "scrape";
+      chatId: string;
+      workspace: string;
+      sessionId: string | null;
+      result: WebScrapeResult;
+    }>
+    | Readonly<{
+      kind: "map";
+      chatId: string;
+      workspace: string;
+      sessionId: string | null;
+      result: WebMapResult;
+      items: WebSearchCiteItem[];
+    }>
+    | Readonly<{
+      kind: "crawl";
+      chatId: string;
+      workspace: string;
+      sessionId: string | null;
+      backend?: string;
+      result: WebCrawlResult;
+      items: WebSearchCiteItem[];
+    }>;
+  const webRefs = new Map<string, WebRefEntry>();
+  const webCardGen = new Map<string, number>();
+
+  const nextWebCardGen = (messageId: string): number => {
+    const next = (webCardGen.get(messageId) ?? 0) + 1;
+    if (webCardGen.size >= 200 && !webCardGen.has(messageId)) {
+      const oldest = webCardGen.keys().next().value;
+      if (oldest) webCardGen.delete(oldest);
+    }
+    webCardGen.set(messageId, next);
+    return next;
+  };
+
+  const rememberWebRef = (entry: WebRefEntry): string => {
+    let key = randomBytes(6).toString("base64url");
+    while (webRefs.has(key)) key = randomBytes(6).toString("base64url");
+    if (webRefs.size >= 200) {
+      const oldest = webRefs.keys().next().value;
+      if (oldest) webRefs.delete(oldest);
+    }
+    webRefs.set(key, Object.freeze(entry));
+    return key;
+  };
+
+  const formatWebRpcError = (err: unknown, command: string): string => {
+    if (err instanceof RpcCallError) {
+      if (err.dataCode === "denied") {
+        if (err.message.includes("workspace is not admitted")) {
+          return "当前工作区未在 Daemon 受信任放行列表中，拒绝执行。";
+        }
+        if (err.message.includes("lacks required permission")) {
+          return command === "/crawl"
+            ? "当前远程权限不足（启动新爬取需要 message 权限，只读权限仅允许查询 job_id 状态）。"
+            : "当前远程权限不足，请检查 Daemon 的 [[remote]] 授权配置。";
+        }
+        return `权限被拒绝：${err.message}`;
+      }
+      if (err.dataCode === "invalid") return `参数无效：${err.message}`;
+      if (err.dataCode === "not_found") return `目标不存在：${err.message}`;
+      return err.message;
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  const renderWebEntryCard = (ref: string, entry: WebRefEntry, page: number): FeishuCard => {
+    switch (entry.kind) {
+      case "search":
+        return webSearchCard({ ref, workspace: entry.workspace, sessionId: entry.sessionId, result: entry.result, items: entry.items, page });
+      case "fetch":
+        return webFetchCard({ ref, workspace: entry.workspace, sessionId: entry.sessionId, result: entry.result, page });
+      case "scrape":
+        return webScrapeCard({ ref, workspace: entry.workspace, sessionId: entry.sessionId, result: entry.result, page });
+      case "map":
+        return webMapCard({ ref, workspace: entry.workspace, sessionId: entry.sessionId, result: entry.result, items: entry.items, page });
+      case "crawl":
+        return webCrawlCard({ ref, workspace: entry.workspace, sessionId: entry.sessionId, result: entry.result, items: entry.items, page });
+    }
+  };
+
+  const buildCrawlItems = (res: WebCrawlResult): WebSearchCiteItem[] => {
+    const out: WebSearchCiteItem[] = [];
+    for (const p of res.pages ?? []) {
+      const url = isSafeHttpUrl(p.final_url) ? p.final_url : p.url;
+      if (!isSafeHttpUrl(url)) continue;
+      out.push({
+        title: (p.title ?? "").replace(/[\r\n[\]]+/g, " ").trim() || url,
+        url,
+        ...(p.markdown ? { snippet: p.markdown } : p.html ? { snippet: p.html } : {}),
+      });
+    }
+    return out;
+  };
+
+  const buildMapItems = (res: WebMapResult): WebSearchCiteItem[] => {
+    const out: WebSearchCiteItem[] = [];
+    const seen = new Set<string>();
+    for (const link of res.links ?? []) {
+      if (!isSafeHttpUrl(link.url) || seen.has(link.url)) continue;
+      seen.add(link.url);
+      out.push({
+        title: (link.title ?? "").replace(/[\r\n[\]]+/g, " ").trim() || link.url,
+        url: link.url,
+        ...(link.description ? { snippet: link.description } : {}),
+      });
+    }
+    return out;
+  };
+
+  const ensureWebBinding = async (chatId: string): Promise<ChatBinding | null> => {
+    const existing = state.sessions[chatId];
+    if (existing) return existing;
+    const { workspaces } = await rpc.call<WorkspaceListResult>("workspace/list", { origin } satisfies WorkspaceListParams);
+    if (workspaces.length === 1) {
+      const bound: ChatBinding = { workspace: workspaces[0]!, session_id: null };
+      state.sessions[chatId] = bound;
+      await persist();
+      return bound;
+    }
+    if (workspaces.length > 1) {
+      await deps.feishu.sendCard(chatId, deps.cards.workspacePicker({
+        workspaces,
+        current: null,
+        prompt: "先选择一个受信任工作区，再执行网页命令：",
+      }));
+      return null;
+    }
+    await deps.feishu.sendCard(chatId, webErrorCard({
+      command: "web",
+      target: "",
+      message: "当前没有可用的受信任工作区，请先在本机信任项目后重试。",
+    }));
+    return null;
+  };
+
+  const runWebCommand = async (chatId: string, cmd: Extract<Command, { kind: "web_search" | "web_fetch" | "web_scrape" | "web_map" | "web_crawl" }>): Promise<void> => {
+    const commandLabel = cmd.kind === "web_search" ? "/search"
+      : cmd.kind === "web_fetch" ? "/fetch"
+      : cmd.kind === "web_scrape" ? "/scrape"
+      : cmd.kind === "web_map" ? "/map"
+      : "/crawl";
+    const usage = cmd.kind === "web_search" ? "用法：/search <关键词> [--backend auto|mcp|crw|firecrawl|praxis] [--limit 5]"
+      : cmd.kind === "web_fetch" ? "用法：/fetch <URL> [--raw]"
+      : cmd.kind === "web_scrape" ? "用法：/scrape <URL> [--backend auto|local|mcp|crw|firecrawl] [--full] [--max-length N]"
+      : cmd.kind === "web_map" ? "用法：/map <URL> [--search 词] [--limit 100] [--include /docs] [--exclude /blog] [--backend ...]"
+      : "用法：/crawl <URL|job_id> [--limit N] [--max-depth N] [--include /docs] [--backend crw|firecrawl|mcp]";
+    const target = cmd.kind === "web_search" ? cmd.query
+      : cmd.kind === "web_crawl" ? (cmd.url ?? cmd.jobId ?? "")
+      : cmd.url;
+    if (cmd.parseError) {
+      await deps.feishu.sendCard(chatId, webErrorCard({ command: commandLabel, target, message: cmd.parseError }));
+      return;
+    }
+    if (!target.trim()) {
+      await deps.feishu.sendCard(chatId, webErrorCard({ command: commandLabel, target: "", message: usage }));
+      return;
+    }
+    const binding = await ensureWebBinding(chatId);
+    if (!binding) return;
+    const sessionId = binding.session_id;
+    const msgId = await deps.feishu.sendCard(chatId, webLoadingCard({
+      command: commandLabel,
+      target,
+      workspace: binding.workspace,
+      sessionId,
+    }));
+    const finish = async (card: FeishuCard) => {
+      await deps.feishu.updateCard(msgId, card);
+    };
+    try {
+      if (cmd.kind === "web_search") {
+        const res = await rpc.call<WebSearchRpcResult>("web/search", {
+          workspace: binding.workspace,
+          query: cmd.query,
+          ...(cmd.limit !== undefined ? { limit: cmd.limit } : {}),
+          ...(cmd.backend ? { backend: cmd.backend } : {}),
+          ...(sessionId ? { session_id: sessionId } : {}),
+          origin,
+        } satisfies WebSearchParams);
+        if (!res.ok) {
+          await finish(webErrorCard({
+            command: commandLabel,
+            target: cmd.query,
+            backend: res.backend,
+            workspace: binding.workspace,
+            sessionId,
+            message: res.error || "网页搜索失败",
+          }));
+          return;
+        }
+        const items = collectSearchItems(res);
+        const entry: WebRefEntry = { kind: "search", chatId, workspace: binding.workspace, sessionId, result: res, items };
+        const ref = rememberWebRef(entry);
+        await finish(renderWebEntryCard(ref, entry, 0));
+        return;
+      }
+      if (cmd.kind === "web_fetch") {
+        const res = await rpc.call<WebFetchResult>("web/fetch", {
+          workspace: binding.workspace,
+          url: cmd.url,
+          raw: cmd.raw,
+          ...(sessionId ? { session_id: sessionId } : {}),
+          origin,
+        } satisfies WebFetchParams);
+        if (!res.ok) {
+          await finish(webErrorCard({
+            command: commandLabel,
+            target: res.url || cmd.url,
+            status: res.status ?? null,
+            workspace: binding.workspace,
+            sessionId,
+            message: res.error || "网页读取失败",
+          }));
+          return;
+        }
+        const entry: WebRefEntry = { kind: "fetch", chatId, workspace: binding.workspace, sessionId, result: res };
+        const ref = rememberWebRef(entry);
+        await finish(renderWebEntryCard(ref, entry, 0));
+        return;
+      }
+      if (cmd.kind === "web_scrape") {
+        const res = await rpc.call<WebScrapeResult>("web/scrape", {
+          workspace: binding.workspace,
+          url: cmd.url,
+          formats: ["markdown", "links"],
+          only_main_content: cmd.onlyMainContent,
+          ...(cmd.includeTags.length > 0 ? { include_tags: cmd.includeTags } : {}),
+          ...(cmd.excludeTags.length > 0 ? { exclude_tags: cmd.excludeTags } : {}),
+          ...(cmd.maxLength !== undefined ? { max_length: cmd.maxLength } : {}),
+          ...(cmd.backend ? { backend: cmd.backend } : {}),
+          ...(sessionId ? { session_id: sessionId } : {}),
+          origin,
+        } satisfies WebScrapeParams);
+        if (!res.ok) {
+          await finish(webErrorCard({
+            command: commandLabel,
+            target: res.final_url || res.url || cmd.url,
+            backend: res.backend,
+            status: res.status || null,
+            workspace: binding.workspace,
+            sessionId,
+            message: res.error || "网页抓取失败",
+          }));
+          return;
+        }
+        const entry: WebRefEntry = { kind: "scrape", chatId, workspace: binding.workspace, sessionId, result: res };
+        const ref = rememberWebRef(entry);
+        await finish(renderWebEntryCard(ref, entry, 0));
+        return;
+      }
+      if (cmd.kind === "web_map") {
+        const res = await rpc.call<WebMapResult>("web/map", {
+          workspace: binding.workspace,
+          url: cmd.url,
+          ...(cmd.search ? { search: cmd.search } : {}),
+          ...(cmd.limit !== undefined ? { limit: cmd.limit } : {}),
+          ...(cmd.includePaths.length > 0 ? { include_paths: cmd.includePaths } : {}),
+          ...(cmd.excludePaths.length > 0 ? { exclude_paths: cmd.excludePaths } : {}),
+          ...(cmd.backend ? { backend: cmd.backend } : {}),
+          ...(sessionId ? { session_id: sessionId } : {}),
+          origin,
+        } satisfies WebMapParams);
+        if (!res.ok) {
+          await finish(webErrorCard({
+            command: commandLabel,
+            target: res.final_url || res.url || cmd.url,
+            backend: res.backend,
+            status: res.status || null,
+            workspace: binding.workspace,
+            sessionId,
+            message: res.error || "站点链接发现失败",
+          }));
+          return;
+        }
+        const items = buildMapItems(res);
+        const entry: WebRefEntry = { kind: "map", chatId, workspace: binding.workspace, sessionId, result: res, items };
+        const ref = rememberWebRef(entry);
+        await finish(renderWebEntryCard(ref, entry, 0));
+        return;
+      }
+      const res = await rpc.call<WebCrawlResult>("web/crawl", {
+        workspace: binding.workspace,
+        ...(cmd.url ? { url: cmd.url } : {}),
+        ...(cmd.jobId ? { job_id: cmd.jobId } : {}),
+        ...(cmd.limit !== undefined ? { limit: cmd.limit } : {}),
+        ...(cmd.maxDepth !== undefined ? { max_depth: cmd.maxDepth } : {}),
+        ...(cmd.includePaths.length > 0 ? { include_paths: cmd.includePaths } : {}),
+        ...(cmd.excludePaths.length > 0 ? { exclude_paths: cmd.excludePaths } : {}),
+        ...(cmd.backend ? { backend: cmd.backend } : {}),
+        ...(sessionId ? { session_id: sessionId } : {}),
+        origin,
+      } satisfies WebCrawlParams);
+      if (!res.ok) {
+        await finish(webErrorCard({
+          command: commandLabel,
+          target,
+          backend: res.backend,
+          workspace: binding.workspace,
+          sessionId,
+          message: res.error || "站点爬取失败",
+        }));
+        return;
+      }
+      const items = buildCrawlItems(res);
+      const entry: WebRefEntry = {
+        kind: "crawl",
+        chatId,
+        workspace: binding.workspace,
+        sessionId,
+        ...(cmd.backend ? { backend: cmd.backend } : {}),
+        result: res,
+        items,
+      };
+      const ref = rememberWebRef(entry);
+      await finish(renderWebEntryCard(ref, entry, 0));
+    } catch (err) {
+      await finish(webErrorCard({
+        command: commandLabel,
+        target,
+        workspace: binding.workspace,
+        sessionId,
+        message: formatWebRpcError(err, commandLabel),
+      }));
+    }
+  };
 
   const rememberSearchRef = (
     chatId: string,
@@ -1207,6 +1574,16 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         else await deps.feishu.sendCard(incoming.chatId, await listSources(incoming.chatId, sessionId, binding.workspace));
         return;
       }
+      if (
+        command.kind === "web_search" ||
+        command.kind === "web_fetch" ||
+        command.kind === "web_scrape" ||
+        command.kind === "web_map" ||
+        command.kind === "web_crawl"
+      ) {
+        await runWebCommand(incoming.chatId, command);
+        return;
+      }
       if (command.kind === "history") {
         if (!binding || !sessionId) {
           await tell(incoming.chatId, "还没有会话。先用 /sessions 选择或发一条消息。");
@@ -1577,6 +1954,320 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }
         await startTurn(incoming.chatId, incoming.messageId, entry.workspace, { message: citation }, entry.sessionId);
         return { toast: { type: "success", content: "已引用来源到原会话" } };
+      }
+      if (
+        action.action === "web_page" ||
+        action.action === "web_cite" ||
+        action.action === "web_crawl_refresh" ||
+        action.action === "web_archive_more" ||
+        action.action === "web_scrape_url"
+      ) {
+        const binding = state.sessions[incoming.chatId];
+        const entry = webRefs.get(action.ref);
+        const stale = !entry ||
+          entry.chatId !== incoming.chatId ||
+          !binding ||
+          binding.workspace !== entry.workspace ||
+          (binding.session_id ?? null) !== entry.sessionId;
+        if (stale) {
+          return {
+            card: {
+              type: "raw",
+              data: webErrorCard({
+                command: "web",
+                target: "",
+                message: "网页卡片引用已失效，或当前会话/工作区已切换，请重新执行命令。",
+              }),
+            },
+            toast: { type: "error", content: "引用已失效或会话已切换" },
+          };
+        }
+        if (action.action === "web_page") {
+          nextWebCardGen(incoming.messageId);
+          return render(renderWebEntryCard(action.ref, entry, action.page), "已翻页", "info");
+        }
+        if (action.action === "web_cite") {
+          let title = "";
+          let url = "";
+          if (entry.kind === "crawl" && action.index === undefined) {
+            if (isSafeHttpUrl(entry.result.url)) {
+              url = entry.result.url;
+              title = entry.result.url;
+            } else {
+              const first = entry.items[0];
+              if (!first || !isSafeHttpUrl(first.url)) {
+                return failure("所选链接无效或已失效，请重新执行命令。");
+              }
+              title = first.title;
+              url = first.url;
+            }
+          } else if (entry.kind === "search" || entry.kind === "map" || entry.kind === "crawl") {
+            const item = action.index !== undefined ? entry.items[action.index] : entry.items[0];
+            if (!item || !isSafeHttpUrl(item.url)) {
+              return failure("所选链接无效或已失效，请重新执行命令。");
+            }
+            title = item.title;
+            url = item.url;
+          } else if (entry.kind === "fetch") {
+            url = entry.result.url;
+            title = entry.result.url;
+          } else {
+            url = isSafeHttpUrl(entry.result.final_url) ? entry.result.final_url : entry.result.url;
+            title = entry.result.title || url;
+          }
+          if (!isSafeHttpUrl(url)) {
+            return failure("仅支持引用 http/https 来源链接。");
+          }
+          const cleanTitle = title.replace(/[\r\n[\]]+/g, " ").trim() || url;
+          const citation = `引用来源：[${cleanTitle}](${url})`;
+          const citeMsgId = [incoming.messageId, "web_cite", action.ref, action.index ?? "root"].join(":");
+          if (entry.sessionId && busy.has(entry.sessionId)) {
+            const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
+              session_id: entry.sessionId,
+              text: citation,
+              origin,
+              client_msg_id: citeMsgId,
+              workspace: entry.workspace,
+            } satisfies InboxQueueParams);
+            if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
+            return { toast: { type: "success", content: "已引用网页并加入队列" } };
+          }
+          await startTurn(
+            incoming.chatId,
+            citeMsgId,
+            entry.workspace,
+            { message: citation },
+            entry.sessionId,
+          );
+          return { toast: { type: "success", content: entry.sessionId ? "已引用网页到原会话" : "已引用网页并新建会话" } };
+        }
+        if (action.action === "web_crawl_refresh") {
+          if (entry.kind !== "crawl" || !entry.result.job_id) {
+            return failure("当前卡片不包含可刷新的爬取任务 ID。");
+          }
+          const jobId = entry.result.job_id;
+          const gen = nextWebCardGen(incoming.messageId);
+          void Promise.resolve().then(async () => {
+            try {
+              const res = await rpc.call<WebCrawlResult>("web/crawl", {
+                workspace: entry.workspace,
+                job_id: jobId,
+                ...(entry.backend ? { backend: entry.backend } : {}),
+                ...(entry.sessionId ? { session_id: entry.sessionId } : {}),
+                origin,
+              } satisfies WebCrawlParams);
+              if (webCardGen.get(incoming.messageId) !== gen) return;
+              const current = state.sessions[incoming.chatId];
+              if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+                await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+                  command: "/crawl",
+                  target: jobId,
+                  message: "刷新期间会话或工作区已切换，结果未应用。",
+                }));
+                return;
+              }
+              if (!res.ok) {
+                await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+                  command: "/crawl",
+                  target: jobId,
+                  backend: res.backend,
+                  workspace: entry.workspace,
+                  sessionId: entry.sessionId,
+                  message: res.error || "刷新爬取状态失败",
+                  retryCrawlRef: action.ref,
+                }));
+                return;
+              }
+              webRefs.delete(action.ref);
+              const items = buildCrawlItems(res);
+              const nextEntry: WebRefEntry = {
+                kind: "crawl",
+                chatId: entry.chatId,
+                workspace: entry.workspace,
+                sessionId: entry.sessionId,
+                ...(entry.backend ? { backend: entry.backend } : {}),
+                result: res,
+                items,
+              };
+              const nextRef = rememberWebRef(nextEntry);
+              await deps.feishu.updateCard(incoming.messageId, renderWebEntryCard(nextRef, nextEntry, 0));
+            } catch (err) {
+              if (webCardGen.get(incoming.messageId) !== gen) return;
+              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+                command: "/crawl",
+                target: jobId,
+                workspace: entry.workspace,
+                sessionId: entry.sessionId,
+                message: formatWebRpcError(err, "/crawl"),
+                retryCrawlRef: action.ref,
+              }));
+            }
+          }).catch((err: unknown) => logError("feishu.web.crawl.refresh.failed", err, { messageId: incoming.messageId }));
+          return {
+            card: {
+              type: "raw",
+              data: webLoadingCard({
+                command: "/crawl",
+                target: jobId,
+                workspace: entry.workspace,
+                sessionId: entry.sessionId,
+                detail: "正在刷新爬取任务状态，完成后自动更新本卡片…",
+              }),
+            },
+            toast: { type: "loading", content: "正在刷新爬取状态…" },
+          };
+        }
+        if (action.action === "web_archive_more") {
+          if (entry.kind !== "fetch" && entry.kind !== "scrape" && entry.kind !== "crawl") {
+            return failure("当前结果没有可分页读取的会话归档。");
+          }
+          const outputId = entry.result.output_id ?? null;
+          if (!outputId || !entry.sessionId) {
+            return failure("当前结果没有可分页读取的会话归档。");
+          }
+          const sessionIdForArchive = entry.sessionId;
+          const title = entry.kind === "scrape" ? (entry.result.title || entry.result.final_url || entry.result.url)
+            : entry.kind === "fetch" ? entry.result.url
+            : (entry.result.job_id || entry.result.url || "crawl");
+          const url = entry.kind === "scrape" ? (isSafeHttpUrl(entry.result.final_url) ? entry.result.final_url : entry.result.url)
+            : entry.kind === "fetch" ? entry.result.url
+            : (entry.result.url ?? "");
+          const gen = nextWebCardGen(incoming.messageId);
+          void Promise.resolve().then(async () => {
+            try {
+              const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
+                session_id: sessionIdForArchive,
+                ref: outputId,
+                offset: action.offset,
+                limit: 3000,
+                origin,
+              });
+              if (webCardGen.get(incoming.messageId) !== gen) return;
+              const current = state.sessions[incoming.chatId];
+              if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+                await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+                  command: "归档读取",
+                  target: outputId,
+                  message: "读取期间会话或工作区已切换，结果未应用。",
+                }));
+                return;
+              }
+              const rawBuf = Buffer.from(chunk.data, "base64");
+              const { text, consumedBytes } = decodeUtf8ArchiveChunk(rawBuf, chunk.eof);
+              const nextOffset = chunk.eof ? chunk.nextOffset : action.offset + consumedBytes;
+              await deps.feishu.updateCard(incoming.messageId, webArchiveCard({
+                ref: action.ref,
+                workspace: entry.workspace,
+                sessionId: sessionIdForArchive,
+                title,
+                url,
+                outputId,
+                text,
+                offset: action.offset,
+                nextOffset,
+                eof: chunk.eof && consumedBytes === rawBuf.length,
+                totalSize: chunk.size,
+              }));
+            } catch (err) {
+              if (webCardGen.get(incoming.messageId) !== gen) return;
+              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+                command: "归档读取",
+                target: outputId,
+                workspace: entry.workspace,
+                sessionId: sessionIdForArchive,
+                message: formatWebRpcError(err, "artifacts/read"),
+              }));
+            }
+          }).catch((err: unknown) => logError("feishu.web.archive.failed", err, { messageId: incoming.messageId }));
+          return {
+            card: {
+              type: "raw",
+              data: webLoadingCard({
+                command: "归档读取",
+                target: title,
+                workspace: entry.workspace,
+                sessionId: sessionIdForArchive,
+                detail: "正在读取完整归档内容，完成后自动更新本卡片…",
+              }),
+            },
+            toast: { type: "loading", content: "正在读取归档…" },
+          };
+        }
+        // web_scrape_url
+        if (entry.kind !== "search" && entry.kind !== "map") {
+          return failure("当前卡片不支持直接抓取子链接。");
+        }
+        const item = entry.items[action.index];
+        if (!item || !isSafeHttpUrl(item.url)) {
+          return failure("所选链接无效或已失效，请重新执行命令。");
+        }
+        const targetUrl = item.url;
+        const gen = nextWebCardGen(incoming.messageId);
+        void Promise.resolve().then(async () => {
+          try {
+            const res = await rpc.call<WebScrapeResult>("web/scrape", {
+              workspace: entry.workspace,
+              url: targetUrl,
+              formats: ["markdown", "links"],
+              only_main_content: true,
+              ...(entry.sessionId ? { session_id: entry.sessionId } : {}),
+              origin,
+            } satisfies WebScrapeParams);
+            if (webCardGen.get(incoming.messageId) !== gen) return;
+            const current = state.sessions[incoming.chatId];
+            if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+                command: "/scrape",
+                target: targetUrl,
+                message: "抓取期间会话或工作区已切换，结果未应用。",
+              }));
+              return;
+            }
+            if (!res.ok) {
+              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+                command: "/scrape",
+                target: res.final_url || res.url || targetUrl,
+                backend: res.backend,
+                status: res.status || null,
+                workspace: entry.workspace,
+                sessionId: entry.sessionId,
+                message: res.error || "网页抓取失败",
+              }));
+              return;
+            }
+            const nextEntry: WebRefEntry = {
+              kind: "scrape",
+              chatId: entry.chatId,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              result: res,
+            };
+            const nextRef = rememberWebRef(nextEntry);
+            await deps.feishu.updateCard(incoming.messageId, renderWebEntryCard(nextRef, nextEntry, 0));
+          } catch (err) {
+            if (webCardGen.get(incoming.messageId) !== gen) return;
+            await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+              command: "/scrape",
+              target: targetUrl,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              message: formatWebRpcError(err, "/scrape"),
+            }));
+          }
+        }).catch((err: unknown) => logError("feishu.web.scrape.failed", err, { messageId: incoming.messageId }));
+        return {
+          card: {
+            type: "raw",
+            data: webLoadingCard({
+              command: "/scrape",
+              target: targetUrl,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              detail: "正在通过 Daemon 抓取网页正文，完成后自动更新本卡片…",
+            }),
+          },
+          toast: { type: "loading", content: "正在抓取网页…" },
+        };
       }
       if (action.action === "file_page" || action.action === "cite_file") {
         const binding = state.sessions[incoming.chatId];
@@ -2064,6 +2755,11 @@ type Command =
   | { kind: "outline" }
   | { kind: "jobs" }
   | { kind: "sources" }
+  | { kind: "web_search"; query: string; limit?: number; backend?: string; parseError?: string }
+  | { kind: "web_fetch"; url: string; raw: boolean; parseError?: string }
+  | { kind: "web_scrape"; url: string; backend?: string; onlyMainContent: boolean; maxLength?: number; includeTags: string[]; excludeTags: string[]; parseError?: string }
+  | { kind: "web_map"; url: string; search?: string; limit?: number; includePaths: string[]; excludePaths: string[]; backend?: string; parseError?: string }
+  | { kind: "web_crawl"; url?: string; jobId?: string; limit?: number; maxDepth?: number; includePaths: string[]; excludePaths: string[]; backend?: string; parseError?: string }
   | { kind: "history"; more: boolean }
   | { kind: "queue"; clear: boolean }
   | { kind: "drop"; seq: number }
@@ -2123,6 +2819,21 @@ function parseCommand(raw: string): Command {
   if (text === "/outline") return { kind: "outline" };
   if (text === "/jobs") return { kind: "jobs" };
   if (text === "/sources") return { kind: "sources" };
+  if (text === "/search" || /^\/search\s+/s.test(text)) {
+    return parseWebSearchArgs(text.slice("/search".length).trim());
+  }
+  if (text === "/fetch" || /^\/fetch\s+/s.test(text)) {
+    return parseWebFetchArgs(text.slice("/fetch".length).trim());
+  }
+  if (text === "/scrape" || /^\/scrape\s+/s.test(text)) {
+    return parseWebScrapeArgs(text.slice("/scrape".length).trim());
+  }
+  if (text === "/map" || /^\/map\s+/s.test(text)) {
+    return parseWebMapArgs(text.slice("/map".length).trim());
+  }
+  if (text === "/crawl" || /^\/crawl\s+/s.test(text)) {
+    return parseWebCrawlArgs(text.slice("/crawl".length).trim());
+  }
   if (text === "/history") return { kind: "history", more: false };
   if (/^\/history\s+more$/.test(text)) return { kind: "history", more: true };
   if (text === "/queue") return { kind: "queue", clear: false };
@@ -2197,6 +2908,223 @@ function splitWords(raw: string): string[] {
   if (quote) throw new Error("参数引号未闭合");
   if (cur.length > 0) words.push(cur);
   return words;
+}
+
+function decodeUtf8ArchiveChunk(buf: Buffer, eof: boolean): { text: string; consumedBytes: number } {
+  let validLen = buf.length;
+  if (!eof && validLen > 0) {
+    // Walk back at most 3 trailing bytes to avoid splitting a multi-byte UTF-8 sequence.
+    let back = 0;
+    while (back < 3 && back < validLen && (buf[validLen - 1 - back]! & 0xc0) === 0x80) {
+      back += 1;
+    }
+    if (back < validLen) {
+      const leadIdx = validLen - 1 - back;
+      const lead = buf[leadIdx]!;
+      const expected = (lead & 0x80) === 0 ? 1
+        : (lead & 0xe0) === 0xc0 ? 2
+        : (lead & 0xf0) === 0xe0 ? 3
+        : (lead & 0xf8) === 0xf0 ? 4
+        : 1;
+      const available = validLen - leadIdx;
+      if (available < expected) {
+        validLen = leadIdx;
+      }
+    }
+  }
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(0, validLen));
+    return { text, consumedBytes: validLen };
+  } catch {
+    throw new Error("该归档不是有效 UTF-8 文本，暂不支持在飞书预览。");
+  }
+}
+
+function safeSplitWords(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  try {
+    return splitWords(trimmed);
+  } catch {
+    return trimmed.split(/\s+/);
+  }
+}
+
+function parsePosIntStrict(flag: string, raw: string | undefined): { value?: number; error?: string } {
+  if (!raw) return { error: `参数 ${flag} 缺少正整数值。` };
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    return { error: `参数 ${flag} 需要正整数，收到 \`${raw}\`。` };
+  }
+  return { value: n };
+}
+
+function parseWebSearchArgs(raw: string): Extract<Command, { kind: "web_search" }> {
+  const tokens = safeSplitWords(raw);
+  const rest: string[] = [];
+  let limit: number | undefined;
+  let backend: string | undefined;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i]!;
+    if (t === "--limit" || t === "-n") {
+      const parsed = parsePosIntStrict(t, tokens[++i]);
+      if (parsed.error) return { kind: "web_search", query: "", parseError: parsed.error };
+      limit = parsed.value;
+    } else if (t === "--backend") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_search", query: "", parseError: "参数 --backend 缺少取值。" };
+      backend = val;
+    } else {
+      rest.push(t);
+    }
+  }
+  return { kind: "web_search", query: rest.join(" ").trim(), limit, backend };
+}
+
+function parseWebFetchArgs(raw: string): Extract<Command, { kind: "web_fetch" }> {
+  const tokens = safeSplitWords(raw);
+  const rest: string[] = [];
+  let rawMode = false;
+  for (const t of tokens) {
+    if (t === "--raw") rawMode = true;
+    else rest.push(t);
+  }
+  return { kind: "web_fetch", url: rest[0] ?? "", raw: rawMode };
+}
+
+function parseWebScrapeArgs(raw: string): Extract<Command, { kind: "web_scrape" }> {
+  const tokens = safeSplitWords(raw);
+  const rest: string[] = [];
+  const includeTags: string[] = [];
+  const excludeTags: string[] = [];
+  let backend: string | undefined;
+  let onlyMainContent = true;
+  let maxLength: number | undefined;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i]!;
+    if (t === "--full" || t === "--full-page") {
+      onlyMainContent = false;
+    } else if (t === "--backend") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_scrape", url: "", onlyMainContent, includeTags, excludeTags, parseError: "参数 --backend 缺少取值。" };
+      backend = val;
+    } else if (t === "--max-length") {
+      const parsed = parsePosIntStrict(t, tokens[++i]);
+      if (parsed.error) return { kind: "web_scrape", url: "", onlyMainContent, includeTags, excludeTags, parseError: parsed.error };
+      maxLength = parsed.value;
+    } else if (t === "--include-tag") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_scrape", url: "", onlyMainContent, includeTags, excludeTags, parseError: "参数 --include-tag 缺少标签名。" };
+      includeTags.push(val);
+    } else if (t === "--exclude-tag") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_scrape", url: "", onlyMainContent, includeTags, excludeTags, parseError: "参数 --exclude-tag 缺少标签名。" };
+      excludeTags.push(val);
+    } else {
+      rest.push(t);
+    }
+  }
+  return { kind: "web_scrape", url: rest[0] ?? "", backend, onlyMainContent, maxLength, includeTags, excludeTags };
+}
+
+function parseWebMapArgs(raw: string): Extract<Command, { kind: "web_map" }> {
+  const tokens = safeSplitWords(raw);
+  const rest: string[] = [];
+  const includePaths: string[] = [];
+  const excludePaths: string[] = [];
+  let search: string | undefined;
+  let limit: number | undefined;
+  let backend: string | undefined;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i]!;
+    if (t === "--search") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_map", url: "", includePaths, excludePaths, parseError: "参数 --search 缺少关键词。" };
+      search = val;
+    } else if (t === "--limit" || t === "-n") {
+      const parsed = parsePosIntStrict(t, tokens[++i]);
+      if (parsed.error) return { kind: "web_map", url: "", includePaths, excludePaths, parseError: parsed.error };
+      limit = parsed.value;
+    } else if (t === "--include" || t === "--include-path") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_map", url: "", includePaths, excludePaths, parseError: `参数 ${t} 缺少路径前缀。` };
+      includePaths.push(val);
+    } else if (t === "--exclude" || t === "--exclude-path") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_map", url: "", includePaths, excludePaths, parseError: `参数 ${t} 缺少路径前缀。` };
+      excludePaths.push(val);
+    } else if (t === "--backend") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_map", url: "", includePaths, excludePaths, parseError: "参数 --backend 缺少取值。" };
+      backend = val;
+    } else {
+      rest.push(t);
+    }
+  }
+  return { kind: "web_map", url: rest[0] ?? "", search, limit, includePaths, excludePaths, backend };
+}
+
+function parseWebCrawlArgs(raw: string): Extract<Command, { kind: "web_crawl" }> {
+  const tokens = safeSplitWords(raw);
+  const rest: string[] = [];
+  const includePaths: string[] = [];
+  const excludePaths: string[] = [];
+  let jobId: string | undefined;
+  let limit: number | undefined;
+  let maxDepth: number | undefined;
+  let backend: string | undefined;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i]!;
+    if (t === "--job" || t === "--job-id") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_crawl", includePaths, excludePaths, parseError: `参数 ${t} 缺少 job_id。` };
+      jobId = val;
+    } else if (t === "--limit" || t === "-n") {
+      const parsed = parsePosIntStrict(t, tokens[++i]);
+      if (parsed.error) return { kind: "web_crawl", includePaths, excludePaths, parseError: parsed.error };
+      limit = parsed.value;
+    } else if (t === "--max-depth") {
+      const parsed = parsePosIntStrict(t, tokens[++i]);
+      if (parsed.error) return { kind: "web_crawl", includePaths, excludePaths, parseError: parsed.error };
+      maxDepth = parsed.value;
+    } else if (t === "--include" || t === "--include-path") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_crawl", includePaths, excludePaths, parseError: `参数 ${t} 缺少路径前缀。` };
+      includePaths.push(val);
+    } else if (t === "--exclude" || t === "--exclude-path") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_crawl", includePaths, excludePaths, parseError: `参数 ${t} 缺少路径前缀。` };
+      excludePaths.push(val);
+    } else if (t === "--backend") {
+      const val = tokens[++i];
+      if (!val) return { kind: "web_crawl", includePaths, excludePaths, parseError: "参数 --backend 缺少取值。" };
+      backend = val;
+    } else {
+      rest.push(t);
+    }
+  }
+  let url: string | undefined;
+  if (rest.length > 0) {
+    if (rest[0] === "status") {
+      if (!rest[1]) {
+        return { kind: "web_crawl", includePaths, excludePaths, parseError: "用法：/crawl status <job_id>" };
+      }
+      if (jobId) {
+        return { kind: "web_crawl", includePaths, excludePaths, parseError: "参数无效：请只提供一个 job_id。" };
+      }
+      jobId = rest[1];
+    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rest[0]!)) {
+      url = rest[0];
+    } else if (!jobId) {
+      jobId = rest[0];
+    } else {
+      return { kind: "web_crawl", includePaths, excludePaths, parseError: "参数无效：/crawl 不能同时指定多个目标。" };
+    }
+  }
+  if (url && jobId) {
+    return { kind: "web_crawl", url, jobId, includePaths, excludePaths, parseError: "参数无效：/crawl 不能同时指定 URL 和 job_id。" };
+  }
+  return { kind: "web_crawl", url, jobId, limit, maxDepth, includePaths, excludePaths, backend };
 }
 
 function parsePermissionsControl(raw: string): ControlOp {

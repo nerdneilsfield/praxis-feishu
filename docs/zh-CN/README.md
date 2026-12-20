@@ -44,8 +44,8 @@ allow = ["read", "message", "control", "decide"]
 
 | 权限 | 本 bridge 用它做的事 |
 | --- | --- |
-| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`models/list` |
-| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel` |
+| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
+| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel`、`web/crawl`（按 `url` 启动） |
 | `control` | `/refine`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload`、`/drop`、`/queue clear` |
 | `decide` | `decision/answer` |
 
@@ -95,6 +95,11 @@ allow = ["read", "message", "control", "decide"]
 | `/permissions [预设] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <目录>]` | 打开权限设置卡（含四个预设及网络 / GPU 开关，按钮绑定原会话）或直接通过参数设置。 |
 | `/behavior [queue\|steer\|redirect]` | 设置会话运行中收到普通消息的默认处理方式（排队、补充或改向）。 |
 | `/outline` | 在帮助或历史卡片点“回复目录”，按时间倒序选取已完成的回复。长答复可翻页，点“返回回复目录”回到原页。 |
+| `/search <关键词> [--backend auto\|mcp\|crw\|firecrawl\|praxis] [--limit N]` | 通过 `web/search` 搜索网页，分页展示并过滤非 `http://`/`https://` 链接，支持一键抓取与引用到原会话。 |
+| `/fetch <URL> [--raw]` | 通过 `web/fetch` 读取网页正文；结果截断且含 `output_id` 时支持通过 `artifacts/read` 分页读取完整归档，支持引用。 |
+| `/scrape <URL> [--backend auto\|local\|mcp\|crw\|firecrawl] [--full] [--max-length N]` | 通过 `web/scrape` 抓取元数据、Markdown 和安全链接（HTTP/MCP 错误直接展示，不静默回退），支持归档读取与引用。 |
+| `/map <URL> [--search 词] [--limit N] [--include 路径] [--exclude 路径] [--backend ...]` | 通过 `web/map` 发现同源链接，分页展示并支持一键抓取与引用。 |
+| `/crawl <URL\|job_id> [--limit N] [--max-depth N] [--include 路径] [--exclude 路径] [--backend crw\|firecrawl\|mcp]` | 通过 `web/crawl` 启动爬取任务（需 `message` 权限）或查询 `job_id` 状态（`read` 权限可用，也支持 `/crawl status <job_id>`）。点“刷新状态”异步更新卡片并使旧引用失效。 |
 | `/history [more]` | 通过 `session/historyPage` 分页查看会话历史摘要。 |
 | `/queue [clear]` / `/drop <#seq>` | 查看、删除单条或清空待交付收件箱队列。 |
 | `/goal [文字\|clear]` | 查看、设置或清除当前会话目标。 |

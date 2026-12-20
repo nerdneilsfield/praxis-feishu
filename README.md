@@ -46,8 +46,8 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `models/list` |
-| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel` |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
+| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel`, `web/crawl` (start by `url`) |
 | `control` | `/refine`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload`, `/drop`, `/queue clear` |
 | `decide` | `decision/answer` |
 
@@ -98,6 +98,11 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/behavior [queue\|steer\|redirect]` | Chooses how plain messages are delivered while the bound session is busy. |
 | `/outline` | Browse completed replies newest first. Select a reply to read it and return to the same page. |
 | `/sources` | Pages persisted web search results and citations from `session/webSearches`. Filters to `http://`/`https://` URLs and attaches immutable random citation refs bound to the original session and workspace (stale or cross-session clicks are rejected). |
+| `/search <query> [--backend auto\|mcp\|crw\|firecrawl\|praxis] [--limit N]` | Searches the web via `web/search` with paginated results, safe `http://`/`https://` URL filtering, one-click scrape (`web_scrape_url`), and session-bound citations (`web_cite`). |
+| `/fetch <url> [--raw]` | Fetches a page via `web/fetch` with paginated text, full archive reading via `artifacts/read` when truncated (`output_id`), and citations. |
+| `/scrape <url> [--backend auto\|local\|mcp\|crw\|firecrawl] [--full] [--max-length N]` | Scrapes metadata, markdown, and safe links via `web/scrape` (no silent fallback on HTTP/MCP errors) with archive pagination and citations. |
+| `/map <url> [--search text] [--limit N] [--include path] [--exclude path] [--backend ...]` | Discovers same-origin URLs via `web/map` with pagination, one-click scrape, and citations. |
+| `/crawl <url\|job_id> [--limit N] [--max-depth N] [--include path] [--exclude path] [--backend crw\|firecrawl\|mcp]` | Starts a crawl job via `web/crawl` (requires `message` permission) or polls `job_id` status (allowed with `read`, also accepts `/crawl status <job_id>`). Refresh updates the card asynchronously and invalidates the old ref. |
 | `/history [more]` | Pages recent conversation and execution excerpts from `session/historyPage`. |
 | `/queue [clear]` / `/drop <#seq>` | Lists, dismisses, or clears pending inbox items for the bound session. |
 | `/goal [text\|clear]` | Inspects, sets, or clears the active session goal. |

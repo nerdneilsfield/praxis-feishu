@@ -1,6 +1,7 @@
 // 用真实的 praxis daemon 和假的飞书端口跑一轮消息和一次写入确认。
 // 二进制默认是本机为联调检出的 6ce526e。没有这份二进制时跳过，发布工作流不依赖它。
 import { execFile } from "node:child_process";
+import { createServer as createHttpServer } from "node:http";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -487,6 +488,255 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(JSON.stringify(stopped.card)).toContain("stopped");
     expect(callbackValues(stopped.card).some(item => item.action === "job_stop")).toBe(false);
   }, 90_000);
+
+  test("web commands respect read-only vs full origin, archive pagination, async crawl refresh, and cite", async () => {
+    const root = await mkdtemp(join(tmpdir(), "px-feishu-web-"));
+    const home = join(root, "home");
+    const workspace = await realpath(await mkdtemp(join(root, "ws-")));
+    const state = join(root, "state");
+    await mkdir(home, { recursive: true });
+    await mkdir(state, { recursive: true });
+
+    const modelStub = await startStub(["cited answer"]);
+    let webPort = 0;
+    const webServer = createHttpServer((req, res) => {
+      if (req.url === "/search" && req.method === "POST") {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            organic: [{
+              title: "Stub Search Hit",
+              link: `http://127.0.0.1:${webPort}/long`,
+              snippet: "Hit from local serper stub",
+            }],
+          }));
+        });
+        return;
+      }
+      if (req.url === "/forbidden") {
+        res.writeHead(403, { "content-type": "text/html; charset=utf-8" });
+        res.end("<html><body>Access Denied</body></html>");
+        return;
+      }
+      if (req.url === "/docs/sub") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<html><head><title>Sub Doc</title></head><body><h1>Sub Doc</h1></body></html>");
+        return;
+      }
+      if (req.url === "/long") {
+        const para = "<p>" + "long body segment ".repeat(12) + "</p>";
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(
+          `<html><head><title>Long Page</title><meta name="description" content="Long test page"></head>` +
+          `<body><main><h1>Long Heading</h1>${para.repeat(8)}` +
+          `<p>LONG-ARCHIVE-TAIL-MARKER</p>` +
+          `<a href="/docs/sub">Sub Doc Link</a></main></body></html>`,
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end("not found");
+    });
+    await new Promise<void>((resolve) => webServer.listen(0, "127.0.0.1", () => resolve()));
+    const webAddr = webServer.address();
+    if (!webAddr || typeof webAddr === "string") throw new Error("web stub listen failed");
+    webPort = webAddr.port;
+    const baseUrl = `http://127.0.0.1:${webPort}`;
+
+    const mcpScript = join(root, "mock-crw-mcp.mjs");
+    await writeFile(mcpScript, [
+      'import { createInterface } from "node:readline";',
+      `const targetUrl = ${JSON.stringify(`${baseUrl}/long`)};`,
+      'const rl = createInterface({ input: process.stdin });',
+      'const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");',
+      'rl.on("line", (line) => {',
+      '  if (!line.trim()) return;',
+      '  const req = JSON.parse(line);',
+      '  if (req.method === "initialize") {',
+      '    send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "crw", version: "1.0.0" } } });',
+      '  } else if (req.method === "tools/list") {',
+      '    send({ jsonrpc: "2.0", id: req.id, result: { tools: [',
+      '      { name: "crw_crawl", description: "start crawl", inputSchema: { type: "object", properties: { url: { type: "string" } } } },',
+      '      { name: "crw_check_crawl_status", description: "check status", inputSchema: { type: "object", properties: { job_id: { type: "string" } } } },',
+      '    ] } });',
+      '  } else if (req.method === "tools/call") {',
+      '    const name = req.params?.name;',
+      '    if (name === "crw_crawl") {',
+      '      send({ jsonrpc: "2.0", id: req.id, result: { content: [{ type: "text", text: JSON.stringify({ id: "job-crw-42", status: "queued" }) }] } });',
+      '    } else if (name === "crw_check_crawl_status") {',
+      '      send({ jsonrpc: "2.0", id: req.id, result: { structuredContent: { job_id: "job-crw-42", status: "completed", total: 1, completed: 1, data: [{ url: targetUrl, markdown: "# Page One Body", metadata: { title: "Page One" } }] } } });',
+      '    } else {',
+      '      send({ jsonrpc: "2.0", id: req.id, result: { isError: true, content: [{ type: "text", text: "unknown tool" }] } });',
+      '    }',
+      '  }',
+      '});',
+      "",
+    ].join("\n"));
+
+    await writeFile(join(root, "mcp.json"), JSON.stringify({
+      mcpServers: {
+        crw: {
+          type: "stdio",
+          command: process.execPath,
+          args: [mcpScript],
+        },
+      },
+    }));
+
+    const configPath = join(root, "config.toml");
+    await writeFile(configPath, [
+      "[model]",
+      'name = "rpc-test"',
+      `base_url = "${modelStub.url}"`,
+      "[execution]",
+      "env_exclude = ['CARGO_PKG_*']",
+      "result_bytes = 1024",
+      "[web]",
+      'mode = "praxis"',
+      'backend = "serper"',
+      `endpoint = "${baseUrl}/search"`,
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_reader"',
+      'allow = ["read"]',
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_owner"',
+      'allow = ["read", "message", "control", "decide"]',
+      "",
+    ].join("\n"));
+
+    const env = cleanEnv(home);
+    await exec(PRAXIS, ["--state-dir", state, "--config", configPath, "daemon", "start"], { env });
+    stops.push(async () => {
+      await exec(PRAXIS, ["--state-dir", state, "daemon", "stop"], { env }).catch(() => undefined);
+      await modelStub.close();
+      await new Promise<void>((done) => webServer.close(() => done()));
+      await rm(root, { recursive: true, force: true });
+    });
+
+    let seededSessionId = "";
+    const local = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+    try {
+      await initializeRpc(local, "0");
+      await local.call("workspace/trust", { workspace, set: true });
+      const created = await local.call<{ session_id: string }>("session/create", { workspace });
+      seededSessionId = created.session_id;
+    } finally {
+      local.close();
+    }
+
+    const makeHarness = async (ownerOpenId: string, chatId: string, stateName: string) => {
+      const store = createFileStore(join(root, stateName));
+      await store.save({
+        version: 5,
+        cursor: 0,
+        sessions: { [chatId]: { workspace, session_id: seededSessionId } },
+        watched: {},
+        liveRefresh: true,
+        behavior: "queue",
+      });
+      const sent: Array<{ messageId: string; card?: unknown; text?: string }> = [];
+      const updated: Array<{ messageId: string; card: unknown }> = [];
+      let n = 0;
+      const feishu: FeishuPort = {
+        async sendText(_chat, text) {
+          n += 1;
+          sent.push({ messageId: `om_${stateName}_${n}`, text });
+        },
+        async sendCard(_chat, card) {
+          n += 1;
+          const messageId = `om_${stateName}_${n}`;
+          sent.push({ messageId, card });
+          return messageId;
+        },
+        async updateCard(messageId, card) {
+          updated.push({ messageId, card });
+        },
+      };
+      const rpc = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+      const session = await createSession({
+        ownerOpenId,
+        store,
+        rpc,
+        feishu,
+        cards: createCardBuilders(),
+        version: "0",
+      });
+      stops.push(() => session.close());
+      await session.startup();
+      const latestCard = (messageId: string): unknown => {
+        for (let i = updated.length - 1; i >= 0; i -= 1) {
+          if (updated[i]!.messageId === messageId) return updated[i]!.card;
+        }
+        return sent.find((s) => s.messageId === messageId)?.card;
+      };
+      return { session, sent, updated, latestCard };
+    };
+
+    // 1. Read-only origin: allow = ["read"]
+    const ro = await makeHarness("ou_reader", "oc_ro", "bridge-ro.json");
+
+    await ro.session.handleText({ messageId: "ro_search", chatId: "oc_ro", text: "/search rust" });
+    const roSearchId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro search result", () => JSON.stringify(ro.latestCard(roSearchId)).includes("Stub Search Hit"));
+
+    await ro.session.handleText({ messageId: "ro_fetch", chatId: "oc_ro", text: `/fetch ${baseUrl}/long` });
+    const roFetchId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro fetch truncated", () => JSON.stringify(ro.latestCard(roFetchId)).includes("已截断"));
+    const archiveBtn = callbackValues(ro.latestCard(roFetchId)).find((v) => v.action === "web_archive_more")!;
+    expect(archiveBtn).toBeDefined();
+    const archRes = await ro.session.handleCardAction({ messageId: roFetchId, chatId: "oc_ro", action: archiveBtn as CardAction });
+    expect(archRes.toast.type).toBe("loading");
+    await waitFor("ro archive tail", () => JSON.stringify(ro.latestCard(roFetchId)).includes("LONG-ARCHIVE-TAIL-MARKER"));
+
+    await ro.session.handleText({ messageId: "ro_403", chatId: "oc_ro", text: `/fetch ${baseUrl}/forbidden` });
+    const ro403Id = ro.sent.at(-1)!.messageId;
+    await waitFor("ro fetch 403", () => JSON.stringify(ro.latestCard(ro403Id)).includes("HTTP 403"));
+
+    await ro.session.handleText({ messageId: "ro_scrape", chatId: "oc_ro", text: `/scrape ${baseUrl}/long` });
+    const roScrapeId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro scrape ok", () => JSON.stringify(ro.latestCard(roScrapeId)).includes("Long Page"));
+
+    await ro.session.handleText({ messageId: "ro_map", chatId: "oc_ro", text: `/map ${baseUrl}/long` });
+    const roMapId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro map ok", () => JSON.stringify(ro.latestCard(roMapId)).includes("/docs/sub"));
+
+    await ro.session.handleText({ messageId: "ro_crawl_status", chatId: "oc_ro", text: "/crawl job-crw-42" });
+    const roStatusId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro crawl status ok", () => JSON.stringify(ro.latestCard(roStatusId)).includes("Page One"));
+
+    await ro.session.handleText({ messageId: "ro_crawl_start", chatId: "oc_ro", text: `/crawl ${baseUrl}/long` });
+    const roDeniedId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro crawl start denied", () => JSON.stringify(ro.latestCard(roDeniedId)).includes("message 权限"));
+
+    // 2. Full origin: allow = ["read", "message", "control", "decide"]
+    const full = await makeHarness("ou_owner", "oc_full", "bridge-full.json");
+    await full.session.handleText({ messageId: "full_crawl", chatId: "oc_full", text: `/crawl ${baseUrl}/long` });
+    const fullCrawlId = full.sent.at(-1)!.messageId;
+    await waitFor("full crawl queued", () => JSON.stringify(full.latestCard(fullCrawlId)).includes("job-crw-42"));
+
+    const refreshVal = callbackValues(full.latestCard(fullCrawlId)).find((v) => v.action === "web_crawl_refresh")!;
+    const refreshRes = await full.session.handleCardAction({
+      messageId: fullCrawlId,
+      chatId: "oc_full",
+      action: refreshVal as CardAction,
+    });
+    expect(refreshRes.toast.type).toBe("loading");
+    await waitFor("full crawl refreshed", () => JSON.stringify(full.latestCard(fullCrawlId)).includes("Page One"));
+
+    const citeVal = callbackValues(full.latestCard(fullCrawlId)).find((v) => v.action === "web_cite")!;
+    const citeRes = await full.session.handleCardAction({
+      messageId: "full_cite",
+      chatId: "oc_full",
+      action: citeVal as CardAction,
+    });
+    expect(citeRes.toast.type).toBe("success");
+    await waitFor("cited turn finished", () =>
+      [...full.sent, ...full.updated].some((item) => JSON.stringify(item).includes("cited answer")),
+    );
+  }, 60_000);
 });
 
 function callbackValues(node: unknown): Array<Record<string, unknown>> {
