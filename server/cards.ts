@@ -48,6 +48,10 @@ function sessionLabel(session: Pick<SessionSummary, "session_id" | "name" | "tit
 
 function sessionBadge(session: SessionSummary): string {
   const parts: string[] = [];
+  if (session.backend === "acp") {
+    const profile = session.backend_profile?.trim();
+    parts.push(profile ? `acp:${profile}` : "acp");
+  }
   if (session.waiting) parts.push("⚠️ 等待决定");
   else if (session.state === "running") parts.push("🔵 运行中");
   else if (session.failed) parts.push("🔴 失败");

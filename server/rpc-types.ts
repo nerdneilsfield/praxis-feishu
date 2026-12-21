@@ -969,6 +969,14 @@ model?: (string | null)
 effort?: (string | null)
 base_url?: (string | null)
 config?: (string | null)
+/**
+ * Optional session backend (`"native"` or `"acp"`). Defaults to `"native"`.
+ */
+backend?: (string | null)
+/**
+ * Named ACP agent profile from `[agents.profiles.<name>]`. Setting `profile` selects `backend="acp"`.
+ */
+profile?: (string | null)
 origin?: (Origin | null)
 }
 /**
@@ -985,6 +993,8 @@ effort?: (string | null)
  * The nickname assigned at creation. Absent when every candidate was taken.
  */
 name?: (string | null)
+backend?: (string | null)
+backend_profile?: (string | null)
 }
 /**
  * Result for `session/revert`.
@@ -1177,6 +1187,14 @@ unattended: number
  * The unattended cap was hit and has not been cleared.
  */
 limited: boolean
+/**
+ * Session execution backend (`acp` for external ACP agent sessions; omitted for native).
+ */
+backend?: (string | null)
+/**
+ * Configured ACP profile name when `backend == "acp"`.
+ */
+backend_profile?: (string | null)
 }
 /**
  * Parameters for session-scoped queries and actions.
@@ -1950,6 +1968,10 @@ worktree?: (boolean | null)
  * Join this group. Omitted copies the caller's group, if it has one.
  */
 group?: (string | null)
+/**
+ * Optional named ACP agent profile from user configuration (`[agents.profiles.<name>]`).
+ */
+profile?: (string | null)
 }
 /**
  * Result for `agent/spawn`.
@@ -2980,6 +3002,37 @@ export interface UiAction {
 name: string
 label: string
 kind?: (string | null)
+}
+/**
+ * Parameters for `agents/profiles`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentsProfilesParams".
+ */
+export interface AgentsProfilesParams {
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `agents/profiles`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentsProfilesResult".
+ */
+export interface AgentsProfilesResult {
+profiles: AgentProfileInfo[]
+}
+/**
+ * Summary of one configured named ACP agent profile (never includes env/secrets).
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentProfileInfo".
+ */
+export interface AgentProfileInfo {
+id: string
+name?: (string | null)
+command: string
 }
 /**
  * Parameters for `session/subscribe`.
