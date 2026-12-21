@@ -124,6 +124,18 @@ describe("cards", () => {
     expect(text).toContain('"accepted":true');
     expect(text).toContain('"accepted":false');
     expect(text).toContain("MEMORY.md");
+
+    const acpText = json(cards.decision({
+      sessionId: "s",
+      decisionId: "d-acp",
+      kind: "acp_permission",
+      summary: "Run cargo test",
+      paths: [],
+      diff: "",
+    }));
+    expect(acpText).toContain("praxis · ACP 权限确认");
+    expect(acpText).not.toContain("确认写入");
+    expect(acpText).toContain("Run cargo test");
   });
 
   test("workspacePicker lists directory names, full paths, current marker, and callback values", () => {

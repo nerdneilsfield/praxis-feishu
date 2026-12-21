@@ -616,15 +616,21 @@ export function createCardBuilders(): CardBuilders {
     decision(input) {
       if (input.kind === "question") return questionCard(input);
       if (input.kind === "escalate") return escalateCard(input);
-      const paths = input.paths.length > 0 ? input.paths.join("\n") : "（无路径）";
+      const isAcp = input.kind === "acp_permission";
+      const title = isAcp ? "praxis · ACP 权限确认" : "praxis · 确认写入";
+      const fallback = isAcp ? "外部 ACP Agent 请求操作权限" : "需要确认一次写入";
+      const paths = input.paths.length > 0 ? input.paths.join("\n") : isAcp ? "" : "（无路径）";
       const diff = input.diff ? `\n\`\`\`\n${excerpt(input.diff, 1200)}\n\`\`\`` : "";
-      return card("praxis · 确认写入", "orange", [
+      const elements: FeishuCard[] = [
         md(`会话 \`${input.sessionId.slice(0, 8)}\``),
-        md(excerpt(input.summary || "需要确认一次写入", 500)),
-        md(paths + diff),
+        md(excerpt(input.summary || fallback, 500)),
+      ];
+      if (paths || diff) elements.push(md(paths + diff));
+      elements.push(
         button("允许", decideValue(input, true), "primary"),
         button("拒绝", decideValue(input, false), "danger"),
-      ]);
+      );
+      return card(title, "orange", elements);
     },
 
     settingsDone(text, sessionId) {
