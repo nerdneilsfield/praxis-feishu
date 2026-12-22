@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
+  agentProfilesCard,
+  attentionCard,
   fileCard,
   jobsCard,
   jobLogCard,
@@ -7,8 +9,10 @@ import {
   sessionArchivedCard,
   sessionArchiveErrorCard,
   sessionUnarchivedCard,
+  traceCard,
   formatPermissionsLabel,
   workspaceName,
+  type TraceTurnRow,
 } from "./cards.js";
 import {
   FORUM_PAGE_SIZE,
@@ -67,6 +71,8 @@ import { createTurnCards, type TurnCards } from "./live-replies.js";
 import type { RpcClient, RpcSubscription } from "./rpc.js";
 import { initializeRpc, RpcCallError } from "./rpc.js";
 import type {
+  AgentsProfilesParams,
+  AgentsProfilesResult,
   ControlApplyParams,
   ControlApplyResult,
   ControlOp,
@@ -97,6 +103,8 @@ import type {
   QuestionAnswer,
   UiPanelInfo,
   UiPanelsResult,
+  SessionBtwParams,
+  SessionBtwResult,
   SessionCreateParams,
   SessionCreateResult,
   SessionEvent,
@@ -1812,6 +1820,58 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const tell = (chatId: string, text: string): Promise<void> => deps.feishu.sendText(chatId, text);
 
+  const sendChunkedText = async (chatId: string, prefix: string, body: string): Promise<void> => {
+    const content = body.trim() || "（无返回内容）";
+    const full = prefix ? `${prefix}\n\n${content}` : content;
+    for (const chunk of splitPlainPromptChunks(full, 3500)) {
+      await tell(chatId, chunk);
+    }
+  };
+
+  const resolveOrPromptWorkspace = async (chatId: string, prompt: string): Promise<string | null> => {
+    const existing = state.sessions[chatId]?.workspace ?? null;
+    if (existing) return existing;
+    const workspaces = await listWorkspaces();
+    if (workspaces.length === 0) {
+      await tell(chatId, "还没有可用的工作区。请先在电脑上运行 `praxis trust allow`。");
+      return null;
+    }
+    if (workspaces.length === 1) return workspaces[0]!;
+    await deps.feishu.sendCard(
+      chatId,
+      deps.cards.workspacePicker({ workspaces, current: null, prompt }),
+    );
+    return null;
+  };
+
+  const createAndBindSession = async (
+    chatId: string,
+    workspace: string,
+    options?: { worktree?: boolean; profile?: string },
+  ) => {
+    const created = await rpc.call<SessionCreateResult>("session/create", {
+      workspace,
+      ...(options?.worktree ? { worktree: true } : {}),
+      ...(options?.profile ? { profile: options.profile } : {}),
+      origin,
+    } satisfies SessionCreateParams);
+    const effectiveWorkspace = created.workspace?.trim() || workspace;
+    rememberSession(created.session_id, created.name, null);
+    await setBinding(chatId, effectiveWorkspace, created.session_id);
+    const card = deps.cards.sessionSwitched({
+      sessionId: created.session_id,
+      workspace: effectiveWorkspace,
+      name: created.name ?? null,
+      created: true,
+      watched: isWatched(chatId, created.session_id),
+      worktree: Boolean(options?.worktree || created.branch),
+      branch: created.branch ?? null,
+      backend: created.backend ?? (options?.profile ? "acp" : null),
+      backendProfile: created.backend_profile ?? options?.profile ?? null,
+    });
+    return { created, effectiveWorkspace, card };
+  };
+
   const startTurn = async (
     chatId: string,
     messageId: string,
@@ -1990,39 +2050,143 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return;
       }
       if (command.kind === "new") {
-        let workspace = binding?.workspace ?? null;
-        if (!workspace) {
-          const workspaces = await listWorkspaces();
-          if (workspaces.length === 0) {
-            await tell(incoming.chatId, "还没有可用的工作区。请先在电脑上运行 `praxis trust allow`。");
-            return;
-          }
-          if (workspaces.length === 1) {
-            workspace = workspaces[0]!;
-          } else {
-            await deps.feishu.sendCard(
-              incoming.chatId,
-              deps.cards.workspacePicker({ workspaces, current: null, prompt: "请先选择要在哪个工作区新建会话：" }),
-            );
-            return;
-          }
+        if (command.parseError) {
+          await tell(incoming.chatId, command.parseError);
+          return;
         }
+        const workspace = await resolveOrPromptWorkspace(incoming.chatId, "请先选择要在哪个工作区新建会话：");
+        if (!workspace) return;
+        const { card } = await createAndBindSession(incoming.chatId, workspace, { worktree: command.worktree });
+        await deps.feishu.sendCard(incoming.chatId, card);
+        return;
+      }
+      if (command.kind === "agent") {
+        if (command.parseError) {
+          await tell(incoming.chatId, command.parseError);
+          return;
+        }
+        const workspace = await resolveOrPromptWorkspace(incoming.chatId, "请先选择要使用的工作区：");
+        if (!workspace) return;
+        if (!command.profile) {
+          const res = await rpc.call<AgentsProfilesResult>("agents/profiles", {
+            workspace,
+            origin,
+          } satisfies AgentsProfilesParams);
+          const profiles = Array.isArray(res?.profiles) ? res.profiles : [];
+          await deps.feishu.sendCard(incoming.chatId, agentProfilesCard({ workspace, profiles }));
+          return;
+        }
+        const { card } = await createAndBindSession(incoming.chatId, workspace, { profile: command.profile });
+        await deps.feishu.sendCard(incoming.chatId, card);
+        return;
+      }
+      if (command.kind === "btw") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。请先用 /sessions 选择或发一条消息。");
+          return;
+        }
+        if (!command.question) {
+          await tell(incoming.chatId, "用法：/btw <问题>");
+          return;
+        }
+        const res = await rpc.call<SessionBtwResult>("session/btw", {
+          session_id: sessionId,
+          question: command.question,
+          history: [],
+          origin,
+        } satisfies SessionBtwParams);
+        await sendChunkedText(incoming.chatId, "💬 **BTW 旁路回复**", res.text);
+        return;
+      }
+      if (command.kind === "verify") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。请先用 /sessions 选择或发一条消息。");
+          return;
+        }
+        const res = await rpc.call<SessionBtwResult>("session/btw", {
+          session_id: sessionId,
+          question: buildVerifyPrompt(command.focus),
+          history: [],
+          origin,
+        } satisfies SessionBtwParams);
+        await sendChunkedText(incoming.chatId, "🔍 **只读核验结果**", res.text);
+        return;
+      }
+      if (command.kind === "advisor") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。请先用 /sessions 选择一个会话后再使用 /advisor。");
+          return;
+        }
+        const handoff = await rpc.call<HandoffResult>("session/handoff", {
+          session_id: sessionId,
+          format: "prompt",
+          origin,
+        } satisfies SessionHandoffParams);
         const created = await rpc.call<SessionCreateResult>("session/create", {
-          workspace,
+          workspace: binding.workspace,
           origin,
         } satisfies SessionCreateParams);
+        await applyControlOp(created.session_id, { set_mode: "plan" });
+        await applyControlOp(created.session_id, {
+          set_permissions: { sandbox: "read-only", approval: "on-request" },
+        });
         rememberSession(created.session_id, created.name, null);
-        await setBinding(incoming.chatId, workspace, created.session_id);
-        await deps.feishu.sendCard(
+        await setBinding(incoming.chatId, binding.workspace, created.session_id);
+        await setWatched(incoming.chatId, created.session_id, true);
+        const basePrompt = handoff.prompt?.trim() || "请基于当前工作区上下文提供只读分析和建议。";
+        const advisorMessage = command.question
+          ? `${basePrompt}\n\n---\n\nAdvisor Question: ${command.question}`
+          : basePrompt;
+        await startTurn(
           incoming.chatId,
-          deps.cards.sessionSwitched({
-            sessionId: created.session_id,
-            workspace,
-            name: created.name ?? null,
-            created: true,
-            watched: isWatched(incoming.chatId, created.session_id),
-          }),
+          incoming.messageId,
+          binding.workspace,
+          { message: advisorMessage },
+          created.session_id,
         );
+        await tell(
+          incoming.chatId,
+          `已创建只读 Advisor 会话 ${sessionLabel(created.session_id)}（\`plan\` / \`read-only\`，已关注）。`,
+        );
+        return;
+      }
+      if (command.kind === "attention") {
+        const sessions = await listSessions();
+        const items = collectAttentionItems(sessions);
+        if (items.length === 0) {
+          await tell(incoming.chatId, "当前没有待处理事项。");
+          return;
+        }
+        await deps.feishu.sendCard(incoming.chatId, attentionCard({
+          items,
+          currentSessionId: sessionId,
+          watchedIds: state.watched[incoming.chatId] ?? [],
+        }));
+        return;
+      }
+      if (command.kind === "trace") {
+        if (!binding || !sessionId) {
+          await tell(incoming.chatId, "还没有会话。请先用 /sessions 选择或发一条消息。");
+          return;
+        }
+        const idParams: SessionIdParams = { session_id: sessionId, workspace: binding.workspace, origin };
+        const [usage, histRes] = await Promise.all([
+          rpc.call<SessionUsageInfo>("session/usage", idParams),
+          rpc.call<SessionHistoryPageResult>("session/historyPage", {
+            session_id: sessionId,
+            limit: 40,
+            origin,
+          } satisfies SessionHistoryPageParams).catch(() => null),
+        ]);
+        const events = Array.isArray(histRes?.events) ? histRes.events : [];
+        const turnsData = buildTraceTurns(usage, events);
+        await deps.feishu.sendCard(incoming.chatId, traceCard({
+          sessionId,
+          workspace: binding.workspace,
+          name: sessionNames.get(sessionId) ?? null,
+          usage,
+          turns: turnsData,
+        }));
         return;
       }
       if (command.kind === "watch") {
@@ -2387,12 +2551,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         );
         return;
       }
-      const target = await resolveBinding(incoming.chatId);
-      if (!target) return;
       if (command.kind === "refine") {
-        await startTurn(incoming.chatId, incoming.messageId, target.workspace, { refine: { global: false } }, target.session_id);
+        if (command.parseError) {
+          await tell(incoming.chatId, command.parseError);
+          return;
+        }
+        const target = await resolveBinding(incoming.chatId);
+        if (!target) return;
+        await startTurn(incoming.chatId, incoming.messageId, target.workspace, { refine: { global: command.global } }, target.session_id);
         return;
       }
+      const target = await resolveBinding(incoming.chatId);
+      if (!target) return;
       if (target.session_id && busy.has(target.session_id)) {
         const mode = state.behavior ?? "queue";
         if (mode === "steer") {
@@ -3475,19 +3645,14 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return render(refreshed, next ? "已关注该会话" : "已取消关注");
       }
       if (action.action === "new_session") {
-        const created = await rpc.call<SessionCreateResult>("session/create", {
-          workspace: action.workspace,
-          origin,
-        } satisfies SessionCreateParams);
-        rememberSession(created.session_id, created.name, null);
-        await setBinding(incoming.chatId, action.workspace, created.session_id);
-        return render(deps.cards.sessionSwitched({
-          sessionId: created.session_id,
-          workspace: action.workspace,
-          name: created.name ?? null,
-          created: true,
-          watched: isWatched(incoming.chatId, created.session_id),
-        }), "已新建会话");
+        const { card } = await createAndBindSession(incoming.chatId, action.workspace);
+        return render(card, "已新建会话");
+      }
+      if (action.action === "select_agent_profile") {
+        const { created, card } = await createAndBindSession(incoming.chatId, action.workspace, {
+          profile: action.profile,
+        });
+        return render(card, `已启动 ACP Agent: ${created.backend_profile ?? action.profile}`);
       }
       if (action.action === "sessions_page") {
         return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false), `第 ${action.page + 1} 页`, "info");
@@ -3786,7 +3951,13 @@ type Command =
     parseError?: string;
   }
   | { kind: "distill"; goal: string; global: boolean }
-  | { kind: "new" }
+  | { kind: "new"; worktree: boolean; parseError?: string }
+  | { kind: "agent"; profile: string | null; parseError?: string }
+  | { kind: "btw"; question: string }
+  | { kind: "verify"; focus: string }
+  | { kind: "advisor"; question: string }
+  | { kind: "attention" }
+  | { kind: "trace" }
   | { kind: "watch"; sessionId: string | null; on: boolean }
   | { kind: "logs"; lines: number }
   | { kind: "revert" }
@@ -3836,11 +4007,11 @@ type Command =
   | { kind: "reload" }
   | { kind: "name"; name: string }
   | { kind: "diff" }
-  | { kind: "refine" }
+  | { kind: "refine"; global: boolean; parseError?: string }
   | { kind: "unknown"; command: string }
   | { kind: "message"; text: string };
 
-function parseCommand(raw: string): Command {
+export function parseCommand(raw: string): Command {
   const text = raw.trim();
   if (text.startsWith("//")) {
     return { kind: "message", text: raw.replace(/^(\s*)\/\//, "$1/") };
@@ -3860,7 +4031,23 @@ function parseCommand(raw: string): Command {
   if (text === "/forum" || /^\/forum\s+/s.test(text)) {
     return parseForumArgs(text.slice("/forum".length));
   }
-  if (text === "/new") return { kind: "new" };
+  if (text === "/new" || /^\/new\s+/.test(text)) {
+    return parseNewArgs(text.slice("/new".length).trim());
+  }
+  if (text === "/agent" || /^\/agent\s+/.test(text)) {
+    return parseAgentArgs(text.slice("/agent".length).trim());
+  }
+  if (text === "/btw" || /^\/btw\s+/s.test(text)) {
+    return { kind: "btw", question: text.slice("/btw".length).trim() };
+  }
+  if (text === "/verify" || /^\/verify\s+/s.test(text)) {
+    return { kind: "verify", focus: text.slice("/verify".length).trim() };
+  }
+  if (text === "/advisor" || /^\/advisor\s+/s.test(text)) {
+    return { kind: "advisor", question: text.slice("/advisor".length).trim() };
+  }
+  if (text === "/attention") return { kind: "attention" };
+  if (text === "/trace") return { kind: "trace" };
   if (text === "/watch" || /^\/watch\s+/.test(text)) {
     const id = text.slice("/watch".length).trim();
     return { kind: "watch", sessionId: id || null, on: true };
@@ -3931,7 +4118,9 @@ function parseCommand(raw: string): Command {
   }
   const nameMatch = /^\/name\s+(.+)$/s.exec(text);
   if (nameMatch) return { kind: "name", name: nameMatch[1]!.trim() };
-  if (text === "/refine" || text.startsWith("/refine ")) return { kind: "refine" };
+  if (text === "/refine" || /^\/refine\s+/s.test(text)) {
+    return parseRefineArgs(text.slice("/refine".length).trim());
+  }
   if (text === "/distill" || /^\/distill\s+/s.test(text)) {
     return parseDistillArgs(text.slice("/distill".length).trim());
   }
@@ -4628,6 +4817,106 @@ function parseDistillArgs(rawArg: string): Extract<Command, { kind: "distill" }>
     return { kind: "distill", goal: (match[2] ?? "").trim(), global: true };
   }
   return { kind: "distill", goal: trimmed, global: false };
+}
+
+function parseRefineArgs(rawArg: string): Extract<Command, { kind: "refine" }> {
+  const trimmed = rawArg.trim();
+  if (!trimmed) return { kind: "refine", global: false };
+  if (/^(global|--global)$/i.test(trimmed)) return { kind: "refine", global: true };
+  return { kind: "refine", global: false, parseError: "用法：/refine [global|--global]" };
+}
+
+function parseNewArgs(rawArg: string): Extract<Command, { kind: "new" }> {
+  const trimmed = rawArg.trim();
+  if (!trimmed) return { kind: "new", worktree: false };
+  if (trimmed === "--worktree" || trimmed === "-w") return { kind: "new", worktree: true };
+  return { kind: "new", worktree: false, parseError: "用法：/new [--worktree|-w]" };
+}
+
+function parseAgentArgs(rawArg: string): Extract<Command, { kind: "agent" }> {
+  const trimmed = rawArg.trim();
+  if (!trimmed) return { kind: "agent", profile: null };
+  const words = safeSplitWords(trimmed);
+  if (words.length !== 1) return { kind: "agent", profile: null, parseError: "用法：/agent [profile]" };
+  return { kind: "agent", profile: words[0]! };
+}
+
+function buildVerifyPrompt(focus?: string): string {
+  const focusClause = focus?.trim() ? ` Focus specifically on: ${focus.trim()}.` : "";
+  return (
+    "Read-only verification task (do NOT modify any files): inspect the codebase/workspace with read-only tools to verify every file path, line number, function/symbol name, and factual claim in the latest assistant reply." +
+    focusClause +
+    " Report each checked item concisely as Verified or Mismatch/Not found (with the actual value)."
+  );
+}
+
+function collectAttentionItems(sessions: SessionSummary[]): Array<{ session: SessionSummary; reasons: string[] }> {
+  const items: Array<{ session: SessionSummary; reasons: string[] }> = [];
+  for (const session of sessions) {
+    if (session.archived_at != null) continue;
+    const reasons: string[] = [];
+    if (session.waiting) reasons.push("等待决定");
+    if (session.blocked?.reason) {
+      reasons.push(session.blocked.category
+        ? `目标受阻 (${session.blocked.category}): ${session.blocked.reason}`
+        : `目标受阻: ${session.blocked.reason}`);
+    } else if (session.blocked) {
+      reasons.push("目标受阻");
+    }
+    if (session.failed) reasons.push("执行失败");
+    if (reasons.length > 0) items.push({ session, reasons });
+  }
+  return items;
+}
+
+function buildTraceTurns(usage: SessionUsageInfo, events: SessionEvent[]): TraceTurnRow[] {
+  const turnLabels = new Map<string, string>();
+  const historyTurns = new Map<string, TraceTurnRow>();
+  for (const item of extractHistoryItems(events)) {
+    const ev = events.find((e) => e.seq === item.seq);
+    if (!ev?.turn_id) continue;
+    if (item.role === "user" && !turnLabels.has(ev.turn_id)) {
+      turnLabels.set(ev.turn_id, item.text);
+    }
+    const existing = historyTurns.get(ev.turn_id) ?? {
+      turnId: ev.turn_id,
+      requests: 0,
+    };
+    if (!existing.label && turnLabels.has(ev.turn_id)) {
+      existing.label = turnLabels.get(ev.turn_id);
+    }
+    if (ev.kind === "turn_finished") existing.requests += 1;
+    historyTurns.set(ev.turn_id, existing);
+  }
+
+  if (Array.isArray(usage.requests) && usage.requests.length > 0) {
+    const grouped = new Map<string, TraceTurnRow>();
+    for (const raw of usage.requests) {
+      if (!raw || typeof raw !== "object") continue;
+      const row = raw as Record<string, unknown>;
+      const turnId = (typeof row.turn_id === "string" && row.turn_id)
+        || (typeof row.turn === "string" && row.turn)
+        || (typeof row.seq === "number" ? `#${row.seq}` : "unknown");
+      const entry = grouped.get(turnId) ?? {
+        turnId,
+        ...(turnLabels.has(turnId) ? { label: turnLabels.get(turnId) } : {}),
+        requests: 0,
+      };
+      entry.requests += 1;
+      if (typeof row.input_tokens === "number") entry.inputTokens = (entry.inputTokens ?? 0) + row.input_tokens;
+      if (typeof row.output_tokens === "number") entry.outputTokens = (entry.outputTokens ?? 0) + row.output_tokens;
+      if (typeof row.cached_input_tokens === "number") entry.cachedTokens = (entry.cachedTokens ?? 0) + row.cached_input_tokens;
+      if (typeof row.cost_usd === "number") entry.costUsd = (entry.costUsd ?? 0) + row.cost_usd;
+      if (typeof row.purpose === "string" && row.purpose) {
+        entry.purposes ??= [];
+        if (!entry.purposes.includes(row.purpose)) entry.purposes.push(row.purpose);
+      }
+      grouped.set(turnId, entry);
+    }
+    return [...grouped.values()].reverse().slice(0, 6);
+  }
+
+  return [...historyTurns.values()].filter((t) => t.requests > 0 || t.label).reverse().slice(0, 6);
 }
 
 const FORUM_USAGE = [

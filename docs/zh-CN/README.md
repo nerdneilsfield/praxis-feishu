@@ -18,7 +18,7 @@ npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/d
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<版本>/praxis-feishu-<版本>.tgz
 ```
 
-需要 Praxis 0.4.5+ 以获得完整的远程控制与多会话支持（`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
+需要 Praxis 0.7.1+ 以获得完整的远程控制与多会话支持（`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
 
 ## Daemon 配置
 
@@ -44,9 +44,9 @@ allow = ["read", "message", "control", "decide"]
 
 | 权限 | 本 bridge 用它做的事 |
 | --- | --- |
-| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/handoffRead`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
-| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`session/handoff`（同时需要 `read`）、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel`、`web/crawl`（按 `url` 启动） |
-| `control` | `/refine`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload`、`/drop`、`/queue clear` |
+| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/handoffRead`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
+| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`session/btw`、`session/handoff`（同时需要 `read`）、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel`、`web/crawl`（按 `url` 启动） |
+| `control` | `/agent <profile>`（ACP `session/create`）、`/advisor`（`control/apply`）、`/refine [global]`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload`、`/drop`、`/queue clear` |
 | `decide` | `decision/answer` |
 
 ## 环境变量
@@ -85,7 +85,9 @@ allow = ["read", "message", "control", "decide"]
 | --- | --- |
 | `/overview` | 显示 Daemon 总览卡（进程健康状况，运行中 / 等待审批 / 空闲会话及快速切换按钮）。 |
 | `/sessions [筛选]` | 分页列出全部已信任工作区的会话（可按工作区名或路径过滤），显示当前/关注标记与切换、关注按钮。 |
-| `/new` | 在当前工作区新建并绑定一个会话（未绑定工作区时弹出选择卡）。 |
+| `/new [--worktree\|-w]` | 在当前工作区新建并绑定一个会话（未绑定工作区时弹出选择卡）；带 `--worktree` 或 `-w` 时创建隔离 git worktree。 |
+| `/agent [profile]` | 列出配置的外部 ACP Agent Profile（OpenCode / Pi / Codex / Claude / Cursor / Kilo）并提供一键启动卡片，或直接按指定 profile 创建并绑定会话（需 `control` 权限）。 |
+| `/advisor [问题]` | 为当前会话生成 `prompt` 交接摘要，创建同工作区新会话并切为只读 `plan` 模式（`SetMode(plan)` + `SetPermissions(read-only)`），绑定并关注后带着交接摘要与可选问题启动分析回合。 |
 | `/fork [prompt]` | 从当前会话派生分叉（可选传入首条消息）并切换过去。 |
 | `/watch [session_id]` / `/unwatch [session_id]` | 关注或取消关注会话；与当前发送目标解耦，切换到其他会话后仍会接收已关注会话的回复卡、进度和审批卡片。 |
 | `/workspace` | 发出已信任工作区的选择卡，点击后切换当前聊天绑定的工作区并清空当前会话绑定。 |
@@ -108,11 +110,15 @@ allow = ["read", "message", "control", "decide"]
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <名字>` | 压缩上下文、折叠/展开输出、重载工作区配置、查看工作区 diff 或命名会话。 |
 | `/logs [N]` | 通过 `daemon/logs` 查看最近 `N` 行日志（默认 40，上限 200）。 |
 | `/revert` | 通过 `session/revert` 撤销上一轮文件改动（需要确认时推送审批卡）。 |
+| `/btw <问题>` | 对当前绑定会话发起 `session/btw` 旁路提问（运行中回合期间也可直接调用），安全分段回复。 |
+| `/verify [重点]` | 通过 `session/btw` 发起只读核验提示词，核对上一轮回复中的文件路径、行号、符号名与事实性陈述。 |
+| `/attention` | 汇总非归档的待处理会话（等待决策、目标受阻或执行失败），提供一键「切换」和「关注」按钮。 |
+| `/trace` | 汇总 `session/usage` 与近期回合明细，展示请求总数、输入/输出/缓存 Token、Prompt Cache 命中率、预估费用及最近回合明细。 |
 | `/status` | 已绑定会话时显示会话状态、有效权限、上下文预算、累计用量（请求数、Token 与费用）、目标与 Auto 进度；未绑定时显示 Daemon 状态。 |
 | `/steer <文字>` | 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。 |
 | `/redirect <文字>` | 调用 `inbox/redirect`；这个聊天没有进行中的回合时在本地被拒绝。 |
 | `/cancel` | 调用 `turn/cancel`。 |
-| `/refine` | 让 Daemon 整理项目记忆，写入前先发确认卡。 |
+| `/refine [global]` | 让 Daemon 整理项目（或加上 `global` / `--global` 整理全局）记忆，写入前先发确认卡。 |
 | `/help` | 打开双列菜单。按分组查看命令，直接进入会话、工作区、状态、历史、队列或设置，点「返回帮助」回到首页。 |
 
 `/model`、`/mode`、`/effort` 都需要已有会话和 `control` 权限，Daemon 的错误（如 `denied`）原样回复为文字。

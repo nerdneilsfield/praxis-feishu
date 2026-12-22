@@ -128,6 +128,10 @@ export interface CardBuilders {
     created?: boolean;
     busy?: boolean;
     watched?: boolean;
+    worktree?: boolean;
+    branch?: string | null;
+    backend?: string | null;
+    backendProfile?: string | null;
   }): FeishuCard;
   overview(input: {
     status: DaemonStatusResult;
@@ -211,11 +215,25 @@ export interface SessionContextInfo {
   folded_through_seq?: number | null;
 }
 
-export interface SessionUsageInfo {
-  requests?: number | unknown[];
+export interface SessionUsageRequest {
+  turn?: string;
+  turn_id?: string;
+  seq?: number;
+  purpose?: string;
+  model?: string;
   input_tokens?: number;
   output_tokens?: number;
   cached_input_tokens?: number;
+  cache_creation_tokens?: number;
+  cost_usd?: number | null;
+}
+
+export interface SessionUsageInfo {
+  requests?: number | Array<SessionUsageRequest | Record<string, unknown>>;
+  input_tokens?: number;
+  output_tokens?: number;
+  cached_input_tokens?: number;
+  cache_creation_tokens?: number;
   cost_usd?: number | null;
 }
 
@@ -298,6 +316,7 @@ export type CardAction =
   | { action: "reply_refresh"; turnId: string; sessionId: string }
   | { action: "reply_live"; sessionId: string; turnId: string; live: boolean }
   | { action: "select_workspace"; workspace: string }
+  | { action: "select_agent_profile"; profile: string; workspace: string }
   | { action: "select_session"; sessionId: string; workspace: string }
   | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string; includeArchived?: boolean }
   | { action: "new_session"; workspace: string }

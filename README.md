@@ -20,7 +20,7 @@ One version, with the same number in the tag and the file name:
 npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
 ```
 
-Requires Praxis 0.4.5+ for full remote controls (`/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
+Requires Praxis 0.7.1+ for full remote controls (`/new --worktree`, `/agent` ACP profiles, `/btw`, `/verify`, `/advisor`, `/attention`, `/trace`, `/refine global`, `/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `agents/profiles`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/btw`, `session/handoff`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
 
 ## Daemon configuration
 
@@ -46,9 +46,9 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/handoffRead`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
-| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `session/handoff` (also requires `read`), `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel`, `web/crawl` (start by `url`) |
-| `control` | `/refine`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload`, `/drop`, `/queue clear` |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `agents/profiles`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/handoffRead`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
+| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `session/btw`, `session/handoff` (also requires `read`), `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel`, `web/crawl` (start by `url`) |
+| `control` | `/agent <profile>` (ACP `session/create`), `/advisor` (`control/apply`), `/refine [global]`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload`, `/drop`, `/queue clear` |
 | `decide` | `decision/answer` |
 
 ## Environment
@@ -87,7 +87,9 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | --- | --- |
 | `/overview` | Shows the daemon overview card (process health, active/waiting/idle sessions with quick switch buttons). |
 | `/sessions [filter]` | Lists sessions across all trusted workspaces (or filtered by workspace name/path), with current/watched badges, switch/watch toggles, and pagination. |
-| `/new` | Creates and binds a new session in the current workspace (or asks to pick a workspace). |
+| `/new [--worktree\|-w]` | Creates and binds a new session in the current workspace (or asks to pick a workspace). Pass `--worktree` or `-w` to isolate it in a dedicated git worktree. |
+| `/agent [profile]` | Lists configured external ACP agent profiles (OpenCode, Pi, Codex, Claude, Cursor, Kilo) via `agents/profiles` as one-click buttons, or launches and binds the specified profile directly (`control` required). |
+| `/advisor [question]` | Generates a `prompt` handoff from the current session, creates a new watched session in read-only `plan` mode (`SetMode(plan)` + `SetPermissions(read-only)`), and starts an advisor turn with the handoff plus optional question. |
 | `/fork [prompt]` | Forks the current session (optionally sending `prompt` as the first turn) and switches the chat to it. |
 | `/watch [session_id]` / `/unwatch [session_id]` | Watches or unwatches a session so its live reply cards, tool/retry/quota activity, and pending approval cards still arrive after switching chats. |
 | `/workspace` | Sends a card of trusted workspaces to choose or switch the workspace for this chat (resets its bound session). |
@@ -111,11 +113,15 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <name>` | Runs context compaction, tool output folding, workspace reload, `workspace/diff`, or session naming. |
 | `/logs [N]` | Fetches the latest `N` lines (default 40, max 200) from `daemon/logs`. |
 | `/revert` | Reverts the last file-changing turn via `session/revert` (with approval card when confirmation is required). |
+| `/btw <question>` | Sends an ephemeral side question via `session/btw` on the bound session without queuing behind or interrupting an active turn. |
+| `/verify [focus]` | Runs a read-only verification prompt via `session/btw` to check file paths, line numbers, symbols, and factual claims from the latest assistant reply. |
+| `/attention` | Lists non-archived sessions needing owner attention (pending decisions, blocked goals, or failed state) with one-click switch and watch buttons. |
+| `/trace` | Summarizes `session/usage` and recent turn history into a card showing total requests, input/output/cached tokens, Prompt Cache hit rate, estimated cost, and per-turn breakdown. |
 | `/status` | Shows active session status, permissions, context budget, cumulative token/cost usage, goal/auto state, or daemon status when unbound. |
 | `/steer <text>` | Calls `inbox/steer`; does not start a turn when the daemon retains the message. |
 | `/redirect <text>` | Calls `inbox/redirect`; refused here when this chat has no open turn. |
 | `/cancel` | Calls `turn/cancel`. |
-| `/refine` | Asks the daemon to tidy project memory and posts a confirm card before a write. |
+| `/refine [global]` | Asks the daemon to tidy project (or global, with `global`/`--global`) memory and posts a confirm card before a write. |
 | `/help` | Opens a two-column menu with grouped command help and shortcuts to sessions, workspaces, status, history, queue and settings. Use 返回帮助 to go back. |
 
 `/model`, `/mode` and `/effort` need a bound session and the `control` permission; a daemon error such as `denied` is sent back as text.

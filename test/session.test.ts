@@ -4,7 +4,7 @@ import type { CardAction, FeishuPort, Store } from "../server/contracts.js";
 import { emptyState } from "../server/contracts.js";
 import type { RpcClient } from "../server/rpc.js";
 import { RpcCallError } from "../server/rpc.js";
-import { createSession, filterModels, pageOf } from "../server/session.js";
+import { createSession, filterModels, pageOf, parseCommand } from "../server/session.js";
 import type { DaemonStatusResult, WatchNotification } from "../server/rpc-types.js";
 
 function memoryStore(): Store & { state: ReturnType<typeof emptyState> } {
@@ -1918,6 +1918,303 @@ describe("session", () => {
       await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });
       await session.handleText({ messageId: "om_arch", chatId: "oc", text: "/archive" });
       expect(JSON.stringify(feishu.cards.at(-1))).toContain("权限不足");
+    });
+
+    test("v0.7.1 command parsing covers /refine, /new, /agent, /btw, /verify, /advisor, /attention, /trace", () => {
+      expect(parseCommand("/refine")).toEqual({ kind: "refine", global: false });
+      expect(parseCommand("/refine global")).toEqual({ kind: "refine", global: true });
+      expect(parseCommand("/refine --global")).toEqual({ kind: "refine", global: true });
+      expect(parseCommand("/refine extra")).toMatchObject({ kind: "refine", parseError: expect.stringContaining("用法") });
+
+      expect(parseCommand("/new")).toEqual({ kind: "new", worktree: false });
+      expect(parseCommand("/new --worktree")).toEqual({ kind: "new", worktree: true });
+      expect(parseCommand("/new -w")).toEqual({ kind: "new", worktree: true });
+      expect(parseCommand("/new bad")).toMatchObject({ kind: "new", parseError: expect.stringContaining("用法") });
+
+      expect(parseCommand("/agent")).toEqual({ kind: "agent", profile: null });
+      expect(parseCommand("/agent opencode")).toEqual({ kind: "agent", profile: "opencode" });
+      expect(parseCommand("/agent a b")).toMatchObject({ kind: "agent", parseError: expect.stringContaining("用法") });
+
+      expect(parseCommand("/btw")).toEqual({ kind: "btw", question: "" });
+      expect(parseCommand("/btw why?")).toEqual({ kind: "btw", question: "why?" });
+      expect(parseCommand("/verify")).toEqual({ kind: "verify", focus: "" });
+      expect(parseCommand("/verify line numbers")).toEqual({ kind: "verify", focus: "line numbers" });
+      expect(parseCommand("/advisor")).toEqual({ kind: "advisor", question: "" });
+      expect(parseCommand("/advisor check architecture")).toEqual({ kind: "advisor", question: "check architecture" });
+      expect(parseCommand("/attention")).toEqual({ kind: "attention" });
+      expect(parseCommand("/trace")).toEqual({ kind: "trace" });
+    });
+
+    test("/refine global and /new --worktree send expected RPC params and confirmation", async () => {
+      const { session, rpc, feishu, store } = await setup({
+        "session/create": (params) => {
+          const p = params as { workspace: string; worktree?: boolean };
+          return {
+            session_id: "sess-wt",
+            workspace: p.worktree ? "/tmp/state/worktrees/sess-wt" : p.workspace,
+            branch: p.worktree ? "praxis/sess-wt" : null,
+            name: "wt-worker",
+          };
+        },
+      });
+      await session.handleText({ messageId: "om_1", chatId: "oc", text: "hi" });
+      await session.handleText({ messageId: "om_rg", chatId: "oc", text: "/refine global" });
+      await session.handleText({ messageId: "om_rgg", chatId: "oc", text: "/refine --global" });
+      const refineTurns = rpc.calls.filter((c) => c.method === "turn/start" && "refine" in (c.params as { turn: object }).turn);
+      expect(refineTurns.map((c) => (c.params as { turn: unknown }).turn)).toEqual([
+        { refine: { global: true } },
+        { refine: { global: true } },
+      ]);
+
+      await session.handleText({ messageId: "om_nw", chatId: "oc", text: "/new --worktree" });
+      const createCall = rpc.calls.find((c) => c.method === "session/create");
+      expect(createCall?.params).toEqual({ workspace: "/tmp/ws", worktree: true, origin });
+      expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/state/worktrees/sess-wt", session_id: "sess-wt" });
+      const cardJson = JSON.stringify(feishu.cards.at(-1));
+      expect(cardJson).toContain("git worktree");
+      expect(cardJson).toContain("praxis/sess-wt");
+    });
+
+    test("/agent lists ACP profiles with revision-first buttons, creates ACP session, and propagates denied errors", async () => {
+      const { session, rpc, feishu, store } = await setup({
+        "agents/profiles": () => ({
+          profiles: [
+            { id: "opencode", name: "OpenCode", command: "opencode acp" },
+            { id: "codex", name: null, command: "codex-acp" },
+          ],
+        }),
+        "session/create": (params) => {
+          const p = params as { profile?: string };
+          if (p.profile === "denied-prof") {
+            throw new RpcCallError("missing control permission", -32003, "denied");
+          }
+          return {
+            session_id: `sess-${p.profile}`,
+            backend: "acp",
+            backend_profile: p.profile,
+            name: `${p.profile}-agent`,
+          };
+        },
+      });
+
+      await session.handleText({ messageId: "om_a0", chatId: "oc", text: "/agent" });
+      const listCall = rpc.calls.find((c) => c.method === "agents/profiles");
+      expect(listCall?.params).toEqual({ workspace: "/tmp/ws", origin });
+      const listCard = feishu.cards.at(-1)!;
+      const profileButtons = actions(listCard).filter((a) => a.action === "select_agent_profile");
+      expect(profileButtons).toHaveLength(2);
+      // Verify revision is serialized first in button callback values
+      JSON.stringify(listCard, (_k, node: unknown) => {
+        if (node && typeof node === "object" && (node as { type?: unknown }).type === "callback") {
+          const val = (node as { value: Record<string, unknown> }).value;
+          expect(Object.keys(val)[0]).toBe("revision");
+        }
+        return node;
+      });
+
+      const clicked = await session.handleCardAction({
+        messageId: "om_ac",
+        chatId: "oc",
+        action: profileButtons[0]!,
+      });
+      expect(clicked.toast.type).toBe("success");
+      expect(store.state.sessions["oc"]?.session_id).toBe("sess-opencode");
+      expect(JSON.stringify(clicked.card?.data)).toContain("ACP");
+      expect(JSON.stringify(clicked.card?.data)).toContain("opencode");
+
+      await session.handleText({ messageId: "om_a1", chatId: "oc", text: "/agent codex" });
+      expect(store.state.sessions["oc"]?.session_id).toBe("sess-codex");
+
+      await session.handleText({ messageId: "om_a2", chatId: "oc", text: "/agent denied-prof" });
+      expect(feishu.texts.at(-1)).toContain("missing control permission");
+    });
+
+    test("/btw works during active turns, rejects empty question, and /verify sends read-only prompt", async () => {
+      const { session, rpc, feishu } = await setup({
+        "session/btw": (params) => {
+          const p = params as { question: string };
+          return { text: p.question.includes("Read-only verification") ? "Verified: server/session.ts:1" : "Line ".repeat(1000) };
+        },
+      });
+      await session.handleText({ messageId: "om_1", chatId: "oc", text: "start turn" });
+      rpc.emit({
+        type: "event",
+        session_id: "sess-1",
+        workspace: "/tmp/ws",
+        project: "/tmp/ws",
+        seq: 1,
+        cursor: 1,
+        turn_id: "turn-1",
+        kind: "turn_started",
+        payload: { kind: "message" },
+      });
+
+      await session.handleText({ messageId: "om_btw_empty", chatId: "oc", text: "/btw" });
+      expect(feishu.texts.at(-1)).toContain("用法：/btw <问题>");
+
+      const beforeLen = feishu.texts.length;
+      await session.handleText({ messageId: "om_btw_ok", chatId: "oc", text: "/btw what file is that?" });
+      const btwCall = rpc.calls.find((c) => c.method === "session/btw");
+      expect(btwCall?.params).toEqual({
+        session_id: "sess-1",
+        question: "what file is that?",
+        history: [],
+        origin,
+      });
+      // Chunked cleanly for Feishu (< 3600 chars per message)
+      const sentChunks = feishu.texts.slice(beforeLen);
+      expect(sentChunks.length).toBeGreaterThan(1);
+      for (const chunk of sentChunks) expect(chunk.length).toBeLessThanOrEqual(3500);
+
+      await session.handleText({ messageId: "om_ver", chatId: "oc", text: "/verify paths and symbols" });
+      const verifyCall = rpc.calls.filter((c) => c.method === "session/btw").at(-1);
+      expect((verifyCall?.params as { question: string }).question).toContain("Read-only verification");
+      expect((verifyCall?.params as { question: string }).question).toContain("paths and symbols");
+      expect(feishu.texts.at(-1)).toContain("Verified: server/session.ts:1");
+    });
+
+    test("/advisor creates read-only plan session from handoff, watches it, and reports handoff errors cleanly", async () => {
+      let handoffFails = false;
+      const { session, rpc, feishu, store } = await setup({
+        "session/handoff": () => {
+          if (handoffFails) throw new RpcCallError("handoff denied", -32003, "denied");
+          return {
+            handoff_id: "h-1",
+            session_id: "sess-1",
+            workspace: "/tmp/ws",
+            workspace_label: "ws",
+            through_seq: 3,
+            before: 2,
+            after: 0,
+            format: "prompt",
+            history_command: "praxis handoff show h-1",
+            prompt: "HANDOFF SUMMARY",
+            created_at: 1,
+          };
+        },
+        "session/create": () => ({ session_id: "sess-adv", name: "advisor-1" }),
+        "control/apply": () => ({ report: "ok" }),
+      });
+
+      // Unbound session
+      await session.handleText({ messageId: "om_adv0", chatId: "oc", text: "/advisor check" });
+      expect(feishu.texts.at(-1)).toContain("还没有会话");
+
+      // Bind session
+      await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });
+
+      // Handoff error does not create session
+      handoffFails = true;
+      await session.handleText({ messageId: "om_adv_err", chatId: "oc", text: "/advisor" });
+      expect(feishu.texts.at(-1)).toContain("handoff denied");
+      expect(rpc.calls.some((c) => c.method === "session/create")).toBe(false);
+
+      // Success path
+      handoffFails = false;
+      await session.handleText({ messageId: "om_adv_ok", chatId: "oc", text: "/advisor review risks" });
+      expect(rpc.calls.find((c) => c.method === "session/handoff")?.params).toEqual({
+        session_id: "sess-1",
+        format: "prompt",
+        origin,
+      });
+      const controlCalls = rpc.calls.filter((c) => c.method === "control/apply").map((c) => c.params);
+      expect(controlCalls).toEqual([
+        { session_id: "sess-adv", control: { set_mode: "plan" }, origin },
+        { session_id: "sess-adv", control: { set_permissions: { sandbox: "read-only", approval: "on-request" } }, origin },
+      ]);
+      expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws", session_id: "sess-adv" });
+      expect(store.state.watched["oc"]).toContain("sess-adv");
+      const advTurn = rpc.calls.filter((c) => c.method === "turn/start").at(-1)?.params as { session_id: string; turn: { message: string } };
+      expect(advTurn.session_id).toBe("sess-adv");
+      expect(advTurn.turn.message).toContain("HANDOFF SUMMARY");
+      expect(advTurn.turn.message).toContain("review risks");
+    });
+
+    test("/attention filters non-archived sessions needing attention and handles empty state", async () => {
+      let mode: "empty" | "populated" = "empty";
+      const { session, rpc, feishu } = await setup({
+        "sessions/list": () => ({
+          sessions: mode === "empty"
+            ? [{ session_id: "s-ok", workspace: "/tmp/ws", project: "/tmp/ws", last_seq: 1, state: "idle", pending: 0, title: "ok", failed: false, children: 0, waiting: false, depth: 0, unattended: 0, limited: false, unread_count: 0 }]
+            : [
+              { session_id: "s-arch", workspace: "/tmp/ws", project: "/tmp/ws", last_seq: 9, state: "idle", pending: 0, title: "archived", failed: true, children: 0, waiting: true, depth: 0, unattended: 0, limited: false, unread_count: 0, archived_at: 1700000000 },
+              { session_id: "s-wait", workspace: "/tmp/ws", project: "/tmp/ws", last_seq: 5, state: "running", pending: 0, title: "Waiter", name: "waiter", failed: false, children: 0, waiting: true, depth: 0, unattended: 0, limited: false, unread_count: 0 },
+              { session_id: "s-blk", workspace: "/tmp/ws2", project: "/tmp/ws2", last_seq: 4, state: "idle", pending: 0, title: "Blocked", name: "blocker", failed: true, blocked: { reason: "need API key", category: "auth" }, children: 0, waiting: false, depth: 0, unattended: 0, limited: false, unread_count: 0 },
+            ],
+        }),
+      });
+
+      await session.handleText({ messageId: "om_att0", chatId: "oc", text: "/attention" });
+      expect(rpc.calls.find((c) => c.method === "sessions/list")?.params).toEqual({ all: true, origin });
+      expect(feishu.texts.at(-1)).toContain("当前没有待处理事项");
+
+      mode = "populated";
+      await session.handleText({ messageId: "om_att1", chatId: "oc", text: "/attention" });
+      const card = feishu.cards.at(-1)!;
+      const json = JSON.stringify(card);
+      expect(json).not.toContain("s-arch");
+      expect(json).toContain("waiter");
+      expect(json).toContain("等待决定");
+      expect(json).toContain("blocker");
+      expect(json).toContain("need API key");
+      expect(json).toContain("执行失败");
+      expect(actions(card).some((a) => a.action === "select_session" && a.sessionId === "s-wait")).toBe(true);
+      expect(actions(card).some((a) => a.action === "toggle_watch" && a.sessionId === "s-blk")).toBe(true);
+    });
+
+    test("/trace renders usage summary, prompt cache hit rate, cost, and per-turn breakdown", async () => {
+      const { session, feishu } = await setup({
+        "session/usage": () => ({
+          requests: [
+            { turn: "turn-1", seq: 1, purpose: "turn", input_tokens: 1000, output_tokens: 200, cached_input_tokens: 800, cost_usd: 0.01 },
+            { turn: "turn-2", seq: 3, purpose: "turn", input_tokens: 1000, output_tokens: 300, cached_input_tokens: 600, cost_usd: 0.015 },
+          ],
+          input_tokens: 2000,
+          output_tokens: 500,
+          cached_input_tokens: 1400,
+          cost_usd: 0.025,
+        }),
+        "session/historyPage": () => ({
+          events: [
+            { seq: 1, cursor: 1, turn_id: "turn-1", kind: "user_message", payload: { content: "fix bug" } },
+            { seq: 3, cursor: 3, turn_id: "turn-2", kind: "user_message", payload: { content: "add test" } },
+          ],
+          has_more: false,
+        }),
+      });
+      await session.handleText({ messageId: "om_1", chatId: "oc", text: "fix bug" });
+      await session.handleText({ messageId: "om_tr", chatId: "oc", text: "/trace" });
+      const cardJson = JSON.stringify(feishu.cards.at(-1));
+      expect(cardJson).toContain("用量追踪");
+      expect(cardJson).toContain("**2** 次");
+      expect(cardJson).toContain("70.0%");
+      expect(cardJson).toContain("$0.0250");
+      expect(cardJson).toContain("add test");
+      expect(cardJson).toContain("fix bug");
+
+      const helpSessions = await session.handleCardAction({
+        messageId: "om_hs",
+        chatId: "oc",
+        action: { action: "open_help", page: "sessions" },
+      });
+      expect(JSON.stringify(helpSessions.card?.data)).toContain("/new [--worktree]");
+      expect(JSON.stringify(helpSessions.card?.data)).toContain("/agent [profile]");
+      expect(JSON.stringify(helpSessions.card?.data)).toContain("/advisor");
+      const helpTurns = await session.handleCardAction({
+        messageId: "om_ht",
+        chatId: "oc",
+        action: { action: "open_help", page: "turns" },
+      });
+      expect(JSON.stringify(helpTurns.card?.data)).toContain("/btw");
+      expect(JSON.stringify(helpTurns.card?.data)).toContain("/verify");
+      const helpTools = await session.handleCardAction({
+        messageId: "om_htt",
+        chatId: "oc",
+        action: { action: "open_help", page: "tools" },
+      });
+      expect(JSON.stringify(helpTools.card?.data)).toContain("/attention");
+      expect(JSON.stringify(helpTools.card?.data)).toContain("/trace");
+      expect(JSON.stringify(helpTools.card?.data)).toContain("/refine [global]");
     });
   });
 });

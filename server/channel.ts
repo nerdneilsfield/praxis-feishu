@@ -74,6 +74,7 @@ const cardActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reply_refresh"), turnId: z.string().min(1), sessionId: z.string().min(1) }),
   z.object({ action: z.literal("reply_live"), sessionId: z.string().min(1), turnId: z.string().min(1), live: z.boolean() }),
   z.object({ action: z.literal("select_workspace"), workspace: z.string().min(1) }),
+  z.object({ action: z.literal("select_agent_profile"), profile: z.string().min(1), workspace: z.string().min(1) }),
   z.object({ action: z.literal("select_session"), sessionId: z.string().min(1), workspace: z.string().min(1) }),
   z.object({ action: z.literal("toggle_watch"), page: z.number().int().min(0).optional(), sessionId: z.string().min(1), workspace: z.string().min(1).optional(), includeArchived: z.boolean().optional() }),
   z.object({ action: z.literal("new_session"), workspace: z.string().min(1) }),

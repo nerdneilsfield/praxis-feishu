@@ -543,6 +543,7 @@ describe("stop 幂等", () => {
     await feishu.start(session);
     const validActions = [
       { action: "select_session", sessionId: "s1", workspace: "/tmp/ws" },
+      { action: "select_agent_profile", profile: "opencode", workspace: "/tmp/ws" },
       { action: "toggle_auto_grant", sessionId: "s1", field: "gpu", value: true },
       { action: "dismiss_inbox", sessionId: "s1", seq: 7 },
       { action: "sessions_page", page: 1, includeArchived: true },

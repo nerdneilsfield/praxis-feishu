@@ -8,9 +8,10 @@ import type {
   ReplyStatus,
   SessionPermissions,
   SessionShow,
+  SessionUsageInfo,
 } from "./contracts.js";
 import { excerpt } from "./history.js";
-import type { DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary, WebSearchRecord } from "./rpc-types.js";
+import type { AgentProfileInfo, DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary, WebSearchRecord } from "./rpc-types.js";
 
 export function workspaceName(workspace: string): string {
   return path.basename(workspace) || workspace;
@@ -535,6 +536,131 @@ export function sessionArchiveErrorCard(input: {
   return menuCard(`praxis · ${input.command} · 失败`, "orange", [md(lines.join("\n"))], "sessions");
 }
 
+/** 渲染可选 ACP 外部 Agent Profile 卡片。 */
+export function agentProfilesCard(input: {
+  workspace: string;
+  profiles: AgentProfileInfo[];
+}): FeishuCard {
+  const elements: Array<Record<string, unknown>> = [
+    md(`工作区：${workspaceName(input.workspace)} (\`${input.workspace}\`)`),
+  ];
+  if (input.profiles.length === 0) {
+    elements.push(md("当前未配置外部 ACP Agent Profile。请在 Praxis 配置中添加 `[agents.profiles.<name>]`。"));
+  } else {
+    elements.push(md("点击下方按钮创建并切换到对应的外部 ACP Agent 会话（需 `control` 权限）："));
+    for (const profile of input.profiles) {
+      const display = profile.name?.trim() || profile.id;
+      const alias = display !== profile.id ? ` (\`${profile.id}\`)` : "";
+      elements.push(md(`**${display}**${alias}\n命令：\`${excerpt(profile.command, 120)}\``));
+      elements.push(button(
+        `启动 ${excerpt(display, 24)}`,
+        { action: "select_agent_profile", profile: profile.id, workspace: input.workspace },
+        "primary",
+      ));
+    }
+  }
+  elements.push(button("查看会话列表", { action: "open_sessions", workspace: input.workspace }));
+  return menuCard("praxis · 外部 Agent (ACP)", "blue", elements, "sessions");
+}
+
+/** 渲染待处理事项卡片，每个会话附带切换与关注按钮。 */
+export function attentionCard(input: {
+  items: Array<{ session: SessionSummary; reasons: string[] }>;
+  currentSessionId: string | null;
+  watchedIds?: string[];
+}): FeishuCard {
+  const MAX_ITEMS = 10;
+  const shown = input.items.slice(0, MAX_ITEMS);
+  const elements: Array<Record<string, unknown>> = [
+    md(`共 **${input.items.length}** 个非归档会话需要关注：`),
+  ];
+  for (const { session, reasons } of shown) {
+    const isCurrent = session.session_id === input.currentSessionId;
+    const isWatched = input.watchedIds?.includes(session.session_id) ?? false;
+    const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : ""].filter(Boolean).join(" ");
+    elements.push(md(
+      `${tags ? `${tags} ` : ""}**${sessionLabel(session)}**\n工作区：${workspaceName(session.workspace)} · ${reasons.join(" · ")}`,
+    ));
+    elements.push(button(
+      "切换",
+      { action: "select_session", sessionId: session.session_id, workspace: session.workspace },
+      session.waiting ? "primary" : "default",
+    ));
+    elements.push(button(
+      isWatched ? "取消关注" : "关注",
+      { action: "toggle_watch", sessionId: session.session_id, workspace: session.workspace },
+    ));
+  }
+  if (input.items.length > MAX_ITEMS) {
+    elements.push(md(`另有 ${input.items.length - MAX_ITEMS} 个会话，可点击“全部会话”查看。`));
+  }
+  elements.push(button("全部会话", { action: "open_sessions" }));
+  elements.push(button("总览", { action: "open_overview" }));
+  return menuCard("praxis · 待处理事项", "orange", elements, "tools");
+}
+
+export interface TraceTurnRow {
+  turnId: string;
+  label?: string;
+  requests: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedTokens?: number;
+  costUsd?: number | null;
+  purposes?: string[];
+}
+
+/** 渲染当前会话用量与 Prompt Cache 追踪卡片。 */
+export function traceCard(input: {
+  sessionId: string;
+  workspace: string;
+  name?: string | null;
+  usage: SessionUsageInfo;
+  turns: TraceTurnRow[];
+}): FeishuCard {
+  const { usage } = input;
+  const reqRows = Array.isArray(usage.requests) ? usage.requests : [];
+  const totalRequests = Array.isArray(usage.requests) ? reqRows.length : (usage.requests ?? 0);
+  const sumNum = (key: string): number => reqRows.reduce((acc, row) => {
+    const val = row && typeof row === "object" ? (row as Record<string, unknown>)[key] : undefined;
+    return acc + (typeof val === "number" && Number.isFinite(val) ? val : 0);
+  }, 0);
+  const inputTokens = usage.input_tokens ?? sumNum("input_tokens");
+  const outputTokens = usage.output_tokens ?? sumNum("output_tokens");
+  const cachedTokens = usage.cached_input_tokens ?? sumNum("cached_input_tokens");
+  const cacheDenom = cachedTokens > inputTokens ? inputTokens + cachedTokens : inputTokens;
+  const cacheRate = cacheDenom > 0 ? `${((cachedTokens / cacheDenom) * 100).toFixed(1)}%` : "—";
+  const costText = usage.cost_usd == null ? "—" : `$${usage.cost_usd.toFixed(4)}`;
+  const titleLabel = input.name?.trim() || input.sessionId.slice(0, 8);
+
+  const summaryLines = [
+    `会话：**${titleLabel}** (\`${input.sessionId.slice(0, 8)}\`) · 工作区 \`${workspaceName(input.workspace)}\``,
+    `请求总数：**${totalRequests}** 次 · 预估费用：**${costText}**`,
+    `Token：输入 **${statusTokens(inputTokens)}** · 输出 **${statusTokens(outputTokens)}** · 缓存 **${statusTokens(cachedTokens)}**`,
+    `Prompt Cache 命中率：**${cacheRate}**`,
+  ];
+  const elements: Array<Record<string, unknown>> = [md(summaryLines.join("\n"))];
+
+  if (input.turns.length > 0) {
+    const rows = input.turns.map((t) => {
+      const hasTokens = t.inputTokens !== undefined || t.outputTokens !== undefined || t.cachedTokens !== undefined;
+      const tokenPart = hasTokens
+        ? `输入 ${statusTokens(t.inputTokens ?? 0)} / 缓存 ${statusTokens(t.cachedTokens ?? 0)} / 输出 ${statusTokens(t.outputTokens ?? 0)}`
+        : (t.purposes && t.purposes.length > 0 ? t.purposes.join(", ") : `${t.requests} 次请求`);
+      const costPart = t.costUsd != null ? ` · $${t.costUsd.toFixed(4)}` : "";
+      const namePart = t.label ? `「${excerpt(t.label.replace(/\s+/g, " "), 32)}」` : "";
+      return `- \`${t.turnId.slice(0, 8)}\`${namePart} · ${t.requests} 次 · ${tokenPart}${costPart}`;
+    });
+    elements.push(md(`**最近回合明细**\n${rows.join("\n")}`));
+  } else {
+    elements.push(md("暂无回合明细记录。"));
+  }
+
+  elements.push(button("当前状态", { action: "open_status", sessionId: input.sessionId }, "primary"));
+  elements.push(button("查看历史", { action: "open_history", sessionId: input.sessionId }));
+  return menuCard("praxis · 用量追踪 (Trace)", "blue", elements, "tools");
+}
+
 function statusDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const days = Math.floor(seconds / 86400);
@@ -818,8 +944,18 @@ export function createCardBuilders(): CardBuilders {
       const actionText = input.created ? "已新建并切换到会话" : "已切换到会话";
       const statusText = input.busy ? " · **进行中（已接管实时进展）**" : "";
       const watchText = input.watched ? " · 已关注" : "";
+      const details = [
+        `${actionText}：**${label}** (\`${input.sessionId.slice(0, 8)}\`)${statusText}${watchText}`,
+        `工作区：${workspaceName(input.workspace)} (\`${input.workspace}\`)`,
+      ];
+      if (input.worktree || input.branch) {
+        details.push(`隔离模式：git worktree${input.branch ? `（分支 \`${input.branch}\`）` : ""}`);
+      }
+      if (input.backend === "acp" || input.backendProfile) {
+        details.push(`外部 Agent：ACP${input.backendProfile ? `（\`${input.backendProfile}\`）` : ""}`);
+      }
       return menuCard("praxis · 当前会话", "green", [
-        md(`${actionText}：**${label}** (\`${input.sessionId.slice(0, 8)}\`)${statusText}${watchText}\n工作区：${workspaceName(input.workspace)} (\`${input.workspace}\`)`),
+        md(details.join("\n")),
         button("查看历史", { action: "open_history", sessionId: input.sessionId }, "primary"),
         button("当前状态", { action: "open_status", sessionId: input.sessionId }),
         button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId: input.sessionId, workspace: input.workspace }),
@@ -1093,10 +1229,10 @@ export function createCardBuilders(): CardBuilders {
         button("产物清单", { action: "open_artifacts", sessionId, page: 0 }),
       ] : [];
       const groups = {
-        sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions [archived]` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/archive` 归档当前会话 · `/unarchive [id]` 取消归档\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
-        turns: ["消息与回合", "`/file 路径[:行]` 查看与引用文件 · `/handoff [--file 路径] [说明]` 生成跨 Agent 交接总结 · `/handoff show <ID>` 查看交接 · `/sources` 会话搜索来源 · `/search 关键词` 网页搜索 · `/fetch URL` 网页读取 · `/scrape URL` 正文抓取 · `/map URL` 站点链接发现 · `/crawl URL|job_id` 爬取或查状态\n`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
+        sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions [archived]` 切换会话\n`/new [--worktree]` 新建（支持 `--worktree` / `-w` 隔离工作树） · `/agent [profile]` 启动外部 ACP Agent\n`/advisor [问题]` 基于当前交接创建只读 Advisor · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/archive` 归档当前会话 · `/unarchive [id]` 取消归档 · `/watch` 关注进度 · `/unwatch [id]` 取消关注"],
+        turns: ["消息与回合", "`/btw <问题>` 旁路提问（运行中可用） · `/verify [重点]` 只读核验上轮回复\n`/file 路径[:行]` 查看与引用文件 · `/handoff [--file 路径] [说明]` 生成跨 Agent 交接总结 · `/handoff show <ID>` 查看交接 · `/sources` 会话搜索来源 · `/search 关键词` 网页搜索 · `/fetch URL` 网页读取 · `/scrape URL` 正文抓取 · `/map URL` 站点链接发现 · `/crawl URL|job_id` 爬取或查状态\n`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
-        tools: ["状态与维护", "`/overview` 总览 · `/status` 当前状态 · `/logs [行数]` 日志\n`/forum` 全局多 Agent 论坛（`list/show/post/reply`）\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine` 提炼 · `/distill [global] <目标>` 蒸馏技能"],
+        tools: ["状态与维护", "`/overview` 总览 · `/attention` 待处理事项 · `/status` 当前状态 · `/trace` 用量与缓存追踪 · `/logs [行数]` 日志\n`/forum` 全局多 Agent 论坛（`list/show/post/reply`）\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine [global]` 提炼 · `/distill [global] <目标>` 蒸馏技能"],
       } as const;
       if (page !== "home") {
         const [title, description] = groups[page];
