@@ -215,6 +215,13 @@ pop?: boolean
 message?: (string | null)
 })
 /**
+ * Action kind requested through `workspace/prAction`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspacePrActionKind".
+ */
+export type WorkspacePrActionKind = ("create" | "failed_logs" | "merge")
+/**
  * How a scheduled prompt repeats.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -456,6 +463,8 @@ usage: UsageWindow[]
 sessions: ActiveSessionInfo[]
 bridges?: BridgeStatusInfo[]
 logs?: DaemonLogStats
+system?: DaemonSystemStats
+runtime?: DaemonRuntimeStats
 }
 /**
  * The daemon process, and the descendants it owns: interpreters, background
@@ -591,6 +600,47 @@ debug: number
 trace: number
 }
 /**
+ * Host system statistics reported by `daemon/status`.
+ */
+export interface DaemonSystemStats {
+hostname?: (string | null)
+os_name?: (string | null)
+os_version?: (string | null)
+kernel_version?: (string | null)
+arch: string
+cpu_brand?: (string | null)
+physical_cores?: (number | null)
+logical_cores: number
+load_avg_1m: number
+load_avg_5m: number
+load_avg_15m: number
+memory_total_bytes: number
+memory_used_bytes: number
+memory_available_bytes: number
+swap_total_bytes: number
+swap_used_bytes: number
+host_uptime_secs: number
+disk_state_total_bytes?: (number | null)
+disk_state_available_bytes?: (number | null)
+}
+/**
+ * Daemon runtime resource statistics reported by `daemon/status`.
+ */
+export interface DaemonRuntimeStats {
+state_dir: string
+db_bytes: number
+open_fds?: (number | null)
+terminals_active: number
+terminals_total: number
+ports_active: number
+acp_sessions_active: number
+watchers_active: number
+worktrees_count: number
+max_running_agents: number
+max_wake_depth: number
+max_unattended_wakes: number
+}
+/**
  * Log configuration, disk footprint, and event counts reported by `daemon/status`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -609,6 +659,53 @@ latest_file?: (string | null)
 latest_bytes: number
 daemon_stderr_bytes: number
 counts: LogLevelCounts
+}
+/**
+ * Host system statistics reported by `daemon/status`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonSystemStats".
+ */
+export interface DaemonSystemStats1 {
+hostname?: (string | null)
+os_name?: (string | null)
+os_version?: (string | null)
+kernel_version?: (string | null)
+arch: string
+cpu_brand?: (string | null)
+physical_cores?: (number | null)
+logical_cores: number
+load_avg_1m: number
+load_avg_5m: number
+load_avg_15m: number
+memory_total_bytes: number
+memory_used_bytes: number
+memory_available_bytes: number
+swap_total_bytes: number
+swap_used_bytes: number
+host_uptime_secs: number
+disk_state_total_bytes?: (number | null)
+disk_state_available_bytes?: (number | null)
+}
+/**
+ * Daemon runtime resource statistics reported by `daemon/status`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DaemonRuntimeStats".
+ */
+export interface DaemonRuntimeStats1 {
+state_dir: string
+db_bytes: number
+open_fds?: (number | null)
+terminals_active: number
+terminals_total: number
+ports_active: number
+acp_sessions_active: number
+watchers_active: number
+worktrees_count: number
+max_running_agents: number
+max_wake_depth: number
+max_unattended_wakes: number
 }
 /**
  * Empty result object for `daemon/stop`.
@@ -1884,6 +1981,104 @@ ok: boolean
 stdout: string
 stderr: string
 summary: string
+}
+/**
+ * Parameters for `workspace/prStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspacePrStatusParams".
+ */
+export interface WorkspacePrStatusParams {
+workspace: string
+branch?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `workspace/prStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspacePrStatusResult".
+ */
+export interface WorkspacePrStatusResult {
+gh_available: boolean
+pr?: (PrDetails | null)
+error?: (string | null)
+}
+/**
+ * Pull request status and CI details returned by `workspace/prStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PrDetails".
+ */
+export interface PrDetails {
+number: number
+title: string
+url: string
+state: string
+is_draft: boolean
+mergeable?: (string | null)
+review_decision?: (string | null)
+head_branch: string
+base_branch: string
+checks: PrCheckInfo[]
+review_comments: PrReviewComment[]
+}
+/**
+ * One CI check item returned inside `PrDetails`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PrCheckInfo".
+ */
+export interface PrCheckInfo {
+name: string
+state: string
+conclusion?: (string | null)
+url?: (string | null)
+workflow?: (string | null)
+}
+/**
+ * One PR review or issue comment returned inside `PrDetails`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PrReviewComment".
+ */
+export interface PrReviewComment {
+author: string
+body: string
+state?: (string | null)
+created_at?: (string | null)
+}
+/**
+ * Parameters for `workspace/prAction`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspacePrActionParams".
+ */
+export interface WorkspacePrActionParams {
+workspace: string
+session_id?: (string | null)
+action: WorkspacePrActionKind
+title?: (string | null)
+body?: (string | null)
+base?: (string | null)
+draft?: (boolean | null)
+merge_method?: (string | null)
+delete_branch?: (boolean | null)
+remove_worktree?: (boolean | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `workspace/prAction`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspacePrActionResult".
+ */
+export interface WorkspacePrActionResult {
+ok: boolean
+message: string
+url?: (string | null)
+logs?: (string | null)
+worktree_removed: boolean
 }
 /**
  * Parameters for `workspace/complete`.

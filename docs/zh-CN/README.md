@@ -31,7 +31,7 @@ tar -xzf praxis-bridge-<版本>-<平台>.tar.gz --strip-components=1 -C "$HOME/.
   "praxis-bridge-<版本>/praxis-telegram"
 ```
 
-需要 Praxis 0.7.1+ 以获得完整的远程控制与多会话支持（`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
+需要 Praxis 0.7.2+ 以获得完整的远程控制与多会话支持（`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
 
 ## Daemon 配置
 

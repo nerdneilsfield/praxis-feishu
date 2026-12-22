@@ -701,8 +701,16 @@ function statusTime(ms: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+function formatHostSystemLine(system?: DaemonStatusResult["system"] | null): string | null {
+  if (!system || system.memory_total_bytes <= 0) return null;
+  const cores = system.logical_cores > 0 ? `（${system.logical_cores} 核）` : "";
+  const host = system.hostname?.trim() ? `${system.hostname.trim()} · ` : "";
+  return `宿主机：${host}内存 ${statusBytes(system.memory_used_bytes)}/${statusBytes(system.memory_total_bytes)} · 负载 ${system.load_avg_1m.toFixed(2)} ${system.load_avg_5m.toFixed(2)} ${system.load_avg_15m.toFixed(2)}${cores}`;
+}
+
 function statusCard(input: DaemonStatusResult, show?: SessionShow): FeishuCard {
   const { process: proc, counts } = input;
+  const hostLine = formatHostSystemLine(input.system);
   const sessions = input.sessions.length === 0
     ? ["（无）"]
     : input.sessions.map((session) => {
@@ -716,6 +724,7 @@ function statusCard(input: DaemonStatusResult, show?: SessionShow): FeishuCard {
     ...(show ? [`当前会话：模型 ${show.model ?? "默认"} · 模式 ${show.mode} · effort ${show.effort ?? "默认"}`, ""] : []),
     `进程：运行 ${statusDuration(input.uptime_ms)} · 内存 ${statusBytes(proc.resident_bytes)} · CPU ${proc.cpu_percent.toFixed(1)}% · 子进程 ${proc.children.count} 个`,
     `启动 ${statusTime(input.started_at)} · 活跃 ${statusDuration(input.busy_ms)}`,
+    ...(hostLine ? [hostLine] : []),
     "",
     `工作区 ${counts.workspaces} · 已信任项目 ${counts.trusted_projects}`,
     `会话：已加载 ${counts.sessions_loaded} · 运行 ${counts.sessions_running} · 自动 ${counts.sessions_auto} · 等待 ${counts.sessions_waiting}`,
@@ -1026,9 +1035,11 @@ export function createCardBuilders(): CardBuilders {
       const running = sessions.filter((s) => !s.waiting && s.state === "running");
       const idle = sessions.filter((s) => !s.waiting && s.state !== "running");
       const template = waiting.length > 0 ? "orange" : running.length > 0 ? "blue" : "green";
+      const hostLine = formatHostSystemLine(status.system);
       const headerLines = [
         `Daemon v${status.version} · 运行 ${statusDuration(status.uptime_ms)} · 活跃 ${statusDuration(status.busy_ms)}`,
         `内存 ${statusBytes(proc.resident_bytes)} · CPU ${proc.cpu_percent.toFixed(1)}% · 子进程 ${proc.children.count} 个`,
+        ...(hostLine ? [hostLine] : []),
         `工作区 ${counts.workspaces} · 会话：已加载 ${counts.sessions_loaded} · 运行 ${counts.sessions_running} · 等待 ${counts.sessions_waiting} · 定时 ${counts.schedules_pending}`,
       ];
       const elements: Array<Record<string, unknown>> = [md(headerLines.join("\n"))];
