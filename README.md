@@ -8,6 +8,19 @@ Node.js 22 or later. License: [MIT](LICENSE).
 
 ## Install
 
+### Option A: Standalone Bun AOT binary (no Node.js required)
+
+Download `praxis-bridge-<version>-<target>.tar.gz` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64`) or `praxis-bridge-<version>-windows-x86_64.zip` and `SHA256SUMS` from [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases). Each archive contains a single `praxis-bridge` executable plus `praxis-feishu` and `praxis-telegram` wrapper scripts:
+
+```bash
+tar -xzf praxis-bridge-<version>-<target>.tar.gz --strip-components=1 -C "$HOME/.local/bin" \
+  "praxis-bridge-<version>-<target>/praxis-bridge" \
+  "praxis-bridge-<version>-<target>/praxis-feishu" \
+  "praxis-bridge-<version>-<target>/praxis-telegram"
+```
+
+### Option B: npm tarball (Node.js 22+)
+
 The current release:
 
 ```bash

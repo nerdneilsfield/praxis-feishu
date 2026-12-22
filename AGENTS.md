@@ -17,6 +17,8 @@ npm install
 npm run typecheck
 npm test
 npm run build
+npm run build:aot            # compile single Bun AOT binary dist-aot/praxis-bridge
+npm run package:aot          # package Bun AOT archive (pass `all` for all 5 platforms)
 npm run dev
 PRAXIS=/path/to/praxis npm run generate:types   # rewrite server/rpc-types.ts from `praxis daemon schema`
 ```

@@ -6,6 +6,19 @@
 
 ## 安装
 
+### 方式一：独立 Bun AOT 二进制（无需安装 Node.js）
+
+从 [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases) 下载对应平台的 `praxis-bridge-<版本>-<平台>.tar.gz`（支持 `linux-x86_64`、`linux-aarch64`、`macos-aarch64`、`macos-x86_64`；Windows 为 `.zip`）与 `SHA256SUMS`。每个归档只包含一份 `praxis-bridge` 单文件二进制以及 `praxis-feishu` / `praxis-telegram` 包装脚本：
+
+```bash
+tar -xzf praxis-bridge-<版本>-<平台>.tar.gz --strip-components=1 -C "$HOME/.local/bin" \
+  "praxis-bridge-<版本>-<平台>/praxis-bridge" \
+  "praxis-bridge-<版本>-<平台>/praxis-feishu" \
+  "praxis-bridge-<版本>-<平台>/praxis-telegram"
+```
+
+### 方式二：npm 归档包（需 Node.js 22+）
+
 当前发布：
 
 ```bash

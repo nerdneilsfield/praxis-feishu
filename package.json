@@ -26,8 +26,12 @@
   ],
   "scripts": {
     "build": "tsup",
+    "build:aot": "./scripts/package-aot.sh --bin-only",
+    "package:aot": "./scripts/package-aot.sh",
     "dev": "tsx cli.ts",
+    "dev:telegram": "tsx telegram-cli.ts",
     "start": "node dist/cli.js",
+    "start:telegram": "node dist/telegram-cli.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "generate:types": "tsx scripts/generate-rpc-types.ts",

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { resolveBridgeRoute } from "../bridge-cli.js";
 
 // 发版只在推 v* 标签时由工作流执行，本地跑不了真实发布：这里对着工作流文件核对规则。
 // 不引入 YAML 库：工作流是手写的固定缩进，按步骤切开就够用。
@@ -69,5 +70,27 @@ describe("release workflow", () => {
     expect(workflow).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|id-token|--provenance/);
     const withToken = steps().filter((step) => /GH_TOKEN|github\.token/.test(step));
     expect(withToken).toEqual([releaseStep()]);
+  });
+
+  test("同时产出全平台 Bun AOT 独立归档与 SHA256SUMS", () => {
+    expect(workflow).toContain("oven-sh/setup-bun@v2");
+    expect(workflow).toContain("./scripts/package-aot.sh all");
+    const step = releaseStep();
+    expect(step).toContain("dist-aot/praxis-bridge-*.tar.gz");
+    expect(step).toContain("dist-aot/praxis-bridge-*.zip");
+    expect(step).toContain("SHA256SUMS");
+  });
+
+  test("bridge-cli 按子命令或调用名正确分流 feishu 与 telegram", () => {
+    expect(resolveBridgeRoute(["feishu", "--help"], "praxis-bridge")).toEqual({ kind: "feishu", args: ["--help"] });
+    expect(resolveBridgeRoute(["telegram", "--env-file", "a.env"], "praxis-bridge")).toEqual({
+      kind: "telegram",
+      args: ["--env-file", "a.env"],
+    });
+    expect(resolveBridgeRoute(["--help"], "praxis-telegram")).toEqual({ kind: "telegram", args: ["--help"] });
+    expect(resolveBridgeRoute(["--version"], "praxis-feishu")).toEqual({ kind: "feishu", args: ["--version"] });
+    expect(resolveBridgeRoute([], "praxis-bridge")).toEqual({ kind: "help" });
+    expect(resolveBridgeRoute(["--version"], "praxis-bridge")).toEqual({ kind: "version" });
+    expect(resolveBridgeRoute(["slack"], "praxis-bridge")).toEqual({ kind: "unknown", subcommand: "slack" });
   });
 });

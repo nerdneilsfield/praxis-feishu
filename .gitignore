@@ -156,6 +156,7 @@ package-lock.json
 
 # build output
 dist/
+dist-aot/
 
 # do not commit coutwerweight 
 .cw/

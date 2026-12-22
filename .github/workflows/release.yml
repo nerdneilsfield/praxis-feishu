@@ -1,13 +1,10 @@
-# Release praxis-feishu as GitHub Release assets when a v* tag is pushed.
+# Release praxis-feishu (Node .tgz + Bun AOT standalone praxis-bridge binaries)
+# as GitHub Release assets when a v* tag is pushed.
 #
 # To release: set "version" in package.json, commit, then push a tag "v<version>".
 # The tag must match the package version, or this workflow fails. A prerelease
 # version, one that contains "-" such as 0.5.0-rc.1, is created as a GitHub
 # prerelease, so it never becomes the "latest" release.
-#
-# Installing from a release (see README): the fixed asset name in the "latest"
-# release always serves the newest stable version, and a per-version asset one
-# exact tag. No secret is needed; the runner's built-in GITHUB_TOKEN is enough.
 name: release
 
 on:
@@ -26,6 +23,7 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
       # No lockfile is committed on purpose (see .gitignore), so this is install, not ci.
       - run: npm install
       - run: npm run typecheck
@@ -39,8 +37,10 @@ jobs:
             echo "tag v$tag does not match package.json version $pkg" >&2
             exit 1
           fi
-      - name: Pack the install package
+      - name: Pack the npm tarball
         run: npm pack
+      - name: Cross-compile Bun AOT standalone binaries (all platforms)
+        run: ./scripts/package-aot.sh all
       - name: Create the release and upload the assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,6 +49,12 @@ jobs:
           # A fixed name next to the versioned one, so the latest release's
           # praxis-feishu.tgz always serves the newest stable release.
           cp "$tarball" praxis-feishu.tgz
+          aot_assets=(dist-aot/praxis-bridge-*.tar.gz dist-aot/praxis-bridge-*.zip)
+          test ${#aot_assets[@]} -gt 0
+          (
+            sha256sum "$tarball" praxis-feishu.tgz
+            cd dist-aot && sha256sum praxis-bridge-*.tar.gz praxis-bridge-*.zip
+          ) > SHA256SUMS
           prerelease="$(node -p "require('./package.json').version.includes('-') ? '--prerelease' : ''")"
-          gh release create "$GITHUB_REF_NAME" "$tarball" praxis-feishu.tgz \
+          gh release create "$GITHUB_REF_NAME" "$tarball" praxis-feishu.tgz "${aot_assets[@]}" SHA256SUMS \
             --title "$GITHUB_REF_NAME" --generate-notes $prerelease
