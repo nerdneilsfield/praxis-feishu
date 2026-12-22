@@ -11,6 +11,7 @@ import type {
   SessionUsageInfo,
 } from "./contracts.js";
 import { excerpt } from "./history.js";
+import { splitMarkdownGreedy, tailMarkdownSafe } from "./markdown-split.js";
 import type { AgentProfileInfo, DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary, WebSearchRecord } from "./rpc-types.js";
 
 export function workspaceName(workspace: string): string {
@@ -72,18 +73,16 @@ export function menuCard(title: string, template: string, elements: FeishuCard[]
 
 const SCHEMA = "2.0";
 const CARD_TEXT_LIMIT = 3500;
+/** Feishu Card JSON 2.0 markdown blocks break/fail when too many tables land in one card. */
+const FEISHU_MAX_TABLES_PER_CARD = 4;
 
-// Prefer paragraph boundaries and never cut a surrogate pair.
+// Structure-aware greedy Markdown pagination: keeps tables/code fences intact when possible,
+// repeats GFM table header+separator on row splits, closes/reopens code fences, and caps tables per card.
 export function replyPages(text: string): string[] {
-  const pages: string[] = [];
-  while (text.length > CARD_TEXT_LIMIT) {
-    const newline = text.lastIndexOf("\n", CARD_TEXT_LIMIT - 1);
-    let end = newline > CARD_TEXT_LIMIT / 2 ? newline + 1 : CARD_TEXT_LIMIT;
-    if (text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) end--;
-    pages.push(text.slice(0, end));
-    text = text.slice(end);
-  }
-  return [...pages, text];
+  return splitMarkdownGreedy(text, {
+    maxChars: CARD_TEXT_LIMIT,
+    maxTablesPerChunk: FEISHU_MAX_TABLES_PER_CARD,
+  });
 }
 
 export function md(content: string): Record<string, unknown> {
@@ -244,6 +243,8 @@ function questionCard(input: {
 }
 
 function reasoningPanel(reasoning: string): Record<string, unknown> {
+  const chunks = splitMarkdownGreedy(reasoning, { maxChars: CARD_TEXT_LIMIT, maxTablesPerChunk: 2 });
+  const body = chunks.length > 1 ? `${chunks[0]!}\n\n…` : (chunks[0] ?? "");
   return {
     tag: "collapsible_panel",
     expanded: false,
@@ -255,7 +256,7 @@ function reasoningPanel(reasoning: string): Record<string, unknown> {
       icon_position: "right",
       icon_expanded_angle: -180,
     },
-    elements: [md(excerpt(reasoning, CARD_TEXT_LIMIT))],
+    elements: [md(body)],
   };
 }
 
@@ -747,8 +748,7 @@ export function createCardBuilders(): CardBuilders {
       if (reasoning) elements.push(reasoningPanel(reasoning));
       if (status === "running") {
         if (text && text !== "…") {
-          const tail = text.slice(-1200).replace(/^[\uDC00-\uDFFF]/, "");
-          elements.push(md(text.length > tail.length ? "…\n" + tail : tail));
+          elements.push(md(tailMarkdownSafe(text, 1200, { maxTables: 3 })));
         }
       } else {
         const pages = replyPages(text || "…");

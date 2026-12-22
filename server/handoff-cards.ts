@@ -1,4 +1,5 @@
 import { button, md, menuCard, replyPages, workspaceName } from "./cards.js";
+import { splitMarkdownGreedy } from "./markdown-split.js";
 import type { FeishuCard } from "./contracts.js";
 import { excerpt } from "./history.js";
 import type { ArtifactInfo, HandoffResult } from "./rpc-types.js";
@@ -201,18 +202,5 @@ export function handoffArtifactCard(input: {
 export function splitPlainPromptChunks(prompt: string, maxChars = 3500): string[] {
   const trimmed = prompt.trim();
   if (!trimmed) return ["(空交接内容)"];
-  if (trimmed.length <= maxChars) return [trimmed];
-  const chunks: string[] = [];
-  let rest = trimmed;
-  while (rest.length > maxChars) {
-    let splitAt = rest.lastIndexOf("\n", maxChars);
-    if (splitAt < Math.floor(maxChars * 0.5)) splitAt = maxChars;
-    if (splitAt > 0 && rest.charCodeAt(splitAt - 1) >= 0xd800 && rest.charCodeAt(splitAt - 1) <= 0xdbff) {
-      splitAt -= 1;
-    }
-    chunks.push(rest.slice(0, splitAt));
-    rest = rest.slice(splitAt).replace(/^\n/, "");
-  }
-  if (rest.length > 0) chunks.push(rest);
-  return chunks;
+  return splitMarkdownGreedy(trimmed, { maxChars });
 }
