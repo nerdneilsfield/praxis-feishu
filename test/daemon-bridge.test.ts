@@ -991,6 +991,186 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     expect(staleDlRes.toast.type).toBe("error");
     expect(staleDlRes.toast.content).toContain("已过期");
   }, 60_000);
+
+  test("session archive, /sessions archived, and global forum commands enforce permissions against real daemon", async () => {
+    const root = await mkdtemp(join(tmpdir(), "px-feishu-v062-"));
+    const home = join(root, "home");
+    const workspace = await realpath(await mkdtemp(join(root, "ws-")));
+    const state = join(root, "state");
+    await mkdir(home, { recursive: true });
+    await mkdir(state, { recursive: true });
+
+    const stub = await startStub([sse("ok")]);
+    const configPath = join(root, "config.toml");
+    await writeFile(configPath, [
+      "[model]",
+      'name = "rpc-test"',
+      `base_url = "${stub.url}"`,
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_ro"',
+      'allow = ["read"]',
+      "[[remote]]",
+      'channel = "feishu"',
+      'user = "ou_owner"',
+      'allow = ["read", "message", "control", "decide"]',
+      "",
+    ].join("\n"));
+
+    const env = cleanEnv(home);
+    await exec(PRAXIS, ["--state-dir", state, "--config", configPath, "daemon", "start"], { env });
+    stops.push(async () => {
+      await exec(PRAXIS, ["--state-dir", state, "daemon", "stop"], { env }).catch(() => undefined);
+      await stub.close();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+    let sharedSessionId = "";
+    try {
+      await initializeRpc(trust, "0");
+      await trust.call("workspace/trust", { workspace, set: true });
+      const created = await trust.call<{ session_id: string }>("session/create", { workspace });
+      sharedSessionId = created.session_id;
+    } finally {
+      trust.close();
+    }
+
+    const socketPath = daemonSocketPath(state);
+    const makeHarness = async (ownerOpenId: string, chatId: string, stateFile: string) => {
+      const sent: Array<{ messageId: string; text?: string; card?: unknown }> = [];
+      const updated: Array<{ messageId: string; card: unknown }> = [];
+      let cardN = 0;
+      const port: FeishuPort = {
+        async sendText(_chat, text) { sent.push({ messageId: `txt_${sent.length + 1}`, text }); },
+        async sendCard(_chat, card) {
+          cardN += 1;
+          const id = `om_${ownerOpenId}_${cardN}`;
+          sent.push({ messageId: id, card });
+          return id;
+        },
+        async updateCard(messageId, card) { updated.push({ messageId, card }); },
+      };
+      const store = createFileStore(join(root, stateFile));
+      await store.save({
+        version: 5,
+        cursor: 0,
+        sessions: { [chatId]: { workspace, session_id: sharedSessionId } },
+        watched: {},
+        liveRefresh: true,
+        behavior: "queue",
+      });
+      const session = await createSession({
+        ownerOpenId,
+        version: "0",
+        store,
+        feishu: port,
+        cards: createCardBuilders(),
+        rpc: attachRpc(createConnection(socketPath)),
+        reconnect: () => openPraxisLink({ socketPath }),
+        reconnectDelayMs: 50,
+      });
+      stops.push(() => session.close());
+      await session.startup();
+      const latestCard = (id: string) => {
+        const up = [...updated].reverse().find((u) => u.messageId === id);
+        return up?.card ?? sent.find((s) => s.messageId === id)?.card;
+      };
+      return { session, store, sent, updated, latestCard };
+    };
+
+    const full = await makeHarness("ou_owner", "oc_full", "bridge-full.json");
+    const ro = await makeHarness("ou_ro", "oc_ro", "bridge-ro.json");
+
+    // 1. Read-only origin is denied on /archive.
+    await ro.session.handleText({ messageId: "ro_arch", chatId: "oc_ro", text: "/archive" });
+    expect(JSON.stringify(ro.sent.at(-1)?.card)).toContain("权限不足");
+
+    // 2. Owner archives session -> active session pointer cleared, /sessions hides it, /sessions archived shows [已归档], button unarchives it.
+    await full.session.handleText({ messageId: "full_arch", chatId: "oc_full", text: "/archive" });
+    const archCard = full.sent.at(-1)!.card;
+    expect(JSON.stringify(archCard)).toContain("会话已归档");
+    expect((await full.store.load()).sessions["oc_full"]).toEqual({ workspace, session_id: null });
+
+    await full.session.handleText({ messageId: "full_s1", chatId: "oc_full", text: "/sessions" });
+    expect(JSON.stringify(full.sent.at(-1)?.card)).not.toContain(sharedSessionId.slice(0, 8));
+
+    await full.session.handleText({ messageId: "full_s2", chatId: "oc_full", text: "/sessions archived" });
+    const archivedListJson = JSON.stringify(full.sent.at(-1)?.card);
+    expect(archivedListJson).toContain(sharedSessionId.slice(0, 8));
+    expect(archivedListJson).toContain("[已归档]");
+
+    const unarchiveBtn = callbackValues(archCard).find((v) => v.action === "unarchive_session")!;
+    const unarchRes = await full.session.handleCardAction({
+      messageId: "om_unarch",
+      chatId: "oc_full",
+      action: unarchiveBtn as CardAction,
+    });
+    expect(unarchRes.toast.type).toBe("success");
+    expect((await full.store.load()).sessions["oc_full"]).toEqual({ workspace, session_id: sharedSessionId });
+
+    // 3. Forum post -> Rust attributes author as feishu:ou_owner, list + async detail click + reply + ro read/denied.
+    await full.session.handleText({
+      messageId: "f_post",
+      chatId: "oc_full",
+      text: "/forum post --category design 联调验证帖子 | 帖子正文内容",
+    });
+    const postCardId = full.sent.at(-1)!.messageId;
+    await waitFor("forum post created", () =>
+      JSON.stringify(full.latestCard(postCardId)).includes("联调验证帖子"),
+    );
+    const postJson = JSON.stringify(full.latestCard(postCardId));
+    expect(postJson).toContain("feishu:ou_owner");
+    expect(postJson).toContain("design");
+
+    await full.session.handleText({ messageId: "f_list", chatId: "oc_full", text: "/forum list design" });
+    const listCardId = full.sent.at(-1)!.messageId;
+    await waitFor("forum list loaded", () =>
+      JSON.stringify(full.latestCard(listCardId)).includes("联调验证帖子"),
+    );
+    const showBtn = callbackValues(full.latestCard(listCardId)).find((v) => v.action === "forum_show")!;
+    const showRes = await full.session.handleCardAction({
+      messageId: listCardId,
+      chatId: "oc_full",
+      action: showBtn as CardAction,
+    });
+    expect(showRes.toast.type).toBe("loading");
+    await waitFor("forum detail updated", () =>
+      JSON.stringify(full.latestCard(listCardId)).includes("帖子正文内容"),
+    );
+
+    const postId = String(showBtn.postId);
+    await full.session.handleText({
+      messageId: "f_reply",
+      chatId: "oc_full",
+      text: `/forum reply ${postId.slice(0, 8)} 收到并确认`,
+    });
+    const replyCardId = full.sent.at(-1)!.messageId;
+    await waitFor("forum reply updated", () =>
+      JSON.stringify(full.latestCard(replyCardId)).includes("收到并确认"),
+    );
+
+    await full.session.handleText({
+      messageId: "f_missing",
+      chatId: "oc_full",
+      text: "/forum show nonexistent-post-id",
+    });
+    const missingCardId = full.sent.at(-1)!.messageId;
+    await waitFor("forum not_found card", () =>
+      JSON.stringify(full.latestCard(missingCardId)).includes("未找到对应帖子"),
+    );
+
+    await ro.session.handleText({ messageId: "ro_f_list", chatId: "oc_ro", text: "/forum" });
+    const roListId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro forum list ok", () =>
+      JSON.stringify(ro.latestCard(roListId)).includes("联调验证帖子"),
+    );
+    await ro.session.handleText({ messageId: "ro_f_post", chatId: "oc_ro", text: "/forum post 越权发帖 | 正文" });
+    const roPostId = ro.sent.at(-1)!.messageId;
+    await waitFor("ro forum post denied", () =>
+      JSON.stringify(ro.latestCard(roPostId)).includes("权限不足"),
+    );
+  }, 60_000);
 });
 
 function callbackValues(node: unknown): Array<Record<string, unknown>> {

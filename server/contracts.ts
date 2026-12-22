@@ -115,6 +115,7 @@ export interface CardBuilders {
     currentWorkspace: string | null;
     watchedIds?: string[];
     workspaceFilter?: string | null;
+    includeArchived?: boolean;
     page: number;
     pages: number;
     prompt?: string;
@@ -279,6 +280,10 @@ export type CardAction =
   | { action: "handoff_copy_text"; ref: string }
   | { action: "handoff_artifact"; ref: string; artifactId: string; offset: number }
   | { action: "handoff_artifact_download"; ref: string; handoffId: string; artifactId: string }
+  | { action: "unarchive_session"; ref: string; sessionId: string }
+  | { action: "forum_list"; ref: string; page: number; category?: string; status?: string }
+  | { action: "forum_show"; ref: string; postId: string }
+  | { action: "forum_detail_page"; ref: string; page: number }
   | { action: "job_log"; sessionId: string; jobId: string; page: number }
   | { action: "job_stop"; sessionId: string; jobId: string; page: number }
   | { action: "file_page"; sessionId: string; ref: string; page: number }
@@ -294,10 +299,10 @@ export type CardAction =
   | { action: "reply_live"; sessionId: string; turnId: string; live: boolean }
   | { action: "select_workspace"; workspace: string }
   | { action: "select_session"; sessionId: string; workspace: string }
-  | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string }
+  | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string; includeArchived?: boolean }
   | { action: "new_session"; workspace: string }
-  | { action: "sessions_page"; page: number; workspace?: string }
-  | { action: "open_sessions"; workspace?: string }
+  | { action: "sessions_page"; page: number; workspace?: string; includeArchived?: boolean }
+  | { action: "open_sessions"; workspace?: string; includeArchived?: boolean }
   | { action: "open_overview" }
   | { action: "open_status"; sessionId?: string }
   | { action: "open_history"; sessionId?: string; beforeSeq?: number }

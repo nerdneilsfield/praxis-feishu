@@ -475,6 +475,66 @@ export function fileCard(input: {
   return menuCard("文件 · " + excerpt(input.path, 50), "blue", elements, "turns");
 }
 
+/** 渲染会话归档成功反馈卡，附带绑定 chat/workspace/session 的取消归档按钮。 */
+export function sessionArchivedCard(input: {
+  ref: string;
+  sessionId: string;
+  workspace: string;
+  name?: string | null;
+  archivedAt?: number | null;
+}): FeishuCard {
+  const label = input.name?.trim() || input.sessionId.slice(0, 8);
+  const when = typeof input.archivedAt === "number" ? ` · 归档时间 ${statusTime(input.archivedAt * 1000)}` : "";
+  return menuCard("praxis · 会话已归档", "grey", [
+    md([
+      `已归档会话：**${label}** (\`${input.sessionId.slice(0, 8)}\`)${when}`,
+      `工作区：${workspaceName(input.workspace)} (\`${input.workspace}\`)`,
+      "已清除当前对话的活跃会话指针；可点击“取消归档”恢复，或新建/选择其他会话。",
+    ].join("\n")),
+    button("取消归档", { action: "unarchive_session", ref: input.ref, sessionId: input.sessionId }, "primary"),
+    button("新建会话", { action: "new_session", workspace: input.workspace }),
+    button("查看会话列表", { action: "open_sessions", workspace: input.workspace }),
+  ], "sessions");
+}
+
+/** 渲染取消归档成功反馈卡。 */
+export function sessionUnarchivedCard(input: {
+  sessionId: string;
+  workspace?: string | null;
+  name?: string | null;
+  rebound: boolean;
+}): FeishuCard {
+  const label = input.name?.trim() || input.sessionId.slice(0, 8);
+  const lines = [
+    `已取消归档会话：**${label}** (\`${input.sessionId.slice(0, 8)}\`)`,
+    ...(input.workspace ? [`工作区：${workspaceName(input.workspace)} (\`${input.workspace}\`)`] : []),
+    input.rebound ? "已自动重新绑定为当前对话的活跃会话。" : "可点击下方按钮切换到该会话。",
+  ];
+  const elements: Array<Record<string, unknown>> = [md(lines.join("\n"))];
+  if (input.rebound) {
+    elements.push(button("查看历史", { action: "open_history", sessionId: input.sessionId }, "primary"));
+    elements.push(button("当前状态", { action: "open_status", sessionId: input.sessionId }));
+  } else if (input.workspace) {
+    elements.push(button("切换到该会话", { action: "select_session", sessionId: input.sessionId, workspace: input.workspace }, "primary"));
+  }
+  elements.push(button("查看会话列表", { action: "open_sessions", ...(input.workspace ? { workspace: input.workspace } : {}) }));
+  return menuCard("praxis · 已取消归档", "green", elements, "sessions");
+}
+
+/** 渲染归档/取消归档失败卡片（如无 control 权限或会话不存在）。 */
+export function sessionArchiveErrorCard(input: {
+  command: string;
+  sessionId?: string | null;
+  workspace?: string | null;
+  message: string;
+}): FeishuCard {
+  const lines: string[] = [];
+  if (input.workspace) lines.push(`工作区：${workspaceName(input.workspace)}`);
+  if (input.sessionId) lines.push(`会话：\`${input.sessionId.slice(0, 8)}\``);
+  lines.push(`错误：${excerpt(input.message, 600)}`);
+  return menuCard(`praxis · ${input.command} · 失败`, "orange", [md(lines.join("\n"))], "sessions");
+}
+
 function statusDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   const days = Math.floor(seconds / 86400);
@@ -677,17 +737,19 @@ export function createCardBuilders(): CardBuilders {
       const elements: Array<Record<string, unknown>> = [];
       if (input.prompt) elements.push(md(input.prompt));
       const filterLabel = input.workspaceFilter ? workspaceName(input.workspaceFilter) : "全部工作区";
-      elements.push(md(`筛选：**${filterLabel}** · 第 ${input.page + 1}/${input.pages} 页`));
+      const archiveFlag = input.includeArchived ? " · 含已归档" : "";
+      elements.push(md(`筛选：**${filterLabel}**${archiveFlag} · 第 ${input.page + 1}/${input.pages} 页`));
       if (input.sessions.length === 0) {
         elements.push(md("（当前没有符合条件的会话，可直接新建一个会话）"));
       } else {
         for (const session of input.sessions) {
           const isCurrent = session.session_id === input.currentSessionId;
           const isWatched = input.watchedIds?.includes(session.session_id) ?? false;
+          const isArchived = session.archived_at != null;
           const ws = workspaceName(session.workspace);
           const title = sessionLabel(session);
           const badge = sessionBadge(session);
-          const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : ""].filter(Boolean).join(" ");
+          const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : "", isArchived ? "**[已归档]**" : ""].filter(Boolean).join(" ");
           elements.push(md(`${tags ? `${tags} ` : ""}**${title}**\n${ws} · ${badge}`));
           const shortLabel = session.name?.trim() || session.session_id.slice(0, 8);
           if (!isCurrent) {
@@ -699,7 +761,13 @@ export function createCardBuilders(): CardBuilders {
           }
           elements.push(button(
             isWatched ? `取消关注 ${shortLabel}` : `关注 ${shortLabel}`,
-            { action: "toggle_watch", sessionId: session.session_id, page: input.page, workspace: input.workspaceFilter ?? undefined },
+            {
+              action: "toggle_watch",
+              sessionId: session.session_id,
+              page: input.page,
+              workspace: input.workspaceFilter ?? undefined,
+              ...(input.includeArchived ? { includeArchived: true } : {}),
+            },
           ));
         }
       }
@@ -709,6 +777,7 @@ export function createCardBuilders(): CardBuilders {
             action: "sessions_page",
             page: input.page - 1,
             ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
+            ...(input.includeArchived ? { includeArchived: true } : {}),
           }));
         }
         if (input.page < input.pages - 1) {
@@ -716,6 +785,7 @@ export function createCardBuilders(): CardBuilders {
             action: "sessions_page",
             page: input.page + 1,
             ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
+            ...(input.includeArchived ? { includeArchived: true } : {}),
           }));
         }
       }
@@ -724,12 +794,21 @@ export function createCardBuilders(): CardBuilders {
         elements.push(button(`新建会话 (${workspaceName(createWs)})`, { action: "new_session", workspace: createWs }, "primary"));
       }
       if (input.workspaceFilter) {
-        elements.push(button("查看全部工作区会话", { action: "open_sessions" }));
+        elements.push(button("查看全部工作区会话", {
+          action: "open_sessions",
+          ...(input.includeArchived ? { includeArchived: true } : {}),
+        }));
       }
+      elements.push(button(input.includeArchived ? "隐藏已归档" : "查看含已归档", {
+        action: "open_sessions",
+        ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
+        ...(!input.includeArchived ? { includeArchived: true } : {}),
+      }));
       elements.push(button("刷新", {
         action: "sessions_page",
         page: input.page,
         ...(input.workspaceFilter ? { workspace: input.workspaceFilter } : {}),
+        ...(input.includeArchived ? { includeArchived: true } : {}),
       }));
       return menuCard("praxis · 选择会话", "grey", elements, "sessions");
     },
@@ -1014,10 +1093,10 @@ export function createCardBuilders(): CardBuilders {
         button("产物清单", { action: "open_artifacts", sessionId, page: 0 }),
       ] : [];
       const groups = {
-        sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
+        sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions [archived]` 切换会话\n`/new` 新建 · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/archive` 归档当前会话 · `/unarchive [id]` 取消归档\n`/watch` 关注进度 · `/unwatch [id]` 取消关注"],
         turns: ["消息与回合", "`/file 路径[:行]` 查看与引用文件 · `/handoff [--file 路径] [说明]` 生成跨 Agent 交接总结 · `/handoff show <ID>` 查看交接 · `/sources` 会话搜索来源 · `/search 关键词` 网页搜索 · `/fetch URL` 网页读取 · `/scrape URL` 正文抓取 · `/map URL` 站点链接发现 · `/crawl URL|job_id` 爬取或查状态\n`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
-        tools: ["状态与维护", "`/overview` 总览 · `/status` 当前状态 · `/logs [行数]` 日志\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine` 提炼"],
+        tools: ["状态与维护", "`/overview` 总览 · `/status` 当前状态 · `/logs [行数]` 日志\n`/forum` 全局多 Agent 论坛（`list/show/post/reply`）\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine` 提炼 · `/distill [global] <目标>` 蒸馏技能"],
       } as const;
       if (page !== "home") {
         const [title, description] = groups[page];

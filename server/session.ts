@@ -1,5 +1,23 @@
 import { randomBytes } from "node:crypto";
-import { fileCard, jobsCard, jobLogCard, sourcesCard, formatPermissionsLabel, workspaceName } from "./cards.js";
+import {
+  fileCard,
+  jobsCard,
+  jobLogCard,
+  sourcesCard,
+  sessionArchivedCard,
+  sessionArchiveErrorCard,
+  sessionUnarchivedCard,
+  formatPermissionsLabel,
+  workspaceName,
+} from "./cards.js";
+import {
+  FORUM_PAGE_SIZE,
+  forumDetailCard,
+  forumErrorCard,
+  forumListCard,
+  forumLoadingCard,
+  forumReplyCreatedCard,
+} from "./forum-cards.js";
 import {
   collectSearchItems,
   isSafeHttpUrl,
@@ -58,6 +76,14 @@ import type {
   DaemonStatusResult,
   DecisionAnswerParams,
   DecisionAnswerResult,
+  ForumCreatePostParams,
+  ForumCreatePostResult,
+  ForumCreateReplyParams,
+  ForumCreateReplyResult,
+  ForumGetParams,
+  ForumGetResult,
+  ForumListParams,
+  ForumListResult,
   ImageInput,
   InboxDismissParams,
   InboxQueueParams,
@@ -89,6 +115,8 @@ import type {
   JobInfo, JobsListResult, JobsReadResult, ProgressItem,
   SessionHistoryResult,
   SessionIdParams,
+  SessionArchiveParams,
+  SessionArchiveResult,
   SessionNameParams,
   SessionNotification,
   SessionPendingResult,
@@ -286,10 +314,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return result.workspaces;
   };
 
-  const listSessions = async (workspace?: string | null): Promise<SessionSummary[]> => {
+  const listSessions = async (workspace?: string | null, includeArchived = false): Promise<SessionSummary[]> => {
     const params: SessionsListParams = workspace
-      ? { workspace, origin }
-      : { all: true, origin };
+      ? { workspace, ...(includeArchived ? { include_archived: true } : {}), origin }
+      : { all: true, ...(includeArchived ? { include_archived: true } : {}), origin };
     const result = await rpc.call<SessionsListResult>("sessions/list", params);
     const sessions = Array.isArray(result?.sessions) ? result.sessions : [];
     for (const s of sessions) {
@@ -377,10 +405,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     workspaceFilter: string | null,
     page: number,
     prompt?: string,
+    includeArchived = false,
   ) => {
     const binding = state.sessions[chatId] ?? null;
     const [sessions, workspaces] = await Promise.all([
-      listSessions(workspaceFilter),
+      listSessions(workspaceFilter, includeArchived),
       listWorkspaces(),
     ]);
     const paged = pageOf(sessions, SESSION_PAGE_SIZE, page);
@@ -391,6 +420,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       currentWorkspace: binding?.workspace ?? null,
       watchedIds: state.watched[chatId] ?? [],
       workspaceFilter,
+      includeArchived,
       page: paged.page,
       pages: paged.pages,
       prompt,
@@ -502,6 +532,312 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   }>;
   const handoffRefs = new Map<string, HandoffRefEntry>();
   const handoffCardGen = new Map<string, number>();
+
+  type ArchiveRefEntry = Readonly<{
+    chatId: string;
+    workspace: string;
+    sessionId: string;
+  }>;
+  const archiveRefs = new Map<string, ArchiveRefEntry>();
+  const lastArchivedByChat = new Map<string, { workspace: string; sessionId: string }>();
+
+  const rememberArchiveRef = (entry: ArchiveRefEntry): string => {
+    let key = randomBytes(6).toString("base64url");
+    while (archiveRefs.has(key)) key = randomBytes(6).toString("base64url");
+    if (archiveRefs.size >= 200) {
+      const oldest = archiveRefs.keys().next().value;
+      if (oldest) archiveRefs.delete(oldest);
+    }
+    archiveRefs.set(key, Object.freeze(entry));
+    return key;
+  };
+
+  const formatArchiveRpcError = (err: unknown, op: string): string => {
+    if (err instanceof RpcCallError) {
+      if (err.dataCode === "denied") {
+        return "权限不足：归档或取消归档会话需要控制权限（Daemon [[remote]] allow 需包含 \"control\"）。";
+      }
+      if (err.dataCode === "not_found") return `${op} 失败：未找到对应会话。`;
+      if (err.dataCode === "invalid") return `${op} 参数无效：${err.message}`;
+      return `${op} 失败（${err.dataCode ?? err.rpcCode}）：${err.message}`;
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  const resolveUnarchiveTarget = async (
+    chatId: string,
+    rawId: string | null,
+  ): Promise<{ sessionId: string; workspace: string | null; name?: string | null } | { error: string }> => {
+    if (!rawId) {
+      const last = lastArchivedByChat.get(chatId);
+      if (!last) {
+        return { error: "用法：/unarchive <session_id>（当前没有可恢复的最近归档会话）。" };
+      }
+      return { sessionId: last.sessionId, workspace: last.workspace, name: sessionNames.get(last.sessionId) ?? null };
+    }
+    const sessions = await listSessions(null, true).catch(() => [] as SessionSummary[]);
+    const exact = sessions.find((s) => s.session_id === rawId);
+    if (exact) {
+      return { sessionId: exact.session_id, workspace: exact.workspace, name: exact.name ?? null };
+    }
+    const prefixMatches = sessions.filter((s) => s.session_id.startsWith(rawId));
+    if (prefixMatches.length > 1) {
+      return { error: `会话前缀 "${rawId}" 匹配多个会话，请提供更完整的会话 ID。` };
+    }
+    if (prefixMatches.length === 1) {
+      const match = prefixMatches[0]!;
+      return { sessionId: match.session_id, workspace: match.workspace, name: match.name ?? null };
+    }
+    const last = lastArchivedByChat.get(chatId);
+    return {
+      sessionId: rawId,
+      workspace: last?.sessionId === rawId ? last.workspace : (state.sessions[chatId]?.workspace ?? null),
+      name: sessionNames.get(rawId) ?? null,
+    };
+  };
+
+  type ForumRefEntry =
+    | Readonly<{
+      kind: "list";
+      chatId: string;
+      workspace: string | null;
+      category?: string;
+      status?: string;
+      search?: string;
+      page: number;
+      result: ForumListResult;
+    }>
+    | Readonly<{
+      kind: "detail";
+      chatId: string;
+      workspace: string | null;
+      postId: string;
+      result: ForumGetResult;
+    }>;
+  const forumRefs = new Map<string, ForumRefEntry>();
+  const forumCardGen = new Map<string, number>();
+
+  const nextForumCardGen = (messageId: string): number => {
+    const next = (forumCardGen.get(messageId) ?? 0) + 1;
+    if (forumCardGen.size >= 200 && !forumCardGen.has(messageId)) {
+      const oldest = forumCardGen.keys().next().value;
+      if (oldest) forumCardGen.delete(oldest);
+    }
+    forumCardGen.set(messageId, next);
+    return next;
+  };
+
+  const rememberForumRef = (entry: ForumRefEntry): string => {
+    let key = randomBytes(6).toString("base64url");
+    while (forumRefs.has(key)) key = randomBytes(6).toString("base64url");
+    if (forumRefs.size >= 200) {
+      const oldest = forumRefs.keys().next().value;
+      if (oldest) forumRefs.delete(oldest);
+    }
+    forumRefs.set(key, Object.freeze(entry));
+    return key;
+  };
+
+  const formatForumRpcError = (err: unknown, op: string): string => {
+    if (err instanceof RpcCallError) {
+      if (err.dataCode === "denied") {
+        if (err.message.includes("workspace is not admitted")) {
+          return "当前工作区未在 Daemon 受信任放行列表中，拒绝访问。";
+        }
+        return op === "forum/post" || op === "forum/reply"
+          ? "权限不足：发帖或回帖需要 message 权限（Daemon [[remote]] allow 需包含 \"message\"）。"
+          : "权限不足：查看论坛需要 read 权限，请检查 Daemon 的 [[remote]] 授权配置。";
+      }
+      if (err.dataCode === "not_found") return "未找到对应帖子（或前缀无匹配），请检查帖子 ID 后重试。";
+      if (err.dataCode === "invalid") return `参数无效：${err.message}`;
+      return `${op} 失败（${err.dataCode ?? err.rpcCode}）：${err.message}`;
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  const runForumCommand = async (chatId: string, command: Extract<Command, { kind: "forum" }>): Promise<void> => {
+    const workspace = state.sessions[chatId]?.workspace ?? null;
+    const commandLabel = command.mode === "list"
+      ? "/forum"
+      : command.mode === "show"
+      ? "/forum show"
+      : command.mode === "post"
+      ? "/forum post"
+      : "/forum reply";
+    const targetLabel = command.mode === "list"
+      ? (command.category ?? "最新帖子")
+      : command.mode === "show"
+      ? command.postId
+      : command.mode === "post"
+      ? command.title
+      : command.postId;
+
+    if (command.parseError) {
+      await deps.feishu.sendCard(chatId, forumErrorCard({
+        command: commandLabel,
+        target: targetLabel || command.rawArg || "(参数错误)",
+        workspace,
+        message: command.parseError,
+      }));
+      return;
+    }
+
+    const cardMsgId = await deps.feishu.sendCard(chatId, forumLoadingCard({
+      command: commandLabel,
+      target: targetLabel,
+      workspace,
+      detail: command.mode === "post"
+        ? "正在发布帖子到全局论坛，完成后自动更新本卡片…"
+        : command.mode === "reply"
+        ? "正在提交回帖到全局论坛，完成后自动更新本卡片…"
+        : "正在查询全局论坛，完成后自动更新本卡片…",
+    }));
+
+    const checkWorkspaceUnchanged = async (): Promise<boolean> => {
+      if ((state.sessions[chatId]?.workspace ?? null) === workspace) return true;
+      await deps.feishu.updateCard(cardMsgId, forumErrorCard({
+        command: commandLabel,
+        target: targetLabel,
+        message: "处理期间工作区已切换，结果未展示。请重新执行 /forum。",
+      }));
+      return false;
+    };
+
+    try {
+      if (command.mode === "list") {
+        const res = await rpc.call<ForumListResult>("forum/list", {
+          ...(command.category ? { category: command.category } : {}),
+          ...(command.status ? { status: command.status } : {}),
+          ...(command.search ? { search: command.search } : {}),
+          limit: FORUM_PAGE_SIZE,
+          offset: 0,
+          origin,
+        } satisfies ForumListParams);
+        if (!await checkWorkspaceUnchanged()) return;
+        const ref = rememberForumRef({
+          kind: "list",
+          chatId,
+          workspace,
+          ...(command.category ? { category: command.category } : {}),
+          ...(command.status ? { status: command.status } : {}),
+          ...(command.search ? { search: command.search } : {}),
+          page: 0,
+          result: res,
+        });
+        await deps.feishu.updateCard(cardMsgId, forumListCard({
+          ref,
+          workspace,
+          result: res,
+          page: 0,
+          category: command.category,
+          status: command.status,
+        }));
+        return;
+      }
+
+      if (command.mode === "show") {
+        const res = await rpc.call<ForumGetResult>("forum/get", {
+          post_id: command.postId,
+          origin,
+        } satisfies ForumGetParams);
+        if (!await checkWorkspaceUnchanged()) return;
+        const ref = rememberForumRef({
+          kind: "detail",
+          chatId,
+          workspace,
+          postId: res.post.id,
+          result: res,
+        });
+        await deps.feishu.updateCard(cardMsgId, forumDetailCard({
+          ref,
+          workspace,
+          post: res.post,
+          replies: res.replies,
+        }));
+        return;
+      }
+
+      if (command.mode === "post") {
+        const res = await rpc.call<ForumCreatePostResult>("forum/post", {
+          title: command.title,
+          body: command.body,
+          ...(command.category ? { category: command.category } : {}),
+          ...(workspace ? { workspace } : {}),
+          origin,
+        } satisfies ForumCreatePostParams);
+        if (!await checkWorkspaceUnchanged()) return;
+        const detail: ForumGetResult = { post: res.post, replies: [] };
+        const ref = rememberForumRef({
+          kind: "detail",
+          chatId,
+          workspace,
+          postId: res.post.id,
+          result: detail,
+        });
+        await deps.feishu.updateCard(cardMsgId, forumDetailCard({
+          ref,
+          workspace,
+          post: res.post,
+          replies: [],
+          created: true,
+        }));
+        return;
+      }
+
+      const replyRes = await rpc.call<ForumCreateReplyResult>("forum/reply", {
+        post_id: command.postId,
+        body: command.body,
+        origin,
+      } satisfies ForumCreateReplyParams);
+      if (!await checkWorkspaceUnchanged()) return;
+      const detail = await rpc.call<ForumGetResult>("forum/get", {
+        post_id: replyRes.reply.post_id,
+        origin,
+      } satisfies ForumGetParams).catch(() => null);
+      if (!await checkWorkspaceUnchanged()) return;
+      if (detail) {
+        const ref = rememberForumRef({
+          kind: "detail",
+          chatId,
+          workspace,
+          postId: detail.post.id,
+          result: detail,
+        });
+        await deps.feishu.updateCard(cardMsgId, forumDetailCard({
+          ref,
+          workspace,
+          post: detail.post,
+          replies: detail.replies,
+          replyAdded: true,
+        }));
+        return;
+      }
+      const ref = rememberForumRef({
+        kind: "list",
+        chatId,
+        workspace,
+        page: 0,
+        result: { posts: [], total: 0, categories: [] },
+      });
+      await deps.feishu.updateCard(cardMsgId, forumReplyCreatedCard({
+        ref,
+        postId: replyRes.reply.post_id,
+        reply: replyRes.reply,
+        workspace,
+      }));
+    } catch (err) {
+      const op = command.mode === "list" ? "forum/list"
+        : command.mode === "show" ? "forum/get"
+        : command.mode === "post" ? "forum/post"
+        : "forum/reply";
+      await deps.feishu.updateCard(cardMsgId, forumErrorCard({
+        command: commandLabel,
+        target: targetLabel,
+        workspace,
+        message: formatForumRpcError(err, op),
+      }));
+    }
+  };
 
   const nextHandoffCardGen = (messageId: string): number => {
     const next = (handoffCardGen.get(messageId) ?? 0) + 1;
@@ -1571,7 +1907,86 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           }
           filter = matched;
         }
-        await deps.feishu.sendCard(incoming.chatId, await sessionPickerCard(incoming.chatId, filter, 0));
+        await deps.feishu.sendCard(incoming.chatId, await sessionPickerCard(incoming.chatId, filter, 0, undefined, command.includeArchived));
+        return;
+      }
+      if (command.kind === "archive") {
+        if (!binding || !sessionId) {
+          await deps.feishu.sendCard(incoming.chatId, sessionArchiveErrorCard({
+            command: "/archive",
+            workspace: binding?.workspace ?? null,
+            message: "当前还没有绑定会话。请先用 /sessions 选择一个会话后再归档。",
+          }));
+          return;
+        }
+        try {
+          const res = await rpc.call<SessionArchiveResult>("session/archive", {
+            session_id: sessionId,
+            archived: true,
+            origin,
+          } satisfies SessionArchiveParams);
+          const archivedName = sessionNames.get(sessionId) ?? null;
+          lastArchivedByChat.set(incoming.chatId, { workspace: binding.workspace, sessionId });
+          const ref = rememberArchiveRef({ chatId: incoming.chatId, workspace: binding.workspace, sessionId });
+          await setBinding(incoming.chatId, binding.workspace, null);
+          await deps.feishu.sendCard(incoming.chatId, sessionArchivedCard({
+            ref,
+            sessionId,
+            workspace: binding.workspace,
+            name: archivedName,
+            archivedAt: res.archived_at ?? null,
+          }));
+        } catch (err) {
+          await deps.feishu.sendCard(incoming.chatId, sessionArchiveErrorCard({
+            command: "/archive",
+            sessionId,
+            workspace: binding.workspace,
+            message: formatArchiveRpcError(err, "session/archive"),
+          }));
+        }
+        return;
+      }
+      if (command.kind === "unarchive") {
+        const resolved = await resolveUnarchiveTarget(incoming.chatId, command.sessionId);
+        if ("error" in resolved) {
+          await deps.feishu.sendCard(incoming.chatId, sessionArchiveErrorCard({
+            command: "/unarchive",
+            workspace: binding?.workspace ?? null,
+            message: resolved.error,
+          }));
+          return;
+        }
+        try {
+          await rpc.call<SessionArchiveResult>("session/archive", {
+            session_id: resolved.sessionId,
+            archived: false,
+            origin,
+          } satisfies SessionArchiveParams);
+          if (lastArchivedByChat.get(incoming.chatId)?.sessionId === resolved.sessionId) {
+            lastArchivedByChat.delete(incoming.chatId);
+          }
+          const rebound = !sessionId && Boolean(resolved.workspace);
+          if (rebound && resolved.workspace) {
+            await setBinding(incoming.chatId, resolved.workspace, resolved.sessionId);
+          }
+          await deps.feishu.sendCard(incoming.chatId, sessionUnarchivedCard({
+            sessionId: resolved.sessionId,
+            workspace: resolved.workspace,
+            name: resolved.name ?? sessionNames.get(resolved.sessionId) ?? null,
+            rebound,
+          }));
+        } catch (err) {
+          await deps.feishu.sendCard(incoming.chatId, sessionArchiveErrorCard({
+            command: "/unarchive",
+            sessionId: resolved.sessionId,
+            workspace: resolved.workspace,
+            message: formatArchiveRpcError(err, "session/archive"),
+          }));
+        }
+        return;
+      }
+      if (command.kind === "forum") {
+        await runForumCommand(incoming.chatId, command);
         return;
       }
       if (command.kind === "new") {
@@ -1954,6 +2369,22 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return;
         }
         await startTurn(incoming.chatId, incoming.messageId, binding.workspace, { compact: {} }, sessionId);
+        return;
+      }
+      if (command.kind === "distill") {
+        if (!command.goal) {
+          await tell(incoming.chatId, "用法：/distill [global] <目标>");
+          return;
+        }
+        const target = await resolveBinding(incoming.chatId);
+        if (!target) return;
+        await startTurn(
+          incoming.chatId,
+          incoming.messageId,
+          target.workspace,
+          { distill: { goal: command.goal, global: command.global } },
+          target.session_id,
+        );
         return;
       }
       const target = await resolveBinding(incoming.chatId);
@@ -2804,6 +3235,234 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           watched: isWatched(incoming.chatId, action.sessionId),
         }), "已切换会话");
       }
+      if (action.action === "unarchive_session") {
+        const entry = archiveRefs.get(action.ref);
+        const binding = state.sessions[incoming.chatId];
+        if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId) {
+          return {
+            card: {
+              type: "raw",
+              data: sessionArchiveErrorCard({
+                command: "取消归档",
+                sessionId: action.sessionId,
+                message: "该归档卡片已失效或不属于当前会话，请使用 /unarchive <session_id>。",
+              }),
+            },
+            toast: { type: "error", content: "归档卡片已失效" },
+          };
+        }
+        if (binding && binding.workspace !== entry.workspace) {
+          return {
+            card: {
+              type: "raw",
+              data: sessionArchiveErrorCard({
+                command: "取消归档",
+                sessionId: entry.sessionId,
+                workspace: entry.workspace,
+                message: "工作区已切换，请先切回原工作区或直接发送 /unarchive <session_id>。",
+              }),
+            },
+            toast: { type: "error", content: "工作区已切换" },
+          };
+        }
+        try {
+          await rpc.call<SessionArchiveResult>("session/archive", {
+            session_id: entry.sessionId,
+            archived: false,
+            origin,
+          } satisfies SessionArchiveParams);
+          if (lastArchivedByChat.get(incoming.chatId)?.sessionId === entry.sessionId) {
+            lastArchivedByChat.delete(incoming.chatId);
+          }
+          const latestBinding = state.sessions[incoming.chatId];
+          const rebound = !latestBinding?.session_id && (!latestBinding || latestBinding.workspace === entry.workspace);
+          if (rebound) {
+            await setBinding(incoming.chatId, entry.workspace, entry.sessionId);
+          }
+          return render(
+            sessionUnarchivedCard({
+              sessionId: entry.sessionId,
+              workspace: entry.workspace,
+              name: sessionNames.get(entry.sessionId) ?? null,
+              rebound,
+            }),
+            "已取消归档",
+          );
+        } catch (err) {
+          const message = formatArchiveRpcError(err, "session/archive");
+          return {
+            card: {
+              type: "raw",
+              data: sessionArchiveErrorCard({
+                command: "取消归档",
+                sessionId: entry.sessionId,
+                workspace: entry.workspace,
+                message,
+              }),
+            },
+            toast: { type: "error", content: err instanceof RpcCallError && err.dataCode === "denied" ? "权限不足" : "取消归档失败" },
+          };
+        }
+      }
+      if (action.action === "forum_list" || action.action === "forum_show" || action.action === "forum_detail_page") {
+        const entry = forumRefs.get(action.ref);
+        const currentWorkspace = state.sessions[incoming.chatId]?.workspace ?? null;
+        if (!entry || entry.chatId !== incoming.chatId || currentWorkspace !== entry.workspace) {
+          return {
+            card: {
+              type: "raw",
+              data: forumErrorCard({
+                command: "/forum",
+                message: "该论坛卡片引用已失效，或当前工作区已切换，请重新执行 /forum。",
+              }),
+            },
+            toast: { type: "error", content: "引用已失效或工作区已切换" },
+          };
+        }
+        if (action.action === "forum_detail_page") {
+          if (entry.kind !== "detail") {
+            return {
+              card: {
+                type: "raw",
+                data: forumErrorCard({
+                  command: "/forum show",
+                  workspace: entry.workspace,
+                  message: "当前卡片不是帖子详情，请重新执行 /forum。",
+                }),
+              },
+              toast: { type: "error", content: "卡片状态不匹配" },
+            };
+          }
+          nextForumCardGen(incoming.messageId);
+          return render(
+            forumDetailCard({
+              ref: action.ref,
+              workspace: entry.workspace,
+              post: entry.result.post,
+              replies: entry.result.replies,
+              replyPage: action.page,
+            }),
+            `回帖第 ${action.page + 1} 页`,
+            "info",
+          );
+        }
+        const gen = nextForumCardGen(incoming.messageId);
+        if (action.action === "forum_list") {
+          const category = action.category ?? (entry.kind === "list" ? entry.category : undefined);
+          const status = action.status ?? (entry.kind === "list" ? entry.status : undefined);
+          const search = entry.kind === "list" ? entry.search : undefined;
+          void Promise.resolve().then(async () => {
+            try {
+              const res = await rpc.call<ForumListResult>("forum/list", {
+                ...(category ? { category } : {}),
+                ...(status ? { status } : {}),
+                ...(search ? { search } : {}),
+                limit: FORUM_PAGE_SIZE,
+                offset: action.page * FORUM_PAGE_SIZE,
+                origin,
+              } satisfies ForumListParams);
+              if (forumCardGen.get(incoming.messageId) !== gen) return;
+              if ((state.sessions[incoming.chatId]?.workspace ?? null) !== entry.workspace) {
+                await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
+                  command: "/forum",
+                  message: "加载期间工作区已切换，结果未应用，请重新执行 /forum。",
+                }));
+                return;
+              }
+              const nextRef = rememberForumRef({
+                kind: "list",
+                chatId: entry.chatId,
+                workspace: entry.workspace,
+                ...(category ? { category } : {}),
+                ...(status ? { status } : {}),
+                ...(search ? { search } : {}),
+                page: action.page,
+                result: res,
+              });
+              await deps.feishu.updateCard(incoming.messageId, forumListCard({
+                ref: nextRef,
+                workspace: entry.workspace,
+                result: res,
+                page: action.page,
+                category,
+                status,
+              }));
+            } catch (err) {
+              if (forumCardGen.get(incoming.messageId) !== gen) return;
+              await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
+                command: "/forum",
+                workspace: entry.workspace,
+                message: formatForumRpcError(err, "forum/list"),
+              }));
+            }
+          }).catch((err: unknown) => logError("feishu.forum.list.failed", err, { messageId: incoming.messageId }));
+          return {
+            card: {
+              type: "raw",
+              data: forumLoadingCard({
+                command: "/forum",
+                target: category ?? "帖子列表",
+                workspace: entry.workspace,
+                detail: "正在加载论坛帖子列表，完成后自动更新本卡片…",
+              }),
+            },
+            toast: { type: "loading", content: "正在加载论坛…" },
+          };
+        }
+        // forum_show
+        const postId = action.postId;
+        void Promise.resolve().then(async () => {
+          try {
+            const res = await rpc.call<ForumGetResult>("forum/get", {
+              post_id: postId,
+              origin,
+            } satisfies ForumGetParams);
+            if (forumCardGen.get(incoming.messageId) !== gen) return;
+            if ((state.sessions[incoming.chatId]?.workspace ?? null) !== entry.workspace) {
+              await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
+                command: "/forum show",
+                target: postId,
+                message: "加载期间工作区已切换，结果未应用，请重新执行 /forum。",
+              }));
+              return;
+            }
+            const nextRef = rememberForumRef({
+              kind: "detail",
+              chatId: entry.chatId,
+              workspace: entry.workspace,
+              postId: res.post.id,
+              result: res,
+            });
+            await deps.feishu.updateCard(incoming.messageId, forumDetailCard({
+              ref: nextRef,
+              workspace: entry.workspace,
+              post: res.post,
+              replies: res.replies,
+            }));
+          } catch (err) {
+            if (forumCardGen.get(incoming.messageId) !== gen) return;
+            await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
+              command: "/forum show",
+              target: postId,
+              workspace: entry.workspace,
+              message: formatForumRpcError(err, "forum/get"),
+              backRef: action.ref,
+            }));
+          }
+        }).catch((err: unknown) => logError("feishu.forum.show.failed", err, { messageId: incoming.messageId }));
+        return {
+          card: {
+            type: "raw",
+            data: forumLoadingCard({
+              command: "/forum show",
+              target: postId,
+              workspace: entry.workspace,
+              detail: "正在加载帖子正文与回帖，完成后自动更新本卡片…",
+            }),
+          },
+          toast: { type: "loading", content: "正在加载帖子…" },
+        };
+      }
       if (action.action === "toggle_watch") {
         const next = !isWatched(incoming.chatId, action.sessionId);
         await setWatched(incoming.chatId, action.sessionId, next);
@@ -2812,7 +3471,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }
         const refreshed = action.page === undefined
           ? await sessionStatusCard(incoming.chatId)
-          : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page);
+          : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false);
         return render(refreshed, next ? "已关注该会话" : "已取消关注");
       }
       if (action.action === "new_session") {
@@ -2831,10 +3490,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }), "已新建会话");
       }
       if (action.action === "sessions_page") {
-        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page), `第 ${action.page + 1} 页`, "info");
+        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false), `第 ${action.page + 1} 页`, "info");
       }
       if (action.action === "open_sessions") {
-        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, 0), "已打开会话列表");
+        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, 0, undefined, action.includeArchived ?? false), "已打开会话列表");
       }
       if (action.action === "open_overview") {
         return render(await overviewCard(incoming.chatId), "已刷新总览");
@@ -3090,7 +3749,43 @@ type Command =
   | { kind: "overview" }
   | { kind: "status" }
   | { kind: "workspace" }
-  | { kind: "sessions"; filter: string }
+  | { kind: "sessions"; filter: string; includeArchived: boolean }
+  | { kind: "archive" }
+  | { kind: "unarchive"; sessionId: string | null }
+  | {
+    kind: "forum";
+    mode: "list";
+    rawArg: string;
+    category?: string;
+    status?: string;
+    search?: string;
+    parseError?: string;
+  }
+  | {
+    kind: "forum";
+    mode: "show";
+    rawArg: string;
+    postId: string;
+    parseError?: string;
+  }
+  | {
+    kind: "forum";
+    mode: "post";
+    rawArg: string;
+    category?: string;
+    title: string;
+    body: string;
+    parseError?: string;
+  }
+  | {
+    kind: "forum";
+    mode: "reply";
+    rawArg: string;
+    postId: string;
+    body: string;
+    parseError?: string;
+  }
+  | { kind: "distill"; goal: string; global: boolean }
   | { kind: "new" }
   | { kind: "watch"; sessionId: string | null; on: boolean }
   | { kind: "logs"; lines: number }
@@ -3154,8 +3849,16 @@ function parseCommand(raw: string): Command {
   if (text === "/overview") return { kind: "overview" };
   if (text === "/status") return { kind: "status" };
   if (text === "/workspace") return { kind: "workspace" };
-  if (text === "/sessions" || text.startsWith("/sessions ")) {
-    return { kind: "sessions", filter: text.slice("/sessions".length).trim() };
+  if (text === "/sessions" || /^\/sessions\s+/.test(text)) {
+    return parseSessionsArgs(text.slice("/sessions".length).trim());
+  }
+  if (text === "/archive") return { kind: "archive" };
+  if (text === "/unarchive" || /^\/unarchive\s+/.test(text)) {
+    const id = text.slice("/unarchive".length).trim();
+    return { kind: "unarchive", sessionId: id || null };
+  }
+  if (text === "/forum" || /^\/forum\s+/s.test(text)) {
+    return parseForumArgs(text.slice("/forum".length));
   }
   if (text === "/new") return { kind: "new" };
   if (text === "/watch" || /^\/watch\s+/.test(text)) {
@@ -3229,6 +3932,9 @@ function parseCommand(raw: string): Command {
   const nameMatch = /^\/name\s+(.+)$/s.exec(text);
   if (nameMatch) return { kind: "name", name: nameMatch[1]!.trim() };
   if (text === "/refine" || text.startsWith("/refine ")) return { kind: "refine" };
+  if (text === "/distill" || /^\/distill\s+/s.test(text)) {
+    return parseDistillArgs(text.slice("/distill".length).trim());
+  }
   if (text === "/steer" || (text.startsWith("/steer") && /\s/.test(text.charAt("/steer".length)))) {
     return { kind: "steer", text: text.slice("/steer".length).trim() };
   }
@@ -3898,4 +4604,170 @@ export function parseHandoffArgs(rawArg: string): Extract<Command, { kind: "hand
     ...(format ? { format } : {}),
     ...(note ? { note } : {}),
   };
+}
+
+function parseSessionsArgs(rawArg: string): Extract<Command, { kind: "sessions" }> {
+  const tokens = safeSplitWords(rawArg);
+  let includeArchived = false;
+  const rest: string[] = [];
+  for (const tok of tokens) {
+    if (tok === "archived" || tok === "--archived") {
+      includeArchived = true;
+    } else {
+      rest.push(tok);
+    }
+  }
+  return { kind: "sessions", filter: rest.join(" ").trim(), includeArchived };
+}
+
+function parseDistillArgs(rawArg: string): Extract<Command, { kind: "distill" }> {
+  const trimmed = rawArg.trim();
+  if (!trimmed) return { kind: "distill", goal: "", global: false };
+  const match = /^(global|--global)(?:\s+([\s\S]+))?$/i.exec(trimmed);
+  if (match) {
+    return { kind: "distill", goal: (match[2] ?? "").trim(), global: true };
+  }
+  return { kind: "distill", goal: trimmed, global: false };
+}
+
+const FORUM_USAGE = [
+  "用法：",
+  "• /forum 或 /forum list [category] [--status open|resolved|archived|all]",
+  "• /forum show <post_id>",
+  "• /forum post [--category 板块] <标题> | <正文>（或第一行写标题，换行写正文；也可用 板块 | 标题 | 正文）",
+  "• /forum reply <post_id> <正文>",
+].join("\n");
+
+export function parseForumArgs(rawArg: string): Extract<Command, { kind: "forum" }> {
+  const trimmed = rawArg.trim();
+  if (!trimmed) {
+    return { kind: "forum", mode: "list", rawArg };
+  }
+
+  const headMatch = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  const sub = (headMatch?.[1] ?? "").toLowerCase();
+  const rest = headMatch?.[2] ?? "";
+
+  if (sub === "list") {
+    let words: string[];
+    try {
+      words = splitWords(rest.trim());
+    } catch (err) {
+      return { kind: "forum", mode: "list", rawArg, parseError: err instanceof Error ? err.message : FORUM_USAGE };
+    }
+    let category: string | undefined;
+    let status: string | undefined;
+    let search: string | undefined;
+    const positional: string[] = [];
+    for (let i = 0; i < words.length; i += 1) {
+      const tok = words[i]!;
+      if (tok === "--category" || tok === "-c") {
+        const val = words[++i];
+        if (!val) return { kind: "forum", mode: "list", rawArg, parseError: `参数 ${tok} 缺少板块名。\n${FORUM_USAGE}` };
+        category = val;
+      } else if (tok === "--status") {
+        const val = words[++i];
+        if (!val || !["open", "resolved", "archived", "all"].includes(val)) {
+          return { kind: "forum", mode: "list", rawArg, parseError: "参数 --status 仅支持 open、resolved、archived 或 all。" };
+        }
+        status = val;
+      } else if (tok === "--search") {
+        const val = words[++i];
+        if (!val) return { kind: "forum", mode: "list", rawArg, parseError: "参数 --search 缺少关键词。" };
+        search = val;
+      } else if (tok.startsWith("--")) {
+        return { kind: "forum", mode: "list", rawArg, parseError: `未知选项 ${tok}。\n${FORUM_USAGE}` };
+      } else {
+        positional.push(tok);
+      }
+    }
+    if (!category && positional.length > 0) {
+      category = positional[0];
+    }
+    if (positional.length > 1) {
+      return { kind: "forum", mode: "list", rawArg, parseError: FORUM_USAGE };
+    }
+    return {
+      kind: "forum",
+      mode: "list",
+      rawArg,
+      ...(category ? { category } : {}),
+      ...(status ? { status } : {}),
+      ...(search ? { search } : {}),
+    };
+  }
+
+  if (sub === "show") {
+    const words = safeSplitWords(rest);
+    const postId = words[0]?.trim() ?? "";
+    if (!postId || words.length > 1) {
+      return { kind: "forum", mode: "show", rawArg, postId, parseError: `用法：/forum show <post_id>` };
+    }
+    return { kind: "forum", mode: "show", rawArg, postId };
+  }
+
+  if (sub === "reply") {
+    const replyMatch = /^(\S+)\s+([\s\S]+)$/.exec(rest.trim());
+    if (!replyMatch) {
+      return { kind: "forum", mode: "reply", rawArg, postId: "", body: "", parseError: "用法：/forum reply <post_id> <正文>" };
+    }
+    const postId = replyMatch[1]!.trim();
+    const body = replyMatch[2]!.trim();
+    if (!postId || !body) {
+      return { kind: "forum", mode: "reply", rawArg, postId, body, parseError: "用法：/forum reply <post_id> <正文>" };
+    }
+    return { kind: "forum", mode: "reply", rawArg, postId, body };
+  }
+
+  if (sub === "post") {
+    const postUsage = [
+      "用法：",
+      "1) /forum post [--category 板块] 标题",
+      "正文内容",
+      "2) /forum post [--category 板块] 标题 | 正文内容",
+      "3) /forum post 板块 | 标题 | 正文内容",
+    ].join("\n");
+    let bodyInput = rest.replace(/^\s+/, "");
+    let category: string | undefined;
+    const catEq = /^(?:--category|-c)=(\S+)(?:\s+([\s\S]*))?$/.exec(bodyInput);
+    const catSp = /^(?:--category|-c)\s+(\S+)(?:\s+([\s\S]*))?$/.exec(bodyInput);
+    if (catEq) {
+      category = catEq[1]!.trim();
+      bodyInput = (catEq[2] ?? "").replace(/^\s+/, "");
+    } else if (catSp) {
+      category = catSp[1]!.trim();
+      bodyInput = (catSp[2] ?? "").replace(/^\s+/, "");
+    }
+
+    let title = "";
+    let body = "";
+    const nl = bodyInput.indexOf("\n");
+    if (nl >= 0) {
+      title = bodyInput.slice(0, nl).trim();
+      body = bodyInput.slice(nl + 1).trim();
+    } else if (bodyInput.includes("|")) {
+      const parts = bodyInput.split("|");
+      if (parts.length >= 3 && !category) {
+        category = parts[0]!.trim();
+        title = parts[1]!.trim();
+        body = parts.slice(2).join("|").trim();
+      } else {
+        title = parts[0]!.trim();
+        body = parts.slice(1).join("|").trim();
+      }
+    }
+    if (!title || !body || (category !== undefined && !category)) {
+      return { kind: "forum", mode: "post", rawArg, title, body, parseError: postUsage };
+    }
+    return {
+      kind: "forum",
+      mode: "post",
+      rawArg,
+      ...(category ? { category } : {}),
+      title,
+      body,
+    };
+  }
+
+  return { kind: "forum", mode: "list", rawArg, parseError: FORUM_USAGE };
 }

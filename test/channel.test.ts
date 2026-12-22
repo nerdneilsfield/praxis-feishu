@@ -537,19 +537,26 @@ describe("stop 幂等", () => {
     await expect(feishu.stop()).resolves.toBeUndefined();
   });
 
-  test("新卡片动作 select_session / toggle_auto_grant / dismiss_inbox 可通过 schema 校验", async () => {
+  test("新卡片动作 select_session / toggle_auto_grant / dismiss_inbox / unarchive_session / forum_* 可通过 schema 校验", async () => {
     const { feishu, fake } = setup();
     const session = makeSession();
     await feishu.start(session);
-    for (const val of [
+    const validActions = [
       { action: "select_session", sessionId: "s1", workspace: "/tmp/ws" },
       { action: "toggle_auto_grant", sessionId: "s1", field: "gpu", value: true },
       { action: "dismiss_inbox", sessionId: "s1", seq: 7 },
-    ]) {
+      { action: "sessions_page", page: 1, includeArchived: true },
+      { action: "open_sessions", includeArchived: true },
+      { action: "unarchive_session", ref: "r1", sessionId: "s1" },
+      { action: "forum_list", ref: "f1", page: 0, category: "design" },
+      { action: "forum_show", ref: "f1", postId: "post-1" },
+      { action: "forum_detail_page", ref: "f1", page: 1 },
+    ];
+    for (const val of validActions) {
       const res = await fake.handlers["cardAction"]?.(cardEvt(val)) as { toast: { type: string } };
       expect(res.toast.type).toBe("success");
     }
-    expect(session.handleCardAction).toHaveBeenCalledTimes(3);
+    expect(session.handleCardAction).toHaveBeenCalledTimes(validActions.length);
     await feishu.stop();
   });
 });

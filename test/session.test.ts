@@ -1820,5 +1820,104 @@ describe("session", () => {
       expect(ctx.feishu.texts.at(-1)).toContain("rate limit");
       expect(ctx.feishu.texts.at(-1)).toContain("预计恢复：");
     });
+
+    test("/distill supports local and global goals and updates /help", async () => {
+      const { session, rpc, feishu } = await setup();
+      await session.handleText({ messageId: "om_d0", chatId: "oc", text: "/distill" });
+      expect(feishu.texts.at(-1)).toContain("用法：/distill [global] <目标>");
+
+      await session.handleText({ messageId: "om_d1", chatId: "oc", text: "/distill check script" });
+      await session.handleText({ messageId: "om_d2", chatId: "oc", text: "/distill global release flow" });
+      await session.handleText({ messageId: "om_d3", chatId: "oc", text: "/distill --global deploy flow" });
+      const turns = rpc.calls.filter((c) => c.method === "turn/start").map((c) => (c.params as { turn: unknown }).turn);
+      expect(turns).toEqual([
+        { distill: { goal: "check script", global: false } },
+        { distill: { goal: "release flow", global: true } },
+        { distill: { goal: "deploy flow", global: true } },
+      ]);
+      const helpTools = await session.handleCardAction({
+        messageId: "om_h",
+        chatId: "oc",
+        action: { action: "open_help", page: "tools" },
+      });
+      expect(JSON.stringify(helpTools.card?.data)).toContain("/distill [global]");
+      expect(JSON.stringify(helpTools.card?.data)).toContain("/forum");
+    });
+
+    test("/archive, /unarchive, /sessions archived, and unarchive_session callback bind chat/workspace/session", async () => {
+      let archivedAt: number | null = null;
+      const { session, rpc, feishu, store } = await setup({
+        "sessions/list": () => ({
+          sessions: [{
+            session_id: "sess-1",
+            workspace: "/tmp/ws",
+            project: "/tmp/ws",
+            last_seq: 1,
+            state: "idle",
+            pending: 0,
+            title: "demo",
+            failed: false,
+            children: 0,
+            waiting: false,
+            depth: 0,
+            unattended: 0,
+            limited: false,
+            unread_count: 0,
+            archived_at: archivedAt,
+          }],
+        }),
+        "session/archive": (params) => {
+          const p = params as { session_id: string; archived: boolean };
+          archivedAt = p.archived ? 1700000000 : null;
+          return { archived: p.archived, archived_at: archivedAt };
+        },
+      });
+      await session.handleCardAction({
+        messageId: "om_sel",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-1", workspace: "/tmp/ws" },
+      });
+      expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws", session_id: "sess-1" });
+
+      await session.handleText({ messageId: "om_arch", chatId: "oc", text: "/archive" });
+      expect(rpc.calls.some((c) => c.method === "session/archive" && (c.params as { archived: boolean }).archived === true)).toBe(true);
+      expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws", session_id: null });
+
+      const archiveCard = feishu.cards.at(-1)!;
+      expect(JSON.stringify(archiveCard)).toContain("会话已归档");
+      const unarchiveBtn = actions(archiveCard).find((a) => a.action === "unarchive_session")!;
+      expect(unarchiveBtn).toBeDefined();
+
+      // /sessions --archived sends include_archived: true and renders [已归档]
+      await session.handleText({ messageId: "om_list", chatId: "oc", text: "/sessions --archived" });
+      expect(rpc.calls.some((c) => c.method === "sessions/list" && (c.params as { include_archived?: boolean }).include_archived === true)).toBe(true);
+      expect(JSON.stringify(feishu.cards.at(-1))).toContain("[已归档]");
+
+      // Wrong chatId cannot use the unarchive button
+      const wrongChat = await session.handleCardAction({ messageId: "om_u0", chatId: "oc_other", action: unarchiveBtn });
+      expect(wrongChat.toast.type).toBe("error");
+
+      // Owner chat unarchives and rebinds active session
+      const ok = await session.handleCardAction({ messageId: "om_u1", chatId: "oc", action: unarchiveBtn });
+      expect(ok.toast.type).toBe("success");
+      expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws", session_id: "sess-1" });
+
+      // Archive again and test /unarchive without argument
+      await session.handleText({ messageId: "om_arch2", chatId: "oc", text: "/archive" });
+      expect(store.state.sessions["oc"]?.session_id).toBeNull();
+      await session.handleText({ messageId: "om_unarch", chatId: "oc", text: "/unarchive" });
+      expect(store.state.sessions["oc"]).toEqual({ workspace: "/tmp/ws", session_id: "sess-1" });
+    });
+
+    test("/archive renders permission denied card when remote lacks control", async () => {
+      const { session, feishu } = await setup({
+        "session/archive": () => {
+          throw new RpcCallError("missing control permission", -32003, "denied");
+        },
+      });
+      await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });
+      await session.handleText({ messageId: "om_arch", chatId: "oc", text: "/archive" });
+      expect(JSON.stringify(feishu.cards.at(-1))).toContain("权限不足");
+    });
   });
 });
