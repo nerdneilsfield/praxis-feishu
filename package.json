@@ -1,6 +1,6 @@
 {
   "name": "praxis-feishu",
-  "version": "0.6.2",
+  "version": "0.7.1",
   "description": "Drive a Praxis daemon from a private Feishu/Lark chat.",
   "type": "module",
   "license": "MIT",
