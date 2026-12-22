@@ -583,7 +583,7 @@ export function createTelegramChannel(
         }
       }
 
-      if (event.phase === "done" && event.text && event.text.length > LONG_REPLY_ATTACHMENT_THRESHOLD) {
+      if (event.phase === "done" && !event.attachmentSent && event.text && event.text.length > LONG_REPLY_ATTACHMENT_THRESHOLD) {
         const fileName = `reply-${event.turnId.slice(0, 8)}.md`;
         await port.sendFile?.(event.chatId, fileName, Buffer.from(event.text, "utf8")).catch((err) => {
           logError("telegram.attachment.failed", err, { chatId: idHint(event.chatId), turnId: event.turnId }, [

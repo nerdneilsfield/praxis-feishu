@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { replyPages } from "../server/cards.js";
-import { splitMarkdownGreedy, tailMarkdownSafe } from "../server/markdown-split.js";
+import { FEISHU_MAX_TABLES_PER_CARD, replyPages } from "../server/cards.js";
+import { sanitizeMarkdownForFeishuCard, splitMarkdownGreedy, tailMarkdownSafe, utf8Bytes } from "../server/markdown-split.js";
 
 function makeTable(rows: number, pad = 20): string {
   const lines = [
@@ -62,11 +62,16 @@ describe("splitMarkdownGreedy", () => {
   test("enforces maxTablesPerChunk for Feishu Card 2.0 table limits", () => {
     const tables = Array.from({ length: 7 }, (_, i) => `### 表 ${i + 1}\n\n${makeTable(2, 2)}`).join("\n\n");
     const pages = replyPages(tables);
-    expect(pages.length).toBe(2);
-    // Page 1 has at most 4 tables, page 2 has remaining 3.
+    expect(FEISHU_MAX_TABLES_PER_CARD).toBe(2);
+    expect(pages.length).toBe(4);
     const sepCount = (s: string) => (s.match(/\| --- \| --- \| --- \|/g) ?? []).length;
-    expect(sepCount(pages[0]!)).toBeLessThanOrEqual(4);
-    expect(sepCount(pages[0]!) + sepCount(pages[1]!)).toBe(7);
+    let total = 0;
+    for (const page of pages) {
+      const count = sepCount(page);
+      expect(count).toBeLessThanOrEqual(2);
+      total += count;
+    }
+    expect(total).toBe(7);
   });
 
   test("avoids orphan heading at bottom of page when followed by a table", () => {
@@ -104,5 +109,56 @@ describe("splitMarkdownGreedy", () => {
     expect(tailCode.length).toBeLessThanOrEqual(500);
     expect(tailCode).toContain("```ts\n");
     expect(tailCode.trimEnd().endsWith("```")).toBe(true);
+  });
+
+  test("enforces UTF-8 maxBytes budget on CJK text, tables, and code blocks without splitting surrogates", () => {
+    // 100 CJK chars = 100 chars (< 2600), 300 UTF-8 bytes
+    const cjkPara = "中文测试段落。".repeat(20); // 140 chars, 420 bytes
+    const full = `${cjkPara}\n\n${cjkPara}\n\n${"🚀".repeat(40)}`;
+    const pages = splitMarkdownGreedy(full, { maxChars: 2000, maxBytes: 450 });
+    expect(pages.length).toBeGreaterThanOrEqual(3);
+    for (const page of pages) {
+      expect(utf8Bytes(page)).toBeLessThanOrEqual(450);
+      const first = page.charCodeAt(0);
+      const last = page.charCodeAt(page.length - 1);
+      expect(first >= 0xdc00 && first <= 0xdfff).toBe(false);
+      expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
+    }
+
+    // Fast path must NOT bypass maxBytes when char length is small.
+    const shortCharsHighBytes = "中".repeat(100); // 100 chars, 300 bytes
+    const fastCheck = splitMarkdownGreedy(shortCharsHighBytes, { maxChars: 1000, maxBytes: 120 });
+    expect(fastCheck.length).toBe(3);
+    for (const p of fastCheck) expect(utf8Bytes(p)).toBeLessThanOrEqual(120);
+  });
+});
+
+describe("sanitizeMarkdownForFeishuCard", () => {
+  test("converts tables to ```text code blocks when tablesAsCode is true, neutralizes HTML tags and invalid links", () => {
+    const md = [
+      "Types <int> and <T> and `<keep>` with <font color='red'>ok</font> and <at id=all></at>.",
+      "",
+      "Links: [ok](https://example.com) and [bad](file:///tmp/a.ts) and [rel](server/cards.ts).",
+      "",
+      "| col1 | col2 |",
+      "| --- | --- |",
+      "| <val> | 123 |",
+      "",
+      "```ts",
+      "const x: Array<string> = [];",
+      "```",
+    ].join("\n");
+
+    const sanitized = sanitizeMarkdownForFeishuCard(md, { tablesAsCode: true });
+    expect(sanitized).toContain("&lt;int>");
+    expect(sanitized).toContain("&lt;T>");
+    expect(sanitized).toContain("`<keep>`");
+    expect(sanitized).toContain("<font color='red'>ok</font>");
+    expect(sanitized).toContain("<at id=all></at>");
+    expect(sanitized).toContain("[ok](https://example.com)");
+    expect(sanitized).toContain("bad (`file:///tmp/a.ts`)");
+    expect(sanitized).toContain("rel (`server/cards.ts`)");
+    expect(sanitized).toContain("```text\n| col1 | col2 |\n| --- | --- |\n| <val> | 123 |\n```");
+    expect(sanitized).toContain("```ts\nconst x: Array<string> = [];\n```");
   });
 });

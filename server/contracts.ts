@@ -74,6 +74,7 @@ export interface FeishuPort {
     turnId: string;
     messageId?: string | null;
     text?: string;
+    attachmentSent?: boolean;
   }): Promise<void>;
 }
 
@@ -93,6 +94,8 @@ export interface ReplyMeta {
   calls?: number;
   label?: string;
   activity?: string;
+  part?: { index: number; total: number };
+  continuation?: boolean;
 }
 
 export interface CardBuilders {

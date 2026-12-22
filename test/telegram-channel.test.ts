@@ -390,6 +390,19 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
     const reactDone = calls.find((c) => c.method === "setMessageReaction");
     expect(JSON.stringify(reactDone?.payload.reaction)).toContain("✅");
 
+    // Skips duplicate .md upload when attachmentSent is already true
+    const docCountBefore = calls.filter((c) => c.method === "sendDocument").length;
+    await channel.port.onTurnLifecycle?.({
+      phase: "done",
+      chatId: OWNER_ID,
+      sessionId: "s1",
+      turnId: "turn-dedup12",
+      messageId: `${OWNER_ID}:101`,
+      text: longText,
+      attachmentSent: true,
+    });
+    expect(calls.filter((c) => c.method === "sendDocument").length).toBe(docCountBefore);
+
     // Failed turn reacts ❌ without sending attachment
     await channel.port.onTurnLifecycle?.({
       phase: "failed",

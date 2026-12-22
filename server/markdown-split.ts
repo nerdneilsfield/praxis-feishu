@@ -7,6 +7,8 @@
 
 export interface MarkdownSplitOptions {
   maxChars?: number;
+  /** Optional UTF-8 byte budget per chunk (protects Feishu Card JSON 2.0 30 KB payload limit). */
+  maxBytes?: number;
   /** Optional cap on GFM tables per chunk (Feishu Card 2.0 rejects/breaks >5 tables in one card). */
   maxTablesPerChunk?: number;
 }
@@ -41,23 +43,56 @@ function isFenceClose(line: string, fenceChar: "`" | "~", fenceLen: number): boo
   return run[0] === fenceChar && run.length >= fenceLen;
 }
 
-function safeSlicePrefix(text: string, maxChars: number): string {
-  if (maxChars <= 0) return "";
-  if (text.length <= maxChars) return text;
-  let end = maxChars;
+export function utf8Bytes(s: string): number {
+  return Buffer.byteLength(s, "utf8");
+}
+
+function safeSlicePrefixBudget(
+  text: string,
+  maxChars: number,
+  maxBytes = Number.POSITIVE_INFINITY,
+): string {
+  if (maxChars <= 0 || maxBytes <= 0 || !text) return "";
+  let end = text.length <= maxChars ? text.length : maxChars;
   // Never split a UTF-16 surrogate pair.
   if (end > 0 && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) {
     end -= 1;
   }
-  return text.slice(0, end);
+  if (maxBytes === Number.POSITIVE_INFINITY) return text.slice(0, end);
+  const initial = text.slice(0, end);
+  if (utf8Bytes(initial) <= maxBytes) return initial;
+
+  let lo = 0;
+  let hi = end;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (utf8Bytes(text.slice(0, mid)) <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (lo > 0 && text.charCodeAt(lo - 1) >= 0xd800 && text.charCodeAt(lo - 1) <= 0xdbff) {
+    lo -= 1;
+  }
+  return text.slice(0, lo);
 }
 
-function splitLongLine(line: string, maxChars: number): string[] {
-  if (line.length <= maxChars) return [line];
+function splitLongLine(
+  line: string,
+  maxChars: number,
+  maxBytes = Number.POSITIVE_INFINITY,
+): string[] {
+  const charLimit = Math.max(16, maxChars);
+  const byteLimit = maxBytes === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : Math.max(16, maxBytes);
+  if (line.length <= charLimit && utf8Bytes(line) <= byteLimit) return [line];
   const out: string[] = [];
   let rest = line;
-  const limit = Math.max(16, maxChars);
-  while (rest.length > limit) {
+  while (rest.length > charLimit || utf8Bytes(rest) > byteLimit) {
+    const maxFit = safeSlicePrefixBudget(rest, charLimit, byteLimit);
+    if (!maxFit) break;
+    if (maxFit.length === rest.length) break;
+    const limit = maxFit.length;
     let cut = limit;
     // Prefer a natural break point in the latter half of the slice.
     const minBreak = Math.floor(limit * 0.55);
@@ -68,7 +103,7 @@ function splitLongLine(line: string, maxChars: number): string[] {
         break;
       }
     }
-    const piece = safeSlicePrefix(rest, cut);
+    const piece = safeSlicePrefixBudget(rest, cut, byteLimit);
     if (!piece) break;
     out.push(piece);
     rest = rest.slice(piece.length);
@@ -176,12 +211,15 @@ function blockTableCount(block: MdBlock): number {
 }
 
 /**
- * Greedily pack Markdown into chunks of at most `maxChars` characters,
+ * Greedily pack Markdown into chunks of at most `maxChars` characters and `maxBytes` UTF-8 bytes,
  * preserving valid GFM tables (repeating header + separator when split)
  * and properly closed fenced code blocks on every chunk.
  */
 export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions = {}): string[] {
   const maxChars = Math.max(64, options.maxChars ?? 3500);
+  const maxBytes = options.maxBytes && options.maxBytes > 0
+    ? Math.max(16, options.maxBytes)
+    : Number.POSITIVE_INFINITY;
   const maxTables = options.maxTablesPerChunk && options.maxTablesPerChunk > 0
     ? options.maxTablesPerChunk
     : Number.POSITIVE_INFINITY;
@@ -189,18 +227,23 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
   if (!text) return [""];
 
   const blocks = parseMarkdownBlocks(text);
-  if (blocks.length === 0) return [text.length <= maxChars ? text : safeSlicePrefix(text, maxChars)];
+  if (blocks.length === 0) {
+    return [text.length <= maxChars && utf8Bytes(text) <= maxBytes
+      ? text
+      : safeSlicePrefixBudget(text, maxChars, maxBytes)];
+  }
 
-  // Fast path: whole text fits within limits AND has no unclosed code fence.
+  // Fast path: whole text fits within char & byte limits AND has no unclosed code fence.
   const totalTables = blocks.reduce((acc, b) => acc + blockTableCount(b), 0);
   const hasUnclosedFence = blocks.some((b) => b.kind === "code" && !b.closed);
-  if (text.length <= maxChars && totalTables <= maxTables && !hasUnclosedFence) {
+  if (text.length <= maxChars && utf8Bytes(text) <= maxBytes && totalTables <= maxTables && !hasUnclosedFence) {
     return [text];
   }
 
   const pages: string[] = [];
   let curParts: string[] = [];
   let curLen = 0;
+  let curBytes = 0;
   let curTables = 0;
 
   const flush = (): void => {
@@ -208,29 +251,40 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
     pages.push(curParts.join("\n\n"));
     curParts = [];
     curLen = 0;
+    curBytes = 0;
     curTables = 0;
   };
 
-  const canAppend = (pieceLen: number, tables: number): boolean => {
-    if (curParts.length === 0) return pieceLen <= maxChars && tables <= maxTables;
-    return curLen + 2 + pieceLen <= maxChars && curTables + tables <= maxTables;
+  const canAppend = (pieceLen: number, pieceBytes: number, tables: number): boolean => {
+    if (curParts.length === 0) {
+      return pieceLen <= maxChars && pieceBytes <= maxBytes && tables <= maxTables;
+    }
+    return curLen + 2 + pieceLen <= maxChars && curBytes + 2 + pieceBytes <= maxBytes && curTables + tables <= maxTables;
   };
 
   const appendPart = (piece: string, tables: number): void => {
-    if (curParts.length > 0) curLen += 2;
+    if (curParts.length > 0) {
+      curLen += 2;
+      curBytes += 2;
+    }
     curParts.push(piece);
     curLen += piece.length;
+    curBytes += utf8Bytes(piece);
     curTables += tables;
   };
 
+  const availChars = (): number => (curParts.length === 0 ? maxChars : maxChars - curLen - 2);
+  const availBytes = (): number => (curParts.length === 0 ? maxBytes : maxBytes - curBytes - 2);
+
   const emitTable = (block: Extract<MdBlock, { kind: "table" }>): void => {
     const whole = renderBlock(block);
-    if (canAppend(whole.length, 1)) {
+    const wholeBytes = utf8Bytes(whole);
+    if (canAppend(whole.length, wholeBytes, 1)) {
       appendPart(whole, 1);
       return;
     }
     // If the entire table fits cleanly on a fresh page, move it intact rather than splitting.
-    if (whole.length <= maxChars) {
+    if (whole.length <= maxChars && wholeBytes <= maxBytes) {
       flush();
       appendPart(whole, 1);
       return;
@@ -238,31 +292,38 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
 
     // Oversized table: split strictly on row boundaries and repeat header + separator on every chunk.
     const prefix = `${block.header}\n${block.separator}`;
+    const prefixBytes = utf8Bytes(prefix);
     if (block.rows.length === 0) {
       flush();
-      appendPart(safeSlicePrefix(prefix, maxChars), 1);
+      appendPart(safeSlicePrefixBudget(prefix, maxChars, maxBytes), 1);
       return;
     }
 
     let rowIndex = 0;
     while (rowIndex < block.rows.length) {
       const firstRow = block.rows[rowIndex]!;
-      const minNeeded = prefix.length + 1 + firstRow.length;
+      const firstRowBytes = utf8Bytes(firstRow);
+      const minNeededChars = prefix.length + 1 + firstRow.length;
+      const minNeededBytes = prefixBytes + 1 + firstRowBytes;
 
       // Never leave a dangling table header with 0 rows on the current page.
-      if (curParts.length > 0 && !canAppend(minNeeded, 1)) {
+      if (curParts.length > 0 && !canAppend(minNeededChars, minNeededBytes, 1)) {
         flush();
       }
-      const available = curParts.length === 0 ? maxChars : maxChars - curLen - 2;
+      const availableChars = availChars();
+      const availableBytes = availBytes();
 
-      // Single giant row that exceeds maxChars even alone with header: slice safely.
-      if (minNeeded > available) {
+      // Single giant row that exceeds budget even alone with header: slice safely.
+      if (minNeededChars > availableChars || minNeededBytes > availableBytes) {
         if (curParts.length > 0) {
           flush();
           continue;
         }
-        const rowBudget = Math.max(16, maxChars - prefix.length - 2);
-        const sliced = safeSlicePrefix(firstRow, rowBudget);
+        const rowCharBudget = Math.max(16, maxChars - prefix.length - 3);
+        const rowByteBudget = maxBytes === Number.POSITIVE_INFINITY
+          ? Number.POSITIVE_INFINITY
+          : Math.max(16, maxBytes - prefixBytes - 3);
+        const sliced = safeSlicePrefixBudget(firstRow, rowCharBudget, rowByteBudget);
         const closedRow = sliced.trimEnd().endsWith("|") ? sliced : `${sliced} |`;
         appendPart(`${prefix}\n${closedRow}`, 1);
         flush();
@@ -271,14 +332,17 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
       }
 
       const chunkRows: string[] = [firstRow];
-      let chunkLen = minNeeded;
+      let chunkChars = minNeededChars;
+      let chunkBytes = minNeededBytes;
       rowIndex += 1;
 
       while (rowIndex < block.rows.length) {
         const nextRow = block.rows[rowIndex]!;
-        if (chunkLen + 1 + nextRow.length > available) break;
+        const nextRowBytes = utf8Bytes(nextRow);
+        if (chunkChars + 1 + nextRow.length > availableChars || chunkBytes + 1 + nextRowBytes > availableBytes) break;
         chunkRows.push(nextRow);
-        chunkLen += 1 + nextRow.length;
+        chunkChars += 1 + nextRow.length;
+        chunkBytes += 1 + nextRowBytes;
         rowIndex += 1;
       }
 
@@ -291,11 +355,12 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
 
   const emitCode = (block: Extract<MdBlock, { kind: "code" }>): void => {
     const whole = renderBlock(block);
-    if (canAppend(whole.length, 0)) {
+    const wholeBytes = utf8Bytes(whole);
+    if (canAppend(whole.length, wholeBytes, 0)) {
       appendPart(whole, 0);
       return;
     }
-    if (whole.length <= maxChars) {
+    if (whole.length <= maxChars && wholeBytes <= maxBytes) {
       flush();
       appendPart(whole, 0);
       return;
@@ -304,33 +369,43 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
     // Oversized fenced code block: close fence on upper chunk and reopen with same language on lower chunk.
     const fence = block.fenceChar.repeat(block.fenceLen);
     const open = `${fence}${block.info}`;
-    const overhead = open.length + 1 + 1 + fence.length; // open + "\n" + ... + "\n" + fence
-    const lineBudget = Math.max(16, maxChars - overhead);
+    const overheadChars = open.length + 1 + 1 + fence.length; // open + "\n" + ... + "\n" + fence
+    const overheadBytes = utf8Bytes(open) + 2 + utf8Bytes(fence);
+    const lineCharBudget = Math.max(16, maxChars - overheadChars);
+    const lineByteBudget = maxBytes === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : Math.max(16, maxBytes - overheadBytes);
 
-    // Pre-split any single line that alone exceeds lineBudget.
+    // Pre-split any single line that alone exceeds line budget.
     const safeLines: string[] = [];
     for (const line of block.lines) {
-      if (line.length <= lineBudget) safeLines.push(line);
-      else safeLines.push(...splitLongLine(line, lineBudget));
+      if (line.length <= lineCharBudget && utf8Bytes(line) <= lineByteBudget) safeLines.push(line);
+      else safeLines.push(...splitLongLine(line, lineCharBudget, lineByteBudget));
     }
 
     let lineIdx = 0;
     while (lineIdx < safeLines.length) {
       const firstLine = safeLines[lineIdx]!;
-      const minNeeded = overhead + firstLine.length;
-      if (curParts.length > 0 && !canAppend(minNeeded, 0)) {
+      const firstLineBytes = utf8Bytes(firstLine);
+      const minNeededChars = overheadChars + firstLine.length;
+      const minNeededBytes = overheadBytes + firstLineBytes;
+      if (curParts.length > 0 && !canAppend(minNeededChars, minNeededBytes, 0)) {
         flush();
       }
-      const available = curParts.length === 0 ? maxChars : maxChars - curLen - 2;
+      const availableChars = availChars();
+      const availableBytes = availBytes();
       const chunkLines: string[] = [firstLine];
-      let chunkLen = minNeeded;
+      let chunkChars = minNeededChars;
+      let chunkBytes = minNeededBytes;
       lineIdx += 1;
 
       while (lineIdx < safeLines.length) {
         const nextLine = safeLines[lineIdx]!;
-        if (chunkLen + 1 + nextLine.length > available) break;
+        const nextLineBytes = utf8Bytes(nextLine);
+        if (chunkChars + 1 + nextLine.length > availableChars || chunkBytes + 1 + nextLineBytes > availableBytes) break;
         chunkLines.push(nextLine);
-        chunkLen += 1 + nextLine.length;
+        chunkChars += 1 + nextLine.length;
+        chunkBytes += 1 + nextLineBytes;
         lineIdx += 1;
       }
 
@@ -343,39 +418,45 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
 
   const emitText = (block: Extract<MdBlock, { kind: "text" }>): void => {
     const whole = renderBlock(block);
-    if (canAppend(whole.length, 0)) {
+    const wholeBytes = utf8Bytes(whole);
+    if (canAppend(whole.length, wholeBytes, 0)) {
       appendPart(whole, 0);
       return;
     }
-    if (whole.length <= maxChars) {
+    if (whole.length <= maxChars && wholeBytes <= maxBytes) {
       flush();
       appendPart(whole, 0);
       return;
     }
 
-    // Oversized paragraph/list block: split greedily on line boundaries, then safe character slices.
+    // Oversized paragraph/list block: split greedily on line boundaries, then safe character/byte slices.
     const safeLines: string[] = [];
     for (const line of block.lines) {
-      if (line.length <= maxChars) safeLines.push(line);
-      else safeLines.push(...splitLongLine(line, maxChars));
+      if (line.length <= maxChars && utf8Bytes(line) <= maxBytes) safeLines.push(line);
+      else safeLines.push(...splitLongLine(line, maxChars, maxBytes));
     }
 
     let lineIdx = 0;
     while (lineIdx < safeLines.length) {
       const firstLine = safeLines[lineIdx]!;
-      if (curParts.length > 0 && !canAppend(firstLine.length, 0)) {
+      const firstLineBytes = utf8Bytes(firstLine);
+      if (curParts.length > 0 && !canAppend(firstLine.length, firstLineBytes, 0)) {
         flush();
       }
-      const available = curParts.length === 0 ? maxChars : maxChars - curLen - 2;
+      const availableChars = availChars();
+      const availableBytes = availBytes();
       const chunkLines: string[] = [firstLine];
-      let chunkLen = firstLine.length;
+      let chunkChars = firstLine.length;
+      let chunkBytes = firstLineBytes;
       lineIdx += 1;
 
       while (lineIdx < safeLines.length) {
         const nextLine = safeLines[lineIdx]!;
-        if (chunkLen + 1 + nextLine.length > available) break;
+        const nextLineBytes = utf8Bytes(nextLine);
+        if (chunkChars + 1 + nextLine.length > availableChars || chunkBytes + 1 + nextLineBytes > availableBytes) break;
         chunkLines.push(nextLine);
-        chunkLen += 1 + nextLine.length;
+        chunkChars += 1 + nextLine.length;
+        chunkBytes += 1 + nextLineBytes;
         lineIdx += 1;
       }
 
@@ -393,16 +474,20 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
     // or its minimum atomic prefix when oversized) cannot fit in the remaining space of the current page.
     if (block.kind === "text" && block.isHeadingOnly && curParts.length > 0 && idx + 1 < blocks.length) {
       const headingText = renderBlock(block);
+      const headingBytes = utf8Bytes(headingText);
       const next = blocks[idx + 1]!;
-      const nextWholeLen = renderBlock(next).length;
-      const nextMinLen = next.kind === "table"
-        ? next.header.length + 1 + next.separator.length + (next.rows[0] ? 1 + next.rows[0].length : 0)
+      const nextWhole = renderBlock(next);
+      const nextWholeBytes = utf8Bytes(nextWhole);
+      const nextMinText = next.kind === "table"
+        ? `${next.header}\n${next.separator}${next.rows[0] ? `\n${next.rows[0]}` : ""}`
         : next.kind === "code"
-          ? next.fenceLen * 2 + next.info.length + 2 + (next.lines[0]?.length ?? 0)
-          : (next.lines[0]?.length ?? 0);
-      const nextNeeded = nextWholeLen <= maxChars ? nextWholeLen : nextMinLen;
+          ? `${next.fenceChar.repeat(next.fenceLen)}${next.info}\n${next.lines[0] ?? ""}\n${next.fenceChar.repeat(next.fenceLen)}`
+          : (next.lines[0] ?? "");
+      const fitsWhole = nextWhole.length <= maxChars && nextWholeBytes <= maxBytes;
+      const nextNeededChars = fitsWhole ? nextWhole.length : nextMinText.length;
+      const nextNeededBytes = fitsWhole ? nextWholeBytes : utf8Bytes(nextMinText);
       const nextTables = blockTableCount(next);
-      if (!canAppend(headingText.length + 2 + nextNeeded, nextTables)) {
+      if (!canAppend(headingText.length + 2 + nextNeededChars, headingBytes + 2 + nextNeededBytes, nextTables)) {
         flush();
       }
     }
@@ -414,6 +499,107 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
 
   flush();
   return pages.length > 0 ? pages : [""];
+}
+
+function sanitizeNonCodeMarkdown(text: string): string {
+  if (!text) return "";
+  // Choose a marker guaranteed not to collide with user text.
+  let marker = "\uE000IC";
+  while (text.includes(marker)) marker += "_";
+
+  const codeSpans: string[] = [];
+  const holdCode = (raw: string): string => {
+    const idx = codeSpans.length;
+    codeSpans.push(raw);
+    return `${marker}${idx}${marker}`;
+  };
+
+  // Mask inline code spans (`...`, ``...``, etc.) so code literals stay untouched.
+  let masked = "";
+  let i = 0;
+  let plainStart = 0;
+  while (i < text.length) {
+    if (text[i] === "`") {
+      let ticks = 1;
+      while (i + ticks < text.length && text[i + ticks] === "`") ticks += 1;
+      let j = i + ticks;
+      let found = -1;
+      while (j < text.length) {
+        if (text[j] === "`") {
+          let closeTicks = 1;
+          while (j + closeTicks < text.length && text[j + closeTicks] === "`") closeTicks += 1;
+          if (closeTicks === ticks) {
+            found = j + closeTicks;
+            break;
+          }
+          j += closeTicks;
+        } else {
+          j += 1;
+        }
+      }
+      if (found !== -1) {
+        if (i > plainStart) masked += text.slice(plainStart, i);
+        masked += holdCode(text.slice(i, found));
+        i = found;
+        plainStart = i;
+        continue;
+      }
+      i += ticks;
+    } else {
+      i += 1;
+    }
+  }
+  if (plainStart < text.length) masked += text.slice(plainStart);
+
+  // Convert invalid non-http(s):// Markdown links into plain label (`url`).
+  masked = masked.replace(/(!?)\[([^\]\n]+)\]\(([^)\n]+)\)/g, (full, _bang: string, label: string, url: string) => {
+    const trimmed = url.trim();
+    if (/^https?:\/\//i.test(trimmed)) return full;
+    return `${label} (${holdCode(`\`${trimmed}\``)})`;
+  });
+
+  // Neutralize raw HTML-like angle brackets outside Feishu's allowed <font ...>, </font>, <at ...>, </at> tags.
+  masked = masked.replace(/<(?!(?:font(?:\s+[^>\n]*)?>|\/font>|at(?:\s+[^>\n]*)?>|\/at>))/gi, "&lt;");
+
+  // Restore inline code spans.
+  const restoreRe = new RegExp(`${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "g");
+  return masked.replace(restoreRe, (_m, idx: string) => codeSpans[Number(idx)] ?? "");
+}
+
+/**
+ * Sanitize Markdown for Feishu Card JSON 2.0 so strict card validators do not reject with 230099:
+ * - Optionally converts every GFM table into a fenced ```text block (`tablesAsCode: true`).
+ * - Neutralizes raw HTML-like angle brackets outside inline code and Feishu's <font>/<at> tags.
+ * - Converts non-http(s):// Markdown links into `label (`url`)`.
+ */
+export function sanitizeMarkdownForFeishuCard(
+  md: string,
+  options?: { tablesAsCode?: boolean },
+): string {
+  if (!md) return "";
+  const blocks = parseMarkdownBlocks(md);
+  if (blocks.length === 0) return md;
+  const out: string[] = [];
+  for (const block of blocks) {
+    if (block.kind === "code") {
+      out.push(renderBlock(block));
+      continue;
+    }
+    if (block.kind === "table") {
+      if (options?.tablesAsCode) {
+        const rawTable = renderBlock(block);
+        const fence = rawTable.includes("```") ? "````" : "```";
+        out.push(`${fence}text\n${rawTable}\n${fence}`);
+      } else {
+        const header = sanitizeNonCodeMarkdown(block.header);
+        const rows = block.rows.map((r) => sanitizeNonCodeMarkdown(r));
+        out.push(rows.length === 0 ? `${header}\n${block.separator}` : `${header}\n${block.separator}\n${rows.join("\n")}`);
+      }
+      continue;
+    }
+    out.push(sanitizeNonCodeMarkdown(renderBlock(block)));
+  }
+  return out.join("\n\n");
 }
 
 /**

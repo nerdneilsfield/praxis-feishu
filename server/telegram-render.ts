@@ -103,6 +103,150 @@ function truncateUtf8Bytes(text: string, maxBytes: number): string {
   return out;
 }
 
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const SINGLE_COL_TABLE_SEP_RE = /^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+
+function isTableSeparatorLine(line: string): boolean {
+  return TABLE_SEP_RE.test(line) || SINGLE_COL_TABLE_SEP_RE.test(line);
+}
+
+function looksLikeTableRowLine(line: string): boolean {
+  const trimmed = line.trim();
+  return Boolean(trimmed && trimmed.includes("|") && !trimmed.startsWith(">"));
+}
+
+function charDisplayWidth(cp: number): number {
+  if (cp === 0 || cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f)
+  ) {
+    return 0;
+  }
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x2329 || cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0x303e) ||
+    (cp >= 0x3040 && cp <= 0x33ff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0xa4cf) ||
+    (cp >= 0xa960 && cp <= 0xa97f) ||
+    (cp >= 0xac00 && cp <= 0xd7af) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+function displayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp !== undefined) width += charDisplayWidth(cp);
+  }
+  return width;
+}
+
+function clipToDisplayWidth(val: string, maxWidth: number): string {
+  if (displayWidth(val) <= maxWidth) return val;
+  if (maxWidth <= 1) return "…";
+  let out = "";
+  let w = 0;
+  for (const ch of val) {
+    const cp = ch.codePointAt(0);
+    const cw = cp !== undefined ? charDisplayWidth(cp) : 1;
+    if (w + cw > maxWidth - 1) break;
+    out += ch;
+    w += cw;
+  }
+  return `${out}…`;
+}
+
+function padDisplayCell(val: string, targetWidth: number, rightAlign = false): string {
+  const clipped = clipToDisplayWidth(val, targetWidth);
+  const padLen = Math.max(0, targetWidth - displayWidth(clipped));
+  const spaces = " ".repeat(padLen);
+  return rightAlign ? `${spaces}${clipped}` : `${clipped}${spaces}`;
+}
+
+function formatMonospaceTable(matrix: string[][], rightAligns?: boolean[]): string {
+  if (matrix.length === 0) return "";
+  const colCount = Math.max(...matrix.map((r) => r.length));
+  if (colCount === 0) return "";
+  const maxColWidth = Math.max(8, Math.min(24, Math.floor(56 / colCount)));
+  const widths = Array.from({ length: colCount }, (_, colIdx) =>
+    Math.max(1, Math.min(maxColWidth, Math.max(...matrix.map((r) => displayWidth(r[colIdx] ?? ""))))),
+  );
+  const lines = [
+    widths.map((w, i) => padDisplayCell(matrix[0]?.[i] ?? "", w, false)).join(" | "),
+    widths.map((w) => "-".repeat(w)).join("-+-"),
+    ...matrix.slice(1).map((row) =>
+      widths.map((w, i) => padDisplayCell(row[i] ?? "", w, rightAligns?.[i] ?? false)).join(" | "),
+    ),
+  ];
+  return lines.join("\n");
+}
+
+function parseGfmTableRow(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && s[i + 1] === "|") {
+      cur += "|";
+      i += 1;
+    } else if (s[i] === "|") {
+      cells.push(cur.replace(/\s+/g, " ").trim());
+      cur = "";
+    } else {
+      cur += s[i];
+    }
+  }
+  cells.push(cur.replace(/\s+/g, " ").trim());
+  return cells;
+}
+
+function replaceGfmTables(text: string, hold: (html: string) => string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    if (i + 1 < lines.length && looksLikeTableRowLine(line) && isTableSeparatorLine(lines[i + 1]!)) {
+      const header = parseGfmTableRow(line);
+      const sepCells = parseGfmTableRow(lines[i + 1]!);
+      const rightAligns = sepCells.map((c) => {
+        const t = c.trim();
+        return t.endsWith(":") && !t.startsWith(":");
+      });
+      const matrix: string[][] = [header];
+      i += 2;
+      while (i < lines.length && looksLikeTableRowLine(lines[i]!) && !isTableSeparatorLine(lines[i]!)) {
+        matrix.push(parseGfmTableRow(lines[i]!));
+        i += 1;
+      }
+      const plain = formatMonospaceTable(matrix, rightAligns);
+      out.push(hold(`<pre>${escapeTelegramHtml(plain)}</pre>`));
+      continue;
+    }
+    out.push(line);
+    i += 1;
+  }
+  return out.join("\n");
+}
+
 export function renderMarkdownToTelegramHtml(md: string): string {
   if (!md) return "";
   // Strip NUL bytes so internal placeholder tokens cannot collide with user text.
@@ -125,6 +269,9 @@ export function renderMarkdownToTelegramHtml(md: string): string {
     (_m, lead: string, _fence: string, code: string) =>
       `${lead}${hold(`<pre><code>${escapeTelegramHtml(code)}</code></pre>`)}`,
   );
+
+  // 1b. GFM tables (outside fenced code blocks) rendered as aligned <pre> monospace blocks.
+  text = replaceGfmTables(text, hold);
 
   // 2. Inline code spans.
   text = text.replace(/`([^`\n]+)`/g, (_m, code: string) => hold(`<code>${escapeTelegramHtml(code)}</code>`));
@@ -293,19 +440,7 @@ function renderTableToHtml(el: Record<string, unknown>): { html: string; plain: 
     headers,
     ...rows.map((row) => colKeys.map((k) => String(row[k] ?? "").replace(/\s+/g, " ").trim())),
   ];
-  const widths = headers.map((_, colIdx) =>
-    Math.min(24, Math.max(...matrix.map((r) => (r[colIdx] ?? "").length))),
-  );
-  const pad = (val: string, width: number): string => {
-    const clipped = val.length > width ? `${sliceHeadSafe(val, Math.max(1, width - 1))}…` : val;
-    return clipped.padEnd(width, " ");
-  };
-  const lines = [
-    matrix[0]!.map((cell, i) => pad(cell, widths[i]!)).join(" | "),
-    widths.map((w) => "-".repeat(w)).join("-+-"),
-    ...matrix.slice(1).map((row) => row.map((cell, i) => pad(cell, widths[i]!)).join(" | ")),
-  ];
-  const plain = lines.join("\n");
+  const plain = formatMonospaceTable(matrix);
   return { html: `<pre>${escapeTelegramHtml(plain)}</pre>`, plain };
 }
 

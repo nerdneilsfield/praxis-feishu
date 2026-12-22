@@ -44,8 +44,10 @@ describe("turn cards", () => {
   test("follows the live tail, ticks while waiting and stops after completion", async () => {
     vi.useFakeTimers();
     const writes: string[] = [];
+    const sent: string[] = [];
     const turns = createTurnCards({ cards: createCardBuilders(), feishu: {
-      async sendText() {}, async sendCard() { return "card"; },
+      async sendText() {},
+      async sendCard(_, card) { sent.push(JSON.stringify(card)); return "card"; },
       async updateCard(_, card) { writes.push(JSON.stringify(card)); },
     }});
     const target = {sessionId:"s",turnId:"t",chatId:"c"};
@@ -58,8 +60,11 @@ describe("turn cards", () => {
     await vi.advanceTimersByTimeAsync(30001);
     expect(writes.at(-1)).toContain("30s");
     await turns.onFinished({...target,ok:true,text});
-    expect(writes.at(-1)).toContain("下一页");
+    expect(writes.at(-1)).toContain("(1/2)");
     expect(writes.at(-1)).toContain("开头");
+    expect(writes.at(-1)).not.toContain("下一页");
+    expect(sent.at(-1)).toContain("续 (2/2)");
+    expect(sent.at(-1)).toContain("结尾");
     const count = writes.length;
     await vi.advanceTimersByTimeAsync(60000);
     expect(writes.length).toBe(count);
@@ -196,6 +201,175 @@ describe("turn cards", () => {
     const countAfterFinish = actions.length;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(actions.length).toBe(countAfterFinish);
+    turns.close();
+  });
+
+  test("delivers multi-part reply across cards with reasoning only on part 1 and fork buttons only on final card", async () => {
+    const sentCards: string[] = [];
+    const updatedCards: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        sentCards.push(JSON.stringify(card));
+        return `om_${sentCards.length}`;
+      },
+      async updateCard(_id, card) {
+        updatedCards.push(JSON.stringify(card));
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c", label: "alpha" });
+    turns.onReasoningDelta("s", "t", "my reasoning step");
+    const longText = [
+      "PART_1 " + "a".repeat(2200),
+      "PART_2 " + "b".repeat(2200),
+      "PART_3 " + "c".repeat(1200),
+    ].join("\n\n");
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: longText, ok: true, label: "alpha" });
+
+    // Initial running card + 2 continuation cards
+    expect(sentCards).toHaveLength(3);
+    const part1 = updatedCards.at(-1)!;
+    const part2 = sentCards[1]!;
+    const part3 = sentCards[2]!;
+
+    expect(part1).toContain("praxis · alpha · 已完成 (1/3)");
+    expect(part1).toContain("collapsible_panel");
+    expect(part1).not.toContain("preview_fork");
+
+    expect(part2).toContain("praxis · alpha · 续 (2/3)");
+    expect(part2).not.toContain("collapsible_panel");
+    expect(part2).not.toContain("preview_fork");
+
+    expect(part3).toContain("praxis · alpha · 续 (3/3)");
+    expect(part3).not.toContain("collapsible_panel");
+    expect(part3).toContain("从此分叉");
+    expect(part3).toContain("从此重新提问");
+    turns.close();
+  });
+
+  test("updateCard fails twice -> closes old card with decisionDone and sends fresh card", async () => {
+    const sentCards: string[] = [];
+    const updatedCards: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        sentCards.push(JSON.stringify(card));
+        return `om_${sentCards.length}`;
+      },
+      async updateCard(_id, card) {
+        const json = JSON.stringify(card);
+        updatedCards.push(json);
+        if (!json.includes("回合已结束，完整结果见下方新消息。")) {
+          throw new Error("PATCH failed: 230020");
+        }
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: "fresh delivery", ok: true });
+
+    expect(updatedCards).toHaveLength(3); // 2 failed final updates + 1 decisionDone cleanup
+    expect(updatedCards[2]).toContain("回合已结束，完整结果见下方新消息。");
+    expect(sentCards).toHaveLength(2); // 1 initial running + 1 fresh finalized card
+    expect(sentCards[1]).toContain("fresh delivery");
+    expect(sentCards[1]).toContain("已完成");
+    turns.close();
+  });
+
+  test("sendCard rejects raw table (230099) -> retries with tablesAsCode sanitized card and succeeds", async () => {
+    const sentCards: string[] = [];
+    const texts: string[] = [];
+    let failRawTable = true;
+    const feishu: FeishuPort = {
+      async sendText(_chatId, text) {
+        texts.push(text);
+      },
+      async sendCard(_chatId, card) {
+        const json = JSON.stringify(card);
+        sentCards.push(json);
+        if (failRawTable && json.includes("| col1 | col2 |")) {
+          if (!json.includes("```text")) {
+            throw new Error("230099 invalid table");
+          }
+        }
+        return `om_${sentCards.length}`;
+      },
+      async updateCard() {},
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    const tableMd = "Result <int>:\n\n| col1 | col2 |\n| --- | --- |\n| a | b |";
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: tableMd, ok: true });
+
+    expect(texts).toEqual([]);
+    expect(sentCards).toHaveLength(2);
+    expect(sentCards[1]).toContain("```text");
+    expect(sentCards[1]).toContain("&lt;int>");
+    turns.close();
+  });
+
+  test("falls back to full chunked sendText when all card sends fail", async () => {
+    const texts: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText(_chatId, text) {
+        texts.push(text);
+      },
+      async sendCard() {
+        throw new Error("card rejected");
+      },
+      async updateCard() {},
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    const longText = [
+      "SECTION_A " + "x".repeat(2200),
+      "SECTION_B " + "y".repeat(2200) + " END_OF_REPLY",
+    ].join("\n\n");
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: longText, ok: true });
+
+    expect(texts.length).toBeGreaterThanOrEqual(2);
+    const joined = texts.join("\n");
+    expect(joined).not.toContain("已截断");
+    expect(joined).toContain("SECTION_A");
+    expect(joined).toContain("SECTION_B");
+    expect(joined).toContain("END_OF_REPLY");
+    turns.close();
+  });
+
+  test("caps >6 chunks at 5 cards + .md file attachment and sets attachmentSent in lifecycle", async () => {
+    const sentCards: string[] = [];
+    const files: Array<{ name: string; content: string }> = [];
+    const lifecycle: Array<{ phase: string; attachmentSent?: boolean }> = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        sentCards.push(JSON.stringify(card));
+        return `om_${sentCards.length}`;
+      },
+      async updateCard() {},
+      async sendFile(_chatId, fileName, source) {
+        files.push({ name: fileName, content: source.toString("utf8") });
+      },
+      async onTurnLifecycle(event) {
+        lifecycle.push({
+          phase: event.phase,
+          ...(event.attachmentSent !== undefined ? { attachmentSent: event.attachmentSent } : {}),
+        });
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    const chunks = Array.from({ length: 8 }, (_, i) => `CHUNK_${i + 1} ` + "z".repeat(2200));
+    const hugeText = chunks.join("\n\n");
+    await turns.onFinished({ sessionId: "s", turnId: "turn-12345678", chatId: "c", text: hugeText, ok: true });
+
+    expect(sentCards).toHaveLength(5);
+    expect(sentCards[0]).toContain("(1/5)");
+    expect(sentCards[4]).toContain("续 (5/5)");
+    expect(sentCards[4]).toContain("已随附完整 Markdown 文件");
+    expect(sentCards[4]).toContain("从此分叉");
+    expect(files).toHaveLength(1);
+    expect(files[0]!.name).toBe("reply-turn-123.md");
+    expect(files[0]!.content).toBe(hugeText);
+    expect(lifecycle.at(-1)).toEqual({ phase: "done", attachmentSent: true });
     turns.close();
   });
 });

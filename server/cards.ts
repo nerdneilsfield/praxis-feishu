@@ -72,15 +72,17 @@ export function menuCard(title: string, template: string, elements: FeishuCard[]
 // 飞书 Card JSON 2.0。按钮值放在 behaviors，不放顶层 value。
 
 const SCHEMA = "2.0";
-const CARD_TEXT_LIMIT = 3500;
+export const CARD_TEXT_LIMIT = 2600;
+export const CARD_TEXT_BYTE_LIMIT = 10_000;
 /** Feishu Card JSON 2.0 markdown blocks break/fail when too many tables land in one card. */
-const FEISHU_MAX_TABLES_PER_CARD = 4;
+export const FEISHU_MAX_TABLES_PER_CARD = 2;
 
 // Structure-aware greedy Markdown pagination: keeps tables/code fences intact when possible,
-// repeats GFM table header+separator on row splits, closes/reopens code fences, and caps tables per card.
+// repeats GFM table header+separator on row splits, closes/reopens code fences, and caps tables/bytes per card.
 export function replyPages(text: string): string[] {
   return splitMarkdownGreedy(text, {
     maxChars: CARD_TEXT_LIMIT,
+    maxBytes: CARD_TEXT_BYTE_LIMIT,
     maxTablesPerChunk: FEISHU_MAX_TABLES_PER_CARD,
   });
 }
@@ -243,7 +245,7 @@ function questionCard(input: {
 }
 
 function reasoningPanel(reasoning: string): Record<string, unknown> {
-  const chunks = splitMarkdownGreedy(reasoning, { maxChars: CARD_TEXT_LIMIT, maxTablesPerChunk: 2 });
+  const chunks = splitMarkdownGreedy(reasoning, { maxChars: 2000, maxBytes: 6000, maxTablesPerChunk: 1 });
   const body = chunks.length > 1 ? `${chunks[0]!}\n\n…` : (chunks[0] ?? "");
   return {
     tag: "collapsible_panel",
@@ -745,11 +747,15 @@ export function createCardBuilders(): CardBuilders {
         if (meta?.elapsedMs !== undefined) progress.push(statusDuration(meta.elapsedMs));
         elements.push(md(`> ${progress.join(" · ")}`));
       }
-      if (reasoning) elements.push(reasoningPanel(reasoning));
+      const part = meta?.part;
+      const showReasoning = Boolean(reasoning) && (!part || part.index === 0);
+      if (showReasoning) elements.push(reasoningPanel(reasoning!));
       if (status === "running") {
         if (text && text !== "…") {
           elements.push(md(tailMarkdownSafe(text, 1200, { maxTables: 3 })));
         }
+      } else if (part) {
+        elements.push(md(text || "…"));
       } else {
         const pages = replyPages(text || "…");
         const page = Math.min(meta?.page ?? 0, pages.length - 1);
@@ -769,7 +775,8 @@ export function createCardBuilders(): CardBuilders {
           button("取消", { action: "cancel", sessionId: running.sessionId, turnId: running.turnId }, "danger"),
         );
       }
-      if (meta?.sessionId && meta.turnId && !running && status === "done") {
+      const isFinalPart = !part || part.index === part.total - 1;
+      if (meta?.sessionId && meta.turnId && !running && status === "done" && isFinalPart) {
         const target = { action: "preview_fork", sessionId: meta.sessionId, turnId: meta.turnId };
         elements.push(button("从此分叉", { ...target, boundary: "after" }),
           button("从此重新提问", { ...target, boundary: "before" }));
@@ -777,7 +784,12 @@ export function createCardBuilders(): CardBuilders {
       if (meta?.outlineBefore !== undefined) {
         elements.push(button("返回回复目录", { action: "open_outline", sessionId: meta.sessionId, beforeSeq: meta.outlineBefore || undefined }));
       }
-      const title = meta?.label ? `praxis · ${meta.label} · ${STATUS_LABEL[status]}` : STATUS_TITLE[status];
+      const baseTitle = meta?.label ? `praxis · ${meta.label} · ${STATUS_LABEL[status]}` : STATUS_TITLE[status];
+      const title = part
+        ? (meta?.continuation || part.index > 0
+          ? `praxis · ${meta?.label ? `${meta.label} · ` : ""}续 (${part.index + 1}/${part.total})`
+          : `${baseTitle} (1/${part.total})`)
+        : baseTitle;
       return card(title, STATUS_TEMPLATE[status], elements);
     },
 

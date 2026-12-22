@@ -51,6 +51,30 @@ describe("renderMarkdownToTelegramHtml", () => {
     expect(html).toContain("<pre><code>const x = a &lt; b &amp;&amp; c &gt; d;</code></pre>");
     assertBalancedHtmlTags(html);
   });
+
+  test("renders GFM Markdown tables outside code blocks as CJK-aligned <pre> blocks", () => {
+    const input = [
+      "性能对比：",
+      "",
+      "| 模块 | 延迟 | 状态 |",
+      "| --- | ---: | --- |",
+      "| core | 12ms | <ok> |",
+      "| 网关 | 105ms | good |",
+      "",
+      "```md",
+      "| not | a_table |",
+      "| --- | --- |",
+      "```",
+    ].join("\n");
+
+    const html = renderMarkdownToTelegramHtml(input);
+    expect(html).toContain("<pre>");
+    expect(html).toContain("模块");
+    expect(html).toContain("105ms");
+    expect(html).toContain("&lt;ok&gt;");
+    expect(html).toContain("<pre><code>| not | a_table |\n| --- | --- |</code></pre>");
+    assertBalancedHtmlTags(html);
+  });
 });
 
 describe("truncateTelegramHtml", () => {

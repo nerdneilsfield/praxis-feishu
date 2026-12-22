@@ -76,6 +76,7 @@ export function logError(event: string, error: unknown, fields: Fields = {}, sen
     httpStatus: scalar(response.status),
     apiCode: scalar(data.code),
     apiMessage: scalar(data.msg),
+    apiExt: typeof data.ext === "string" ? data.ext : data.ext != null ? JSON.stringify(data.ext) : undefined,
     requestId: scalar(headers["x-tt-logid"] ?? data.log_id),
   }, sensitive);
 }
