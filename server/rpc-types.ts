@@ -27,6 +27,7 @@ global: boolean
 } | {
 distill: {
 goal: string
+global?: boolean
 }
 } | {
 execute: {
@@ -104,6 +105,11 @@ set_todo: TodoInput[]
 } | {
 set_mode: Mode
 } | {
+set_acp_config: {
+config_id: string
+value: string
+}
+} | {
 set_permissions: {
 sandbox: SandboxMode
 approval: Approval
@@ -178,6 +184,36 @@ export type DiffScope = ("head" | "staged" | "unstaged" | "untracked" | "commit"
  * via the `definition` "WorkspaceDiffStatus".
  */
 export type WorkspaceDiffStatus = ("changes" | "clean" | "empty_repository" | "not_repository")
+export type WorkspaceGitActionParams = ({
+action: "stage"
+paths?: string[]
+all?: boolean
+} | {
+action: "unstage"
+paths?: string[]
+all?: boolean
+} | {
+action: "commit"
+message: string
+amend?: boolean
+} | {
+action: "pull"
+rebase?: boolean
+} | {
+action: "push"
+set_upstream?: boolean
+} | {
+action: "checkout"
+branch: string
+create?: boolean
+} | {
+action: "discard"
+path: string
+} | {
+action: "stash"
+pop?: boolean
+message?: (string | null)
+})
 /**
  * How a scheduled prompt repeats.
  *
@@ -334,6 +370,7 @@ export interface RpcDocument {
 export interface InitializeParams {
 client: ClientInfo
 build?: (string | null)
+surface?: (ClientSurfaceInfo | null)
 }
 /**
  * Identifying information sent by the client in `initialize`.
@@ -344,6 +381,16 @@ build?: (string | null)
 export interface ClientInfo {
 name: string
 version: string
+}
+/**
+ * Transient metadata describing the client surface attached to a connection.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ClientSurfaceInfo".
+ */
+export interface ClientSurfaceInfo {
+kind: string
+url?: (string | null)
 }
 /**
  * Result for `initialize`.
@@ -977,6 +1024,14 @@ backend?: (string | null)
  * Named ACP agent profile from `[agents.profiles.<name>]`. Setting `profile` selects `backend="acp"`.
  */
 profile?: (string | null)
+/**
+ * Create an isolated git worktree under `state/worktrees/<id>` on `branch` (or `praxis/<name>`).
+ */
+worktree?: (boolean | null)
+/**
+ * Optional branch name when `worktree == true`.
+ */
+branch?: (string | null)
 origin?: (Origin | null)
 }
 /**
@@ -995,6 +1050,8 @@ effort?: (string | null)
 name?: (string | null)
 backend?: (string | null)
 backend_profile?: (string | null)
+workspace?: (string | null)
+branch?: (string | null)
 }
 /**
  * Result for `session/revert`.
@@ -1135,6 +1192,10 @@ workspace?: (string | null)
 all?: (boolean | null)
 config?: (string | null)
 origin?: (Origin | null)
+/**
+ * Include archived sessions in the returned list (defaults to false).
+ */
+include_archived?: (boolean | null)
 }
 /**
  * Result for `sessions/list`.
@@ -1188,6 +1249,10 @@ unattended: number
  */
 limited: boolean
 /**
+ * Active goal block reason if the session's goal is currently blocked.
+ */
+blocked?: (GoalBlockInfo | null)
+/**
  * Session execution backend (`acp` for external ACP agent sessions; omitted for native).
  */
 backend?: (string | null)
@@ -1195,6 +1260,20 @@ backend?: (string | null)
  * Configured ACP profile name when `backend == "acp"`.
  */
 backend_profile?: (string | null)
+/**
+ * Unix epoch seconds when this session was archived, if archived.
+ */
+archived_at?: (number | null)
+}
+/**
+ * Active goal block reason reported for a session.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GoalBlockInfo".
+ */
+export interface GoalBlockInfo {
+reason: string
+category?: (string | null)
 }
 /**
  * Parameters for session-scoped queries and actions.
@@ -1676,6 +1755,75 @@ added: number
 removed: number
 }
 /**
+ * Parameters for `workspace/gitStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceGitStatusParams".
+ */
+export interface WorkspaceGitStatusParams {
+workspace: string
+origin?: (Origin | null)
+}
+/**
+ * Detailed repository status returned by `workspace/gitStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceGitStatusResult".
+ */
+export interface WorkspaceGitStatusResult {
+is_repo: boolean
+branch?: (string | null)
+upstream?: (string | null)
+ahead: number
+behind: number
+head?: (string | null)
+subject?: (string | null)
+staged: GitStatusEntry[]
+unstaged: GitStatusEntry[]
+untracked: string[]
+branches: string[]
+commits: GitLogCommit[]
+stashes?: string[]
+}
+/**
+ * One changed file entry reported by `workspace/gitStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GitStatusEntry".
+ */
+export interface GitStatusEntry {
+path: string
+status: string
+}
+/**
+ * One recent commit summary reported by `workspace/gitStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "GitLogCommit".
+ */
+export interface GitLogCommit {
+hash: string
+subject: string
+author: string
+relative_time: string
+}
+export interface WorkspaceGitActionParams1 {
+workspace: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `workspace/gitAction`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceGitActionResult".
+ */
+export interface WorkspaceGitActionResult {
+ok: boolean
+stdout: string
+stderr: string
+summary: string
+}
+/**
  * Parameters for `workspace/complete`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1790,6 +1938,30 @@ config?: (string | null)
 origin?: (Origin | null)
 }
 /**
+ * Parameters for `skills/read`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SkillsReadParams".
+ */
+export interface SkillsReadParams {
+name: string
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `skills/read`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SkillsReadResult".
+ */
+export interface SkillsReadResult {
+name: string
+description: string
+source: string
+content: string
+}
+/**
  * Parameters for `doctor/run`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1819,6 +1991,7 @@ origin?: (Origin | null)
  */
 export interface AuthStatusResult {
 providers: AuthProviderStatus[]
+quotas?: QuotaSnapshot[]
 }
 /**
  * One provider entry returned by `auth/status`.
@@ -1843,6 +2016,44 @@ export interface AuthAccountStatus {
 name?: (string | null)
 active: boolean
 account_id?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "QuotaSnapshot".
+ */
+export interface QuotaSnapshot {
+provider: string
+account?: (string | null)
+windows: QuotaWindow[]
+/**
+ * Last update timestamp in Unix epoch milliseconds.
+ */
+updated_at: number
+/**
+ * Active cooldown expiry in Unix epoch milliseconds.
+ */
+cooled_until?: (number | null)
+reason?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "QuotaWindow".
+ */
+export interface QuotaWindow {
+/**
+ * Window label such as `"5h"`, `"7d"`, `"requests"`, `"tokens"`, or `"unified"`.
+ */
+label: string
+/**
+ * Percentage of the window consumed, clamped to `0.0..=100.0`.
+ */
+used_percent?: (number | null)
+remaining?: (number | null)
+limit?: (number | null)
+/**
+ * Window reset timestamp in Unix epoch milliseconds.
+ */
+resets_at?: (number | null)
 }
 /**
  * Parameters for `session/resolve`.
@@ -1882,6 +2093,30 @@ origin?: (Origin | null)
  */
 export interface SessionNameResult {
 name: string
+}
+/**
+ * Parameters for `session/archive`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionArchiveParams".
+ */
+export interface SessionArchiveParams {
+session_id: string
+/**
+ * True to archive the session, false to unarchive it.
+ */
+archived: boolean
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/archive`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionArchiveResult".
+ */
+export interface SessionArchiveResult {
+archived: boolean
+archived_at?: (number | null)
 }
 /**
  * Result for `session/discard`.
@@ -1929,6 +2164,7 @@ once: boolean
 source_id?: (string | null)
 prompt?: (string | null)
 scoped?: boolean
+inject?: boolean
 }
 /**
  * Parameters for `session/unwatch`.
@@ -2155,6 +2391,28 @@ question_id: string
 text: string
 }
 /**
+ * Parameters for `session/askUser`: present structured user questions via Praxis UI.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionAskUserParams".
+ */
+export interface SessionAskUserParams {
+session_id: string
+questions: unknown
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/askUser`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionAskUserResult".
+ */
+export interface SessionAskUserResult {
+accepted: boolean
+answers?: unknown
+}
+/**
  * Parameters for `group/list`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -2295,6 +2553,7 @@ wake?: (boolean | null)
 once?: (boolean | null)
 source_id?: (string | null)
 prompt?: (string | null)
+inject?: boolean
 }
 /**
  * Result for `session/watch`.
@@ -3035,6 +3294,277 @@ name?: (string | null)
 command: string
 }
 /**
+ * Parameters for `terminal/create`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalCreateParams".
+ */
+export interface TerminalCreateParams {
+workspace?: (string | null)
+session_id?: (string | null)
+cols?: (number | null)
+rows?: (number | null)
+title?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Metadata and live state of a daemon-owned PTY terminal.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalInfo".
+ */
+export interface TerminalInfo {
+terminal_id: string
+session_id?: (string | null)
+workspace: string
+title: string
+shell: string
+cols: number
+rows: number
+alive: boolean
+exit_code?: (number | null)
+}
+/**
+ * Parameters for `terminal/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalListParams".
+ */
+export interface TerminalListParams {
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `terminal/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalListResult".
+ */
+export interface TerminalListResult {
+terminals: TerminalInfo[]
+}
+/**
+ * Parameters for `terminal/write`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalWriteParams".
+ */
+export interface TerminalWriteParams {
+terminal_id: string
+data_base64: string
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `terminal/resize`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalResizeParams".
+ */
+export interface TerminalResizeParams {
+terminal_id: string
+cols: number
+rows: number
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `terminal/close`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalCloseParams".
+ */
+export interface TerminalCloseParams {
+terminal_id: string
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumListParams".
+ */
+export interface ForumListParams {
+category?: (string | null)
+/**
+ * Filter by status (`open`, `resolved`, `archived`, or `all`). Defaults to non-archived posts.
+ */
+status?: (string | null)
+tag?: (string | null)
+workspace?: (string | null)
+search?: (string | null)
+limit?: (number | null)
+offset?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumListResult".
+ */
+export interface ForumListResult {
+posts: ForumPostSummary[]
+total: number
+categories: string[]
+}
+/**
+ * Summary row for a global forum post returned by `forum/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumPostSummary".
+ */
+export interface ForumPostSummary {
+id: string
+title: string
+/**
+ * Short plain/markdown excerpt of the body (bounded).
+ */
+excerpt: string
+author_kind: string
+author_session_id?: (string | null)
+author_name: string
+workspace?: (string | null)
+category: string
+tags?: string[]
+pinned: boolean
+status: string
+created_at: number
+updated_at: number
+reply_count: number
+last_reply_at?: (number | null)
+last_reply_by?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumGetParams".
+ */
+export interface ForumGetParams {
+post_id: string
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumGetResult".
+ */
+export interface ForumGetResult {
+post: ForumPostDetail
+replies: ForumReply[]
+}
+/**
+ * Full forum post returned by `forum/get`, `forum/post`, and `forum/update`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumPostDetail".
+ */
+export interface ForumPostDetail {
+id: string
+title: string
+body: string
+author_kind: string
+author_session_id?: (string | null)
+author_name: string
+workspace?: (string | null)
+category: string
+tags?: string[]
+pinned: boolean
+status: string
+created_at: number
+updated_at: number
+reply_count: number
+}
+/**
+ * A reply on a global forum post.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumReply".
+ */
+export interface ForumReply {
+id: string
+post_id: string
+parent_reply_id?: (string | null)
+body: string
+author_kind: string
+author_session_id?: (string | null)
+author_name: string
+created_at: number
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumCreatePostParams".
+ */
+export interface ForumCreatePostParams {
+title: string
+body: string
+category?: (string | null)
+tags?: string[]
+workspace?: (string | null)
+/**
+ * `user`, `agent`, or `system` (defaults to `user` for direct RPC unless `author_session_id` is set, then `agent`).
+ */
+author_kind?: (string | null)
+author_session_id?: (string | null)
+author_name?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumCreatePostResult".
+ */
+export interface ForumCreatePostResult {
+post: ForumPostDetail
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumCreateReplyParams".
+ */
+export interface ForumCreateReplyParams {
+post_id: string
+body: string
+parent_reply_id?: (string | null)
+author_kind?: (string | null)
+author_session_id?: (string | null)
+author_name?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumCreateReplyResult".
+ */
+export interface ForumCreateReplyResult {
+reply: ForumReply
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumUpdatePostParams".
+ */
+export interface ForumUpdatePostParams {
+post_id: string
+title?: (string | null)
+body?: (string | null)
+category?: (string | null)
+tags?: (string[] | null)
+pinned?: (boolean | null)
+status?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumUpdatePostResult".
+ */
+export interface ForumUpdatePostResult {
+post: ForumPostDetail
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumDeletePostParams".
+ */
+export interface ForumDeletePostParams {
+post_id: string
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumDeletePostResult".
+ */
+export interface ForumDeletePostResult {
+deleted: boolean
+}
+/**
  * Parameters for `session/subscribe`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -3158,6 +3688,29 @@ export interface PeerEventsParams {
 session_id: string
 target: string
 after?: (number | null)
+}
+/**
+ * Parameters for `terminal/subscribe`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalSubscribeParams".
+ */
+export interface TerminalSubscribeParams {
+terminal_id: string
+origin?: (Origin | null)
+}
+/**
+ * Notification payload sent under `terminal/output`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "TerminalOutputNotification".
+ */
+export interface TerminalOutputNotification {
+terminal_id: string
+data_base64: string
+replay: boolean
+exited: boolean
+exit_code?: (number | null)
 }
 /**
  * Structured error `data` payload for `-32000` business errors.
