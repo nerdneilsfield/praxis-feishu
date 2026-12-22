@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../assets/praxis-feishu-banner.jpg" alt="praxis-feishu — Multi-channel Bridge for Praxis · Feishu & Telegram" width="100%" />
+</p>
+
 # praxis-feishu
 
 多通道 Praxis Daemon 桥接客户端（包含飞书 `praxis-feishu` 与 Telegram `praxis-telegram`）。支持在飞书 / Lark 私聊或 Telegram 私聊（及可选超级群 Forum Topics 分话题会话模式）中操作同一个 Praxis Daemon。进程通过 JSON-RPC 2.0 与 Daemon 通信，不轮询、不在本地排队，也不自行判断回合结束。

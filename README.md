@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/praxis-feishu-banner.jpg" alt="praxis-feishu — Multi-channel Bridge for Praxis · Feishu & Telegram" width="100%" />
+</p>
+
 # praxis-feishu
 
 A multi-channel bridge (`praxis-feishu` and `praxis-telegram`) driving a Praxis daemon from a private Feishu/Lark chat or Telegram chat (with optional supergroup Forum Topics mode). Each process speaks JSON-RPC 2.0 to the daemon and does not poll, queue messages locally, or decide when a turn ended.
