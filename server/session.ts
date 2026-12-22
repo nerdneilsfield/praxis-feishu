@@ -170,6 +170,8 @@ type WatchEvent = Extract<WatchNotification, { type: "event" }>;
 
 export interface SessionDeps {
   ownerOpenId: string;
+  channel?: string;
+  clientName?: string;
   store: Store;
   rpc: RpcClient;
   feishu: FeishuPort;
@@ -190,7 +192,7 @@ interface DecisionCard {
 }
 
 export async function createSession(deps: SessionDeps): Promise<SessionController> {
-  const origin: Origin = { channel: "feishu", user: deps.ownerOpenId };
+  const origin: Origin = { channel: deps.channel ?? "feishu", user: deps.ownerOpenId };
   let state = await deps.store.load();
   state.watched ??= {};
   const turns = deps.turns ?? createTurnCards({ feishu: deps.feishu, cards: deps.cards, live: state.liveRefresh });
@@ -3818,7 +3820,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         next.close();
         return;
       }
-      await initializeRpc(next, deps.version);
+      await initializeRpc(next, deps.version, deps.clientName);
       if (closing) {
         pendingRpc = null;
         next.close();
@@ -3876,7 +3878,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     handleCardAction,
     async startup() {
       if (started) return;
-      await initializeRpc(rpc, deps.version);
+      await initializeRpc(rpc, deps.version, deps.clientName);
       watchSub = await rpc.subscribe(
         "events/watch",
         { after: state.cursor, origin },

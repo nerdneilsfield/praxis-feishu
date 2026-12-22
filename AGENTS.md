@@ -4,9 +4,9 @@ Guidance for coding agents working in this repository. `CLAUDE.md` points here; 
 
 ## What this project is
 
-praxis-feishu is a Feishu/Lark client for a [Praxis](https://github.com/nerdneilsfield/praxis) daemon. One owner talks to it in a private chat. The process keeps the Feishu long connection and speaks JSON-RPC 2.0 to the daemon: NDJSON on `state/daemon.sock`, or the stdio of `ssh -T -- HOST` loading POSIX env files (`~/.local/bin/env`, `~/.cargo/env`) and running `praxis daemon proxy` via the remote login shell (with interactive fallback for bash/zsh).
+praxis-feishu is a multi-channel bridge (`praxis-feishu` and `praxis-telegram`) for a [Praxis](https://github.com/nerdneilsfield/praxis) daemon. One owner talks to it in a private chat (or an owner-only supergroup with Forum Topics enabled on Telegram). Each process speaks JSON-RPC 2.0 to the daemon: NDJSON on `state/daemon.sock`, or the stdio of `ssh -T -- HOST` loading POSIX env files (`~/.local/bin/env`, `~/.cargo/env`) and running `praxis daemon proxy` via the remote login shell (with interactive fallback for bash/zsh).
 
-It does not poll, diff snapshots, queue messages locally, or decide when a turn ended. The daemon's `events/watch` and `session/subscribe` do that. `client_msg_id` is the Feishu `message_id`. `origin` is `{channel:"feishu", user:<owner open_id>}`. What that origin may do is the daemon's `[[remote]]` table. This process still rejects anyone who is not the configured owner, and it still only serves that owner's private chat.
+It does not poll, diff snapshots, queue messages locally, or decide when a turn ended. The daemon's `events/watch` and `session/subscribe` do that. `client_msg_id` is the platform `message_id`. `origin` is `{channel:"feishu"|"telegram", user:<owner id>}`. What that origin may do is the daemon's `[[remote]]` table. Both channel adapters strictly reject anyone who is not the configured owner, and only serve the owner's private chat (or configured owner-only `topicsChatId` on Telegram).
 
 User-facing setup is `README.md` and `docs/zh-CN/README.md`. The wire format is `docs/design/rpc.md` in the praxis repo. `docs/design/bridge.md` there is the product flow; where it names `watch` / `attach` / `decide`, the methods are `events/watch`, `session/subscribe`, and `decision/answer`.
 
@@ -25,8 +25,11 @@ There is no linter. `npm test` skips `test/daemon-bridge.test.ts` when `PRAXIS_B
 
 ## Architecture
 
-- `index.server.ts` reads `PRAXIS_FEISHU_*`, connects, and shuts down on SIGINT/SIGTERM.
+- `index.server.ts` / `cli.ts` reads `PRAXIS_FEISHU_*`, connects, and shuts down on SIGINT/SIGTERM (`praxis-feishu`).
+- `telegram.server.ts` / `telegram-cli.ts` reads `PRAXIS_TELEGRAM_*`, sets log prefix `praxis-telegram`, connects with `channel: "telegram"` / `clientName: "praxis-telegram"`, and shuts down on SIGINT/SIGTERM (`praxis-telegram`).
 - `server/channel.ts` is the Feishu long connection: owner allowlist, private chat, card value check, 3-second callback deadline, and image-resource downloads. It does not know about Praxis.
+- `server/telegram-channel.ts` is the grammY Telegram adapter: strict numeric owner + private/topics chat middleware, proxy (`http`/`https`/`socks*`) & custom `apiBase`, bounded callback store, native reactions / `typing` / reply-to-steer / reply-to-form / `.md` attachment on long replies / `setMyCommands` / `@bot` stripping, and 10 MiB image downloads.
+- `server/telegram-render.ts` renders Feishu Card JSON 2.0 into Telegram HTML (`<blockquote expandable>`, monospace `<pre>` tables, streaming tail window, tag-balanced 4096-char truncation, compact 2–3 col `InlineKeyboard`, and `TelegramFormSpec` extraction).
 - `server/rpc.ts` is the NDJSON client. `server/herdr.ts` opens the socket or the ssh stdio.
 - `server/session.ts` routes text, images and card actions. `/workspace` lists trusted workspaces via `workspace/list` and clicking a workspace button binds the chat to `{ workspace, session_id: null }`. Unbound plain text auto-binds when 1 workspace exists or sends the picker card when multiple exist. Idle text calls `turn/start` for the bound workspace. Busy text calls `inbox/queue`. All message sends pass downloaded images as `images`. `/steer` calls `inbox/steer` and does not start a turn when the daemon says it was retained. `/redirect` is refused locally when this chat has no open turn. `/status` calls `daemon/status` with the bridge origin and sends a status card. `/refine` starts `turn: {refine:{global:false}}`. `/cancel` calls `turn/cancel`.
 - `server/live-replies.ts` keeps one reply card per turn. Deltas update it at most once a second (live mode) or not at all (manual mode, set by the card's toggle and saved as `liveRefresh`); `reasoning_delta` accumulates into a collapsed `collapsible_panel` above the body. `turn_finished` / `turn_failed` / `turn_cancelled` rewrite the card immediately, with a text fallback from `server/notifications.ts` only if the final card write fails.
@@ -37,7 +40,7 @@ There is no linter. `npm test` skips `test/daemon-bridge.test.ts` when `PRAXIS_B
 ## Gotchas
 
 - Feishu card callbacks must be answered within 3 seconds. Slow work updates the card afterwards.
-- Do not loosen the owner and private-chat checks in `channel.ts`.
+- Do not loosen the owner and private-chat (or `topicsChatId` owner-only) checks in `channel.ts` or `telegram-channel.ts`.
 - A second answer to the same decision gets `already_resolved`. Update the card anyway. The first answer wins.
 - `workspace/trust` rejects a remote origin. Trust the workspace from a local connection that does not send `origin`, before the first turn.
 - Do not send `base_url` or `config` on a request that includes `origin`. Praxis 0.3.0 returns `denied`. The daemon uses the model from its own config.

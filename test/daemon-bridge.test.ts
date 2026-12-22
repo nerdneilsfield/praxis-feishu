@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, test } from "vitest";
 import { daemonSocketPath, startBridge } from "../index.server.js";
-import type { BridgeConfig, CardAction, FeishuChannel, FeishuPort, SessionController } from "../server/contracts.js";
+import { startTelegramBridge } from "../telegram.server.js";
+import type { BridgeConfig, CardAction, ChannelAdapter, FeishuChannel, FeishuPort, SessionController, TelegramBridgeConfig } from "../server/contracts.js";
 import { createFileStore } from "../server/store.js";
 import { openPraxisLink } from "../server/herdr.js";
 import { createSession } from "../server/session.js";
@@ -1170,6 +1171,84 @@ describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
     await waitFor("ro forum post denied", () =>
       JSON.stringify(ro.latestCard(roPostId)).includes("权限不足"),
     );
+  }, 60_000);
+
+  test("startTelegramBridge completes a real round-trip with channel = \"telegram\"", async () => {
+    const root = await mkdtemp(join(tmpdir(), "px-telegram-"));
+    const home = join(root, "home");
+    const workspace = await realpath(await mkdtemp(join(root, "ws-")));
+    const state = join(root, "state");
+    await mkdir(home, { recursive: true });
+    await mkdir(state, { recursive: true });
+    const bridgeState = join(root, "tg-bridge.json");
+    const stub = await startStub(["telegram stub answer"]);
+    const configPath = join(root, "config.toml");
+    await writeFile(configPath, [
+      "[model]",
+      'name = "rpc-test"',
+      `base_url = "${stub.url}"`,
+      "[[remote]]",
+      'channel = "telegram"',
+      'user = "10001"',
+      'allow = ["read", "message", "control", "decide"]',
+      "",
+    ].join("\n"));
+
+    const env = cleanEnv(home);
+    await exec(PRAXIS, ["--state-dir", state, "--config", configPath, "daemon", "start"], { env });
+    stops.push(async () => {
+      await exec(PRAXIS, ["--state-dir", state, "daemon", "stop"], { env }).catch(() => undefined);
+      await stub.close();
+      await rm(root, { recursive: true, force: true });
+    });
+
+    const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
+    try {
+      await initializeRpc(trust, "0");
+      await trust.call("workspace/trust", { workspace, set: true });
+    } finally {
+      trust.close();
+    }
+
+    const sent: Array<{ text?: string; card?: unknown }> = [];
+    const updated: Array<{ messageId: string; card: unknown }> = [];
+    const lifecycle: string[] = [];
+    const actions: string[] = [];
+    let session!: SessionController;
+    let cardN = 0;
+    const port: FeishuPort = {
+      writeIntervalMs: 1500,
+      async sendText(_chat, text) { sent.push({ text }); },
+      async sendCard(_chat, card) {
+        cardN += 1;
+        sent.push({ card });
+        return `10001:${cardN}`;
+      },
+      async updateCard(messageId, card) { updated.push({ messageId, card }); },
+      async sendChatAction(_chat, action) { actions.push(action); },
+      async onTurnLifecycle(event) { lifecycle.push(event.phase); },
+    };
+    const channel: ChannelAdapter = {
+      port,
+      async start(created) { session = created; },
+      async stop() {},
+    };
+    const config: TelegramBridgeConfig = {
+      telegramBotToken: "123456:TEST",
+      ownerUserId: "10001",
+      socketPath: daemonSocketPath(state),
+      stateFile: bridgeState,
+    };
+    const stopBridge = await startTelegramBridge(config, { channel, store: createFileStore(bridgeState) });
+    stops.push(stopBridge);
+
+    await session.handleText({ messageId: "10001:1", chatId: "10001", text: "hello telegram" });
+    await waitFor("telegram finished card", () =>
+      [...sent, ...updated].some((item) => JSON.stringify(item).includes("telegram stub answer")),
+    );
+    await waitFor("telegram lifecycle done", () => lifecycle.includes("done"));
+    expect(lifecycle).toContain("started");
+    expect(actions).toContain("typing");
   }, 60_000);
 });
 

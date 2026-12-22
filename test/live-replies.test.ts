@@ -163,4 +163,39 @@ describe("turn cards", () => {
     expect(turns.isSealed("sess-b", "t1")).toBe(true);
     turns.close();
   });
+
+  test("honors custom writeIntervalMs, sendChatAction typing heartbeat, and onTurnLifecycle hooks", async () => {
+    vi.useFakeTimers();
+    const updated: string[] = [];
+    const actions: string[] = [];
+    const lifecycle: Array<{ phase: string; messageId?: string | null; text?: string }> = [];
+    const port: FeishuPort = {
+      writeIntervalMs: 1500,
+      async sendText() {},
+      async sendCard() { return "tg_1"; },
+      async updateCard(_id, card) { updated.push(JSON.stringify(card)); },
+      async sendChatAction(_chatId, action) { actions.push(action); },
+      async onTurnLifecycle(event) { lifecycle.push({ phase: event.phase, messageId: event.messageId, text: event.text }); },
+    };
+    const turns = createTurnCards({ feishu: port, cards: createCardBuilders() });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "10001" });
+    expect(actions).toEqual(["typing"]);
+    expect(lifecycle).toEqual([{ phase: "started", messageId: "tg_1", text: undefined }]);
+
+    turns.onDelta("s", "t", "hello");
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(updated).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(updated).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(actions.length).toBeGreaterThanOrEqual(2);
+
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "10001", text: "done text", ok: true });
+    expect(lifecycle.at(-1)).toEqual({ phase: "done", messageId: "tg_1", text: "done text" });
+    const countAfterFinish = actions.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(actions.length).toBe(countAfterFinish);
+    turns.close();
+  });
 });

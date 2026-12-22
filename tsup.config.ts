@@ -5,13 +5,20 @@ import { defineConfig } from "tsup";
 const pkg = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
 
 export default defineConfig({
-  // 入口是带 shebang 的 cli.ts，输出 dist/cli.js（bin 指向它）。
-  entry: { cli: "cli.ts" },
+  // 入口是带 shebang 的 cli.ts 与 telegram-cli.ts，输出 dist/cli.js 与 dist/telegram-cli.js。
+  entry: { cli: "cli.ts", "telegram-cli": "telegram-cli.ts" },
   format: ["esm"],
   target: "node22",
   platform: "node",
   clean: true,
   // 运行时依赖不打进包里，交给安装方。
-  external: ["@larksuite/channel", "zod"],
+  external: [
+    "@larksuite/channel",
+    "zod",
+    "grammy",
+    "@grammyjs/auto-retry",
+    "https-proxy-agent",
+    "socks-proxy-agent",
+  ],
   define: { __CLI_VERSION__: JSON.stringify(pkg.version) },
 });

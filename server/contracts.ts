@@ -8,6 +8,8 @@ export interface FeishuChannel {
   stop(): Promise<void>;
 }
 
+export type ChannelAdapter = FeishuChannel;
+
 export interface SessionController {
   handleText(text: IncomingText): Promise<void>;
   handleCardAction(action: IncomingCardAction): Promise<CardResponse>;
@@ -59,11 +61,23 @@ export class StoreCorruptError extends Error {
 export type FeishuCard = Record<string, unknown>;
 
 export interface FeishuPort {
+  writeIntervalMs?: number;
   sendFile?(chatId: string, fileName: string, source: Buffer): Promise<void>;
   sendText(chatId: string, text: string): Promise<void>;
   sendCard(chatId: string, card: FeishuCard): Promise<string>;
   updateCard(messageId: string, card: FeishuCard): Promise<void>;
+  sendChatAction?(chatId: string, action: "typing" | "upload_document"): Promise<void>;
+  onTurnLifecycle?(event: {
+    phase: "started" | "done" | "failed";
+    chatId: string;
+    sessionId: string;
+    turnId: string;
+    messageId?: string | null;
+    text?: string;
+  }): Promise<void>;
 }
+
+export type ChannelPort = FeishuPort;
 
 export type ReplyStatus = "running" | "done" | "failed";
 
@@ -358,6 +372,17 @@ export interface BridgeConfig {
   ownerOpenId: string;
   socketPath?: string;
   /** 设置后用 `ssh -T -- HOST` 在远端默认登录 shell 里跑 `praxis daemon proxy`，不用本机 socket。 */
+  remote?: string;
+  stateFile: string;
+}
+
+export interface TelegramBridgeConfig {
+  telegramBotToken: string;
+  ownerUserId: string;
+  topicsChatId?: string;
+  apiBase?: string;
+  proxyUrl?: string;
+  socketPath?: string;
   remote?: string;
   stateFile: string;
 }

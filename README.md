@@ -1,6 +1,6 @@
 # praxis-feishu
 
-A private Feishu or Lark chat for one Praxis daemon. The process keeps the Feishu long connection and speaks JSON-RPC 2.0 to the daemon. It does not poll, queue messages, or decide when a turn ended.
+A multi-channel bridge (`praxis-feishu` and `praxis-telegram`) driving a Praxis daemon from a private Feishu/Lark chat or Telegram chat (with optional supergroup Forum Topics mode). Each process speaks JSON-RPC 2.0 to the daemon and does not poll, queue messages locally, or decide when a turn ended.
 
 Node.js 22 or later. License: [MIT](LICENSE).
 
@@ -35,6 +35,20 @@ args = ["--env-file", "<path to the env file>"]
 [[remote]]
 channel = "feishu"
 user = "<owner open_id>"
+allow = ["read", "message", "control", "decide"]
+```
+
+For Telegram (`praxis-telegram`), configure `channel = "telegram"` and the numeric Telegram user ID:
+
+```toml
+[[bridge]]
+name = "telegram"
+command = "praxis-telegram"
+args = ["--env-file", "<path to the telegram env file>"]
+
+[[remote]]
+channel = "telegram"
+user = "<numeric telegram user id>"
 allow = ["read", "message", "control", "decide"]
 ```
 
@@ -74,6 +88,36 @@ Optional: `PRAXIS_FEISHU_DOMAIN` (`lark`, or a full URL; omitted means Feishu) a
 `praxis-feishu --help` prints this list. `--env-file <path>` reads `KEY=value` lines before start.
 
 Enable the bot and subscribe over the long connection to the message event `im.message.receive_v1` and the card callback `card.action.trigger`. Publish the app changes. Without the callback, messages work but clicks do not reach the bridge. This process opens that connection, so the machine does not need a public address. It accepts only a private chat from `PRAXIS_FEISHU_OWNER_OPEN_ID`.
+
+### Telegram (`praxis-telegram`)
+
+`praxis-telegram` runs via grammY long polling (with `@grammyjs/auto-retry`).
+
+Required:
+
+| Variable | Meaning |
+| --- | --- |
+| `PRAXIS_TELEGRAM_BOT_TOKEN` | Telegram Bot API token from `@BotFather` |
+| `PRAXIS_TELEGRAM_OWNER_ID` | Numeric Telegram user ID (`123456789`) of the one owner the bot serves |
+
+Optional:
+
+| Variable | Meaning |
+| --- | --- |
+| `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` | Numeric supergroup ID (`-100…`) enabling Forum Topics (`1 Topic = 1 Session`) mode for the owner |
+| `PRAXIS_TELEGRAM_API_BASE` | Custom Telegram Bot API root URL (default `https://api.telegram.org`) |
+| `PRAXIS_TELEGRAM_PROXY` | HTTP(S) or SOCKS proxy URL (falls back to `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`) |
+| `PRAXIS_TELEGRAM_STATE_DIR` / `PRAXIS_TELEGRAM_SOCKET` / `PRAXIS_TELEGRAM_REMOTE` | Same daemon connection rules as `PRAXIS_FEISHU_*` |
+| `PRAXIS_TELEGRAM_STATE_FILE` | State file path (default `~/.praxis-telegram/state.json`) |
+
+`praxis-telegram --help` prints the full option list.
+
+Telegram-native UX features:
+- **Readable Mobile HTML & Streaming**: converts Markdown, tables (monospace `<pre>`), and `reasoning` (`<blockquote expandable>`) to Telegram HTML with a streaming tail window (`~3300` chars) and tag-balanced 4096-character truncation; throttles live card edits to 1.5s.
+- **Native Feedback**: sends `typing` chat actions while a turn runs, registers the `/` command menu (`setMyCommands`) and strips `@bot` suffixes, and applies best-effort message reactions (`👀` accepted, `⚡` reply-steer, `✅` done, `❌` failed).
+- **Reply-to-Message Interactions**: replying to a running turn message (without `/`) automatically routes as `/steer`; replying to a decision/question/form card submits `decision/answer` directly (single-choice questions also render one-tap inline option buttons).
+- **Long Reply Attachments**: automatically sends `reply-<turn>.md` as a document when a completed turn exceeds 3500 characters.
+- **Topics Mode (`1 Topic = 1 Session`)**: when `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` is set, each Forum Topic (`chatId#threadId`) binds independently to its own Praxis session.
 
 ## Chat
 

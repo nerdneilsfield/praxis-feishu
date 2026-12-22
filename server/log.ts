@@ -2,6 +2,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 type Fields = Record<string, string | number | boolean | null | undefined>;
 const messageContext = new AsyncLocalStorage<string>();
+let logPrefix = "praxis-feishu";
+
+export function setLogPrefix(prefix: string): void {
+  logPrefix = prefix;
+}
 
 export function withMessageLog<T>(messageId: string, run: () => T): T {
   return messageContext.run(messageId, run);
@@ -9,10 +14,11 @@ export function withMessageLog<T>(messageId: string, run: () => T): T {
 
 // 只输出诊断字段，不序列化 SDK/Axios 对象（其中可能含请求正文、请求头和凭证）。
 function redact(text: string, sensitive: readonly string[] = []): string {
-  for (const value of [process.env.PRAXIS_FEISHU_APP_SECRET, ...sensitive]) {
+  for (const value of [process.env.PRAXIS_FEISHU_APP_SECRET, process.env.PRAXIS_TELEGRAM_BOT_TOKEN, ...sensitive]) {
     if (value) text = text.split(value).join("[redacted]");
   }
   return text
+    .replace(/\/bot\d+:[^/\s"'<>]+/g, "/bot[redacted]")
     .replace(/(?:https?|wss?):\/\/[^\s"<>]+/gi, (url) => {
       try {
         const parsed = new URL(url);
@@ -21,6 +27,7 @@ function redact(text: string, sensitive: readonly string[] = []): string {
         return "[redacted-url]";
       }
     })
+    .replace(/\/bot\d+:[^/\s"'<>]+/g, "/bot[redacted]")
     .replace(/(Bearer\s+)\S+/gi, "$1[redacted]")
     .replace(/((?:app_secret|access_token|refresh_token|authToken|auth_token|password)["']?\s*[:=]\s*["']?)[^\s,"'}]+/gi, "$1[redacted]")
     .slice(0, 1500);
@@ -32,7 +39,7 @@ function write(level: "info" | "error", event: string, fields: Fields, sensitive
       key, typeof value === "string" ? redact(value, sensitive) : value,
     ]),
   );
-  const line = `[praxis-feishu] ${JSON.stringify({ event, sourceMessageId: messageContext.getStore(), ...safe })}`;
+  const line = `[${logPrefix}] ${JSON.stringify({ event, sourceMessageId: messageContext.getStore(), ...safe })}`;
   if (level === "error") console.error(line);
   else console.log(line);
 }

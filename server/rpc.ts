@@ -214,9 +214,13 @@ export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
 }
 
 /** 连接后的第一个调用。协议不是 1 就关掉。 */
-export async function initializeRpc(rpc: RpcClient, version: string): Promise<InitializeResult> {
+export async function initializeRpc(
+  rpc: RpcClient,
+  version: string,
+  clientName = CLIENT_NAME,
+): Promise<InitializeResult> {
   const info = await rpc.call<InitializeResult>("initialize", {
-    client: { name: CLIENT_NAME, version },
+    client: { name: clientName, version },
   });
   if (info.protocol !== PROTOCOL_VERSION) {
     rpc.close();

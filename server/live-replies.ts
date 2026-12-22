@@ -18,6 +18,7 @@ interface TurnView {
   lastSeq: number;
   active: boolean;
   heartbeat: ReturnType<typeof setInterval> | null;
+  typingHeartbeat: ReturnType<typeof setInterval> | null;
   updating: boolean;
   dirty: boolean;
   text: string;
@@ -93,7 +94,8 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
       turn.dirty = true;
       return;
     }
-    const wait = Math.max(0, WRITE_INTERVAL_MS - (Date.now() - turn.lastWrite));
+    const writeIntervalMs = deps.feishu.writeIntervalMs ?? WRITE_INTERVAL_MS;
+    const wait = Math.max(0, writeIntervalMs - (Date.now() - turn.lastWrite));
     turn.timer = setTimeout(() => {
       turn.timer = null;
       if (!live) return;
@@ -123,7 +125,7 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
       text: "",
       reasoning: "",
       messageId: null,
-      sealed: false, started: Date.now(), calls: 0, lastSeq: 0, active: true, heartbeat: null, updating: false, dirty: false,
+      sealed: false, started: Date.now(), calls: 0, lastSeq: 0, active: true, heartbeat: null, typingHeartbeat: null, updating: false, dirty: false,
       lastWrite: 0,
       timer: null,
       chain: Promise.resolve(),
@@ -143,8 +145,9 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
   const pause = (turn: TurnView) => {
     turn.active = false;
     if (turn.heartbeat) clearInterval(turn.heartbeat);
+    if (turn.typingHeartbeat) clearInterval(turn.typingHeartbeat);
     if (turn.timer) clearTimeout(turn.timer);
-    turn.heartbeat = turn.timer = null;
+    turn.heartbeat = turn.typingHeartbeat = turn.timer = null;
   };
 
   return {
@@ -159,6 +162,17 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
         if (Date.now() - turn.lastWrite >= 15_000) schedule(turn);
       }, 15_000);
       turn.heartbeat.unref?.();
+      if (deps.feishu.sendChatAction) {
+        void deps.feishu.sendChatAction(input.chatId, "typing").catch(() => undefined);
+        if (!turn.typingHeartbeat) {
+          turn.typingHeartbeat = setInterval(() => {
+            if (turn.active && !turn.sealed) {
+              void deps.feishu.sendChatAction?.(turn.chatId, "typing")?.catch(() => undefined);
+            }
+          }, 4_000);
+          turn.typingHeartbeat.unref?.();
+        }
+      }
       if (turn.messageId) return;
       await enqueue(turn, async () => {
         if (turn.messageId || turn.sealed) return;
@@ -168,6 +182,13 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
           deps.cards.reply(turn.text || "…", "running", running(turn), turn.reasoning, meta(turn)),
         );
         turn.lastWrite = Date.now();
+        void deps.feishu.onTurnLifecycle?.({
+          phase: "started",
+          chatId: turn.chatId,
+          sessionId: turn.sessionId,
+          turnId: turn.turnId,
+          messageId: turn.messageId,
+        })?.catch(() => undefined);
         if (turn.activity !== initial || turn.text || turn.reasoning) schedule(turn);
       });
     },
@@ -258,6 +279,14 @@ export function createTurnCards(deps: { feishu: FeishuPort; cards: CardBuilders;
         }
         turn.lastWrite = Date.now();
       }).catch(() => notifyFinished(deps.feishu, input.chatId, input.ok, input.text));
+      void deps.feishu.onTurnLifecycle?.({
+        phase: input.ok ? "done" : "failed",
+        chatId: input.chatId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        messageId: turn.messageId,
+        text: input.text,
+      })?.catch(() => undefined);
       // Pagination reads the persisted turn. Keep only the completion marker.
       turn.text = turn.reasoning = "";
     },

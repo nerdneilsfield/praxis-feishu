@@ -1,6 +1,6 @@
 # praxis-feishu
 
-一个飞书或 Lark 私聊，对着一个 Praxis Daemon。本进程保持飞书长连接，用 JSON-RPC 2.0 和 Daemon 说话。它不轮询，不在本地排队，也不自己判断回合何时结束。
+多通道 Praxis Daemon 桥接客户端（包含飞书 `praxis-feishu` 与 Telegram `praxis-telegram`）。支持在飞书 / Lark 私聊或 Telegram 私聊（及可选超级群 Forum Topics 分话题会话模式）中操作同一个 Praxis Daemon。进程通过 JSON-RPC 2.0 与 Daemon 通信，不轮询、不在本地排队，也不自行判断回合结束。
 
 需要 Node.js 22 或更高版本。许可证是 [MIT](../../LICENSE)。英文说明在仓库根目录的 [README.md](../../README.md)。
 
@@ -33,6 +33,20 @@ args = ["--env-file", "<环境文件路径>"]
 [[remote]]
 channel = "feishu"
 user = "<owner 的 open_id>"
+allow = ["read", "message", "control", "decide"]
+```
+
+使用 Telegram（`praxis-telegram`）时，将 `channel` 设为 `"telegram"`，并填写数字 Telegram user ID：
+
+```toml
+[[bridge]]
+name = "telegram"
+command = "praxis-telegram"
+args = ["--env-file", "<Telegram 环境文件路径>"]
+
+[[remote]]
+channel = "telegram"
+user = "<数字 Telegram user ID>"
 allow = ["read", "message", "control", "decide"]
 ```
 
@@ -72,6 +86,36 @@ allow = ["read", "message", "control", "decide"]
 `praxis-feishu --help` 会打印这份清单。`--env-file <路径>` 在启动前读入 `KEY=value` 行。
 
 启用机器人，通过长连接订阅消息事件 `im.message.receive_v1` 和卡片交互回调 `card.action.trigger`，并发布应用配置。只订阅消息时，机器人能收消息，但收不到按钮点击。连接由本进程主动建立，机器不需要公网地址。它只接受 `PRAXIS_FEISHU_OWNER_OPEN_ID` 的私聊。
+
+### Telegram（`praxis-telegram`）
+
+`praxis-telegram` 基于 grammY 长轮询运行（内置 `@grammyjs/auto-retry`）。
+
+必填环境变量：
+
+| 变量 | 含义 |
+| --- | --- |
+| `PRAXIS_TELEGRAM_BOT_TOKEN` | `@BotFather` 颁发的 Bot Token |
+| `PRAXIS_TELEGRAM_OWNER_ID` | 唯一允许交互的 Owner 数字 Telegram user ID（如 `123456789`） |
+
+可选环境变量：
+
+| 变量 | 含义 |
+| --- | --- |
+| `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` | 数字超级群 ID（`-100…`），开启 Forum Topics 模式（`1 Topic = 1 Session`，仅限 Owner） |
+| `PRAXIS_TELEGRAM_API_BASE` | 自定义 Telegram Bot API 根地址（默认 `https://api.telegram.org`） |
+| `PRAXIS_TELEGRAM_PROXY` | HTTP(S) 或 SOCKS 代理地址（回退读取 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`） |
+| `PRAXIS_TELEGRAM_STATE_DIR` / `PRAXIS_TELEGRAM_SOCKET` / `PRAXIS_TELEGRAM_REMOTE` | Daemon 连接方式，与 `PRAXIS_FEISHU_*` 相同 |
+| `PRAXIS_TELEGRAM_STATE_FILE` | 状态文件路径（默认 `~/.praxis-telegram/state.json`） |
+
+运行 `praxis-telegram --help` 可查看完整参数说明。
+
+Telegram 原生体验特性：
+- **移动端 HTML 排版与流式尾窗**：将 Markdown、表格（等宽 `<pre>`）和思考过程（原生可折叠 `<blockquote expandable>`）转为 Telegram HTML，运行中长输出自动跟随最新尾部窗口（~3300 字），并按标签闭合安全截断在 4096 字符内；实时刷新节流为 1.5 秒。
+- **原生状态与快捷交互**：回合运行期间持续发送 `typing` 状态；启动时注册 `/` 命令菜单（`setMyCommands`）并自动剥离命令中的 `@bot` 后缀；支持尽最大努力的表情回应（`👀` 已接收、`⚡` 回复插话、`✅` 完成、`❌` 失败）。
+- **原生回复（Reply-to-Message）交互**：回复运行中的答复消息（非 `/` 开头）会自动转为 `/steer` 插话；回复问题 / 表单决策卡可直接提交 `decision/answer`（单选题还会直接附带点选按钮）。
+- **长回复自动附件**：当完成回复正文超过 3500 字时，自动附带发送 `reply-<turn>.md` 文档方便移动端阅读与复制。
+- **Topics 分话题模式（`1 Topic = 1 Session`）**：配置 `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` 后，群内每个 Topic（`chatId#threadId`）独立绑定各自的工作区与 Praxis 会话。
 
 ## 聊天
 

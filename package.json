@@ -8,7 +8,8 @@
     "node": ">=22"
   },
   "bin": {
-    "praxis-feishu": "dist/cli.js"
+    "praxis-feishu": "dist/cli.js",
+    "praxis-telegram": "dist/telegram-cli.js"
   },
   "files": [
     "dist"
@@ -33,7 +34,11 @@
     "prepack": "npm run build"
   },
   "dependencies": {
+    "@grammyjs/auto-retry": "^2.0.2",
     "@larksuite/channel": "^0.7.1",
+    "grammy": "^1.48.0",
+    "https-proxy-agent": "^9.1.0",
+    "socks-proxy-agent": "^10.1.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
