@@ -137,7 +137,9 @@ export function webSearchCard(input: {
       const idx = start + i;
       const item = slice[i]!;
       const title = excerpt(item.title, 80);
-      const snippet = item.snippet ? `\n  ${excerpt(item.snippet.replace(/\s+/g, " "), 160)}` : "";
+      const snippet = item.snippet
+        ? `\n  ${excerpt(item.snippet.replace(/\s+/g, " "), 160)}`
+        : "";
       lines.push(`${idx + 1}. [${title}](${item.url})${snippet}`);
     }
     elements.push(md(lines.join("\n\n")));
@@ -180,7 +182,9 @@ export function webFetchCard(input: {
   page: number;
 }): FeishuCard {
   const { result } = input;
-  const pages = replyPages(result.text?.trim() || "（空正文）");
+  const rawText = result.text?.trim();
+  const safeBody = rawText || "（空正文）";
+  const pages = replyPages(safeBody);
   const page = Math.max(0, Math.min(input.page, pages.length - 1));
   const statusText = typeof result.status === "number" ? `HTTP ${result.status}` : "完成";
   const ct = result.content_type ? ` · ${excerpt(result.content_type, 40)}` : "";
@@ -211,7 +215,17 @@ export function webScrapeCard(input: {
   page: number;
 }): FeishuCard {
   const { result } = input;
-  const bodyText = result.markdown?.trim() || result.html?.trim() || "（无正文内容）";
+  const rawMarkdown = result.markdown?.trim();
+  const rawHtml = result.html?.trim();
+  const bodyText = rawMarkdown
+    ? rawMarkdown
+    : rawHtml
+      ? (() => {
+        let fence = "```";
+        while (rawHtml.includes(fence)) fence += "`";
+        return `${fence}html\n${rawHtml}\n${fence}`;
+      })()
+      : "（无正文内容）";
   const pages = replyPages(bodyText);
   const page = Math.max(0, Math.min(input.page, pages.length - 1));
   const url = isSafeHttpUrl(result.final_url) ? result.final_url : result.url;
@@ -222,7 +236,9 @@ export function webScrapeCard(input: {
     `${scopeMeta(input.workspace, input.sessionId)} · 后端 \`${result.backend}\` · ${statusText}${trunc}`,
     isSafeHttpUrl(url) ? `**[${excerpt(title, 90)}](${url})**` : `**${excerpt(title, 90)}**`,
   ];
-  if (result.description) metaLines.push(`摘要：${excerpt(result.description.replace(/\s+/g, " "), 180)}`);
+  if (result.description) {
+    metaLines.push(`摘要：${excerpt(result.description.replace(/\s+/g, " "), 180)}`);
+  }
   if (result.canonical && isSafeHttpUrl(result.canonical) && result.canonical !== url) {
     metaLines.push(`Canonical：${result.canonical}`);
   }
@@ -278,7 +294,9 @@ export function webMapCard(input: {
   } else {
     const lines = slice.map((item, i) => {
       const idx = start + i;
-      const desc = item.snippet ? ` — ${excerpt(item.snippet.replace(/\s+/g, " "), 80)}` : "";
+      const desc = item.snippet
+        ? ` — ${excerpt(item.snippet.replace(/\s+/g, " "), 80)}`
+        : "";
       return `${idx + 1}. [${excerpt(item.title, 70)}](${item.url})${desc}`;
     });
     elements.push(md(lines.join("\n")));
@@ -343,7 +361,9 @@ export function webCrawlCard(input: {
   } else {
     const blocks = slice.map((item, i) => {
       const idx = start + i;
-      const body = item.snippet ? `\n${excerpt(item.snippet, 900)}` : "";
+      const body = item.snippet
+        ? `\n${excerpt(item.snippet, 900)}`
+        : "";
       return `**${idx + 1}. [${excerpt(item.title, 80)}](${item.url})**${body}`;
     });
     elements.push(md(blocks.join("\n\n---\n\n")));

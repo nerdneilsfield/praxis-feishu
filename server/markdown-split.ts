@@ -15,24 +15,61 @@ export interface MarkdownSplitOptions {
 
 type MdBlock =
   | { kind: "code"; fenceChar: "`" | "~"; fenceLen: number; info: string; lines: string[]; closed: boolean }
-  | { kind: "table"; header: string; separator: string; rows: string[] }
+  | { kind: "table"; header: string; separator: string; rows: string[]; needsBlankBefore?: boolean; needsBlankAfter?: boolean }
   | { kind: "text"; lines: string[]; isHeadingOnly: boolean };
 
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
-const SINGLE_COL_TABLE_SEP_RE = /^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?\s*$/;
+const SINGLE_COL_TABLE_SEP_RE = /^\s*\|\s*:?-{2,}:?\s*\|\s*$/;
 const HEADING_RE = /^ {0,3}#{1,6}\s+\S/;
+const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])\s/;
+const HR_RE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 
 function isTableSeparator(line: string): boolean {
   return TABLE_SEP_RE.test(line) || SINGLE_COL_TABLE_SEP_RE.test(line);
 }
 
+function countUnescapedPipes(line: string): number {
+  let count = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\" && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (line[i] === "|") count += 1;
+  }
+  return count;
+}
+
+function tableColumnCount(separator: string): number {
+  let s = separator.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").length;
+}
+
 function looksLikeTableRow(line: string): boolean {
   const trimmed = line.trim();
-  if (!trimmed || !trimmed.includes("|")) return false;
-  // Exclude blockquotes and horizontal rules.
+  if (!trimmed) return false;
   if (trimmed.startsWith(">")) return false;
-  return true;
+  if (HEADING_RE.test(line) || LIST_ITEM_RE.test(line) || FENCE_OPEN_RE.test(line) || HR_RE.test(line)) {
+    return false;
+  }
+  return countUnescapedPipes(trimmed) >= 1;
+}
+
+function isTableBodyRow(line: string, headerFramed: boolean, headerCols: number): boolean {
+  if (!looksLikeTableRow(line)) return false;
+  const trimmed = line.trim();
+  const pipes = countUnescapedPipes(trimmed);
+  if (headerCols <= 1) {
+    return trimmed.startsWith("|") && trimmed.endsWith("|") && pipes >= 2;
+  }
+  if (headerFramed) {
+    if (trimmed.startsWith("|")) return pipes >= Math.max(2, headerCols - 1);
+    return pipes >= headerCols;
+  }
+  return pipes >= headerCols - 1;
 }
 
 function isFenceClose(line: string, fenceChar: "`" | "~", fenceLen: number): boolean {
@@ -157,18 +194,21 @@ function parseMarkdownBlocks(raw: string): MdBlock[] {
 
     // 2. GFM table: header row + separator row + 0..N body rows.
     if (i + 1 < lines.length && looksLikeTableRow(line) && isTableSeparator(lines[i + 1]!)) {
+      const needsBlankBefore = i > 0 && lines[i - 1]!.trim() !== "";
       const header = line;
       const separator = lines[i + 1]!;
+      const headerFramed = header.trim().startsWith("|");
+      const headerCols = tableColumnCount(separator);
       const rows: string[] = [];
       i += 2;
       while (i < lines.length) {
         const cur = lines[i]!;
-        if (!looksLikeTableRow(cur)) break;
-        if (FENCE_OPEN_RE.test(cur)) break;
+        if (!isTableBodyRow(cur, headerFramed, headerCols)) break;
         rows.push(cur);
         i += 1;
       }
-      blocks.push({ kind: "table", header, separator, rows });
+      const needsBlankAfter = i < lines.length && lines[i]!.trim() !== "";
+      blocks.push({ kind: "table", header, separator, rows, needsBlankBefore, needsBlankAfter });
       continue;
     }
 
@@ -233,10 +273,12 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
       : safeSlicePrefixBudget(text, maxChars, maxBytes)];
   }
 
-  // Fast path: whole text fits within char & byte limits AND has no unclosed code fence.
+  // Fast path: whole text fits within char & byte limits, has no unclosed code fence,
+  // and every table already has surrounding blank lines.
   const totalTables = blocks.reduce((acc, b) => acc + blockTableCount(b), 0);
   const hasUnclosedFence = blocks.some((b) => b.kind === "code" && !b.closed);
-  if (text.length <= maxChars && utf8Bytes(text) <= maxBytes && totalTables <= maxTables && !hasUnclosedFence) {
+  const hasTightTable = blocks.some((b) => b.kind === "table" && (b.needsBlankBefore || b.needsBlankAfter));
+  if (text.length <= maxChars && utf8Bytes(text) <= maxBytes && totalTables <= maxTables && !hasUnclosedFence && !hasTightTable) {
     return [text];
   }
 
@@ -501,6 +543,205 @@ export function splitMarkdownGreedy(text: string, options: MarkdownSplitOptions 
   return pages.length > 0 ? pages : [""];
 }
 
+const FEISHU_FONT_COLORS = new Set([
+  "red", "orange", "yellow", "green", "blue", "indigo", "purple",
+  "grey", "gray", "wathet", "turquoise", "carmine", "violet", "lime",
+  "black", "white",
+]);
+const FONT_OPEN_RE = /^<font\s+color\s*=\s*(?:'([a-zA-Z]+)'|"([a-zA-Z]+)")\s*>$/i;
+const FONT_CLOSE_RE = /^<\/font\s*>$/i;
+const AT_OPEN_RE = /^<at\s+id\s*=\s*(?:"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)'|([A-Za-z0-9_.-]+))\s*>$/i;
+const AT_CLOSE_RE = /^<\/at\s*>$/i;
+
+function escapeInvalidTagsAndAngles(input: string): string {
+  const escapePositions = new Set<number>();
+  const stack: Array<{ kind: "font" | "at"; openPos: number }> = [];
+
+  let i = 0;
+  while (i < input.length) {
+    if (input[i] !== "<") {
+      i += 1;
+      continue;
+    }
+    let closePos = -1;
+    for (let j = i + 1; j < input.length; j++) {
+      const ch = input[j]!;
+      if (ch === "\n" || ch === "<") break;
+      if (ch === ">") {
+        closePos = j;
+        break;
+      }
+    }
+    if (closePos === -1) {
+      escapePositions.add(i);
+      i += 1;
+      continue;
+    }
+    const token = input.slice(i, closePos + 1);
+    const fontMatch = FONT_OPEN_RE.exec(token);
+    if (fontMatch) {
+      const color = (fontMatch[1] ?? fontMatch[2] ?? "").toLowerCase();
+      if (FEISHU_FONT_COLORS.has(color)) {
+        stack.push({ kind: "font", openPos: i });
+        i = closePos + 1;
+        continue;
+      }
+    }
+    if (FONT_CLOSE_RE.test(token)) {
+      if (stack.length > 0 && stack[stack.length - 1]!.kind === "font") {
+        stack.pop();
+      } else {
+        escapePositions.add(i);
+      }
+      i = closePos + 1;
+      continue;
+    }
+    if (AT_OPEN_RE.test(token)) {
+      stack.push({ kind: "at", openPos: i });
+      i = closePos + 1;
+      continue;
+    }
+    if (AT_CLOSE_RE.test(token)) {
+      if (stack.length > 0 && stack[stack.length - 1]!.kind === "at") {
+        stack.pop();
+      } else {
+        escapePositions.add(i);
+      }
+      i = closePos + 1;
+      continue;
+    }
+    escapePositions.add(i);
+    i += 1;
+  }
+
+  for (const unclosed of stack) {
+    escapePositions.add(unclosed.openPos);
+  }
+  if (escapePositions.size === 0) return input;
+
+  let out = "";
+  let last = 0;
+  const sorted = [...escapePositions].sort((a, b) => a - b);
+  for (const pos of sorted) {
+    if (pos > last) out += input.slice(last, pos);
+    out += "&lt;";
+    last = pos + 1;
+  }
+  if (last < input.length) out += input.slice(last);
+  return out;
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) backslashes += 1;
+  return (backslashes & 1) === 1;
+}
+
+function rewriteMarkdownLinksAndImages(
+  input: string,
+  holdCode: (raw: string) => string,
+): string {
+  let out = "";
+  let p = 0;
+  let plainStart = 0;
+
+  while (p < input.length) {
+    const ch = input[p]!;
+    let bang = "";
+    let labelStart = -1;
+    if (ch === "!" && input[p + 1] === "[" && !isEscapedAt(input, p)) {
+      bang = "!";
+      labelStart = p + 2;
+    } else if (ch === "[" && !isEscapedAt(input, p)) {
+      labelStart = p + 1;
+    } else {
+      p += 1;
+      continue;
+    }
+
+    let labelEnd = -1;
+    let bracketDepth = 1;
+    for (let j = labelStart; j < input.length; j++) {
+      const c = input[j]!;
+      if (c === "\n" || c === "\r") break;
+      if (c === "\\" && j + 1 < input.length) {
+        j += 1;
+        continue;
+      }
+      if (c === "[") bracketDepth += 1;
+      else if (c === "]") {
+        bracketDepth -= 1;
+        if (bracketDepth === 0) {
+          labelEnd = j;
+          break;
+        }
+      }
+    }
+
+    if (labelEnd === -1 || input[labelEnd + 1] !== "(") {
+      p += 1;
+      continue;
+    }
+
+    // Scan URL destination with balanced parentheses so URLs like Function_(mathematics) stay intact.
+    const urlStart = labelEnd + 2;
+    let urlEnd = -1;
+    let parenDepth = 1;
+    for (let k = urlStart; k < input.length; k++) {
+      const c = input[k]!;
+      if (c === "\n" || c === "\r") break;
+      if (c === "\\" && k + 1 < input.length) {
+        k += 1;
+        continue;
+      }
+      if (c === "(") parenDepth += 1;
+      else if (c === ")") {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          urlEnd = k;
+          break;
+        }
+      }
+    }
+
+    if (urlEnd === -1 || urlEnd === urlStart) {
+      p += 1;
+      continue;
+    }
+
+    const full = input.slice(p, urlEnd + 1);
+    const label = input.slice(labelStart, labelEnd);
+    const url = input.slice(urlStart, urlEnd);
+    const trimmed = url.trim();
+
+    let replacement: string;
+    if (bang === "!") {
+      if (/^https?:\/\//i.test(trimmed)) {
+        const alt = label.trim();
+        replacement = alt ? `[图片: ${alt}](${trimmed})` : `[图片](${trimmed})`;
+      } else if (/^img_v\d+_[A-Za-z0-9_-]+$/i.test(trimmed)) {
+        replacement = full;
+      } else {
+        const alt = label.trim();
+        replacement = alt ? `${alt} (${holdCode(`\`${trimmed}\``)})` : holdCode(`\`${trimmed}\``);
+      }
+    } else if (/^https?:\/\//i.test(trimmed)) {
+      replacement = full;
+    } else {
+      const textLabel = label.trim();
+      replacement = textLabel ? `${textLabel} (${holdCode(`\`${trimmed}\``)})` : holdCode(`\`${trimmed}\``);
+    }
+
+    if (p > plainStart) out += input.slice(plainStart, p);
+    out += replacement;
+    p = urlEnd + 1;
+    plainStart = p;
+  }
+
+  if (plainStart < input.length) out += input.slice(plainStart);
+  return out;
+}
+
 function sanitizeNonCodeMarkdown(text: string): string {
   if (!text) return "";
   // Choose a marker guaranteed not to collide with user text.
@@ -551,15 +792,12 @@ function sanitizeNonCodeMarkdown(text: string): string {
   }
   if (plainStart < text.length) masked += text.slice(plainStart);
 
-  // Convert invalid non-http(s):// Markdown links into plain label (`url`).
-  masked = masked.replace(/(!?)\[([^\]\n]+)\]\(([^)\n]+)\)/g, (full, _bang: string, label: string, url: string) => {
-    const trimmed = url.trim();
-    if (/^https?:\/\//i.test(trimmed)) return full;
-    return `${label} (${holdCode(`\`${trimmed}\``)})`;
-  });
+  // Rewrite external http(s) image syntax to links (Feishu Card 2.0 only accepts uploaded img_keys),
+  // keep valid Feishu img_v2_/img_v3_ keys intact, and convert non-http(s) links/images to plain text.
+  masked = rewriteMarkdownLinksAndImages(masked, holdCode);
 
-  // Neutralize raw HTML-like angle brackets outside Feishu's allowed <font ...>, </font>, <at ...>, </at> tags.
-  masked = masked.replace(/<(?!(?:font(?:\s+[^>\n]*)?>|\/font>|at(?:\s+[^>\n]*)?>|\/at>))/gi, "&lt;");
+  // Neutralize raw HTML-like angle brackets and malformed/unclosed/stray <font> or <at> tags.
+  masked = escapeInvalidTagsAndAngles(masked);
 
   // Restore inline code spans.
   const restoreRe = new RegExp(`${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)${marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "g");
@@ -602,6 +840,42 @@ export function sanitizeMarkdownForFeishuCard(
   return out.join("\n\n");
 }
 
+function cloneAndSanitizeCardNode(node: unknown, opts?: { tablesAsCode?: boolean }): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => cloneAndSanitizeCardNode(item, opts));
+  }
+  if (!node || typeof node !== "object") {
+    return node;
+  }
+  const proto = Object.getPrototypeOf(node);
+  if (proto !== Object.prototype && proto !== null) {
+    return node;
+  }
+  const src = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const isMarkdownEl = src.tag === "markdown" && typeof src.content === "string";
+  for (const [key, value] of Object.entries(src)) {
+    if (isMarkdownEl && key === "content") {
+      out[key] = sanitizeMarkdownForFeishuCard(value as string, opts);
+    } else {
+      out[key] = cloneAndSanitizeCardNode(value, opts);
+    }
+  }
+  return out;
+}
+
+/**
+ * Non-mutatingly clone a Feishu Card JSON 2.0 payload and sanitize every `{ tag: "markdown", content }`
+ * element across `body.elements`, `collapsible_panel.elements`, `column_set.columns[*].elements`,
+ * `form.elements`, etc., leaving all non-markdown fields untouched.
+ */
+export function sanitizeFeishuCard<T extends Record<string, unknown>>(
+  card: T,
+  opts?: { tablesAsCode?: boolean },
+): T {
+  return cloneAndSanitizeCardNode(card, opts) as T;
+}
+
 /**
  * Extract a Markdown-safe tail preview (for live streaming updates) that never leaves
  * broken tables without headers or unclosed code fences.
@@ -615,6 +889,6 @@ export function tailMarkdownSafe(text: string, maxChars = 1200, options: { maxTa
   });
   if (chunks.length <= 1) return chunks[0] ?? "";
   const last = chunks[chunks.length - 1]!;
-  // Prefix ellipsis only when it still fits safely.
-  return last.length + 2 <= budget ? `…\n${last}` : last;
+  // Prefix ellipsis with a blank line so a leading GFM table parses cleanly, when it still fits safely.
+  return last.length + 3 <= budget ? `…\n\n${last}` : last;
 }

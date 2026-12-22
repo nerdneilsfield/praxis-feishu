@@ -141,7 +141,93 @@ describe("ndjson rpc", () => {
 
     const info = await initializeRpc(rpc, "0.0.0");
     expect(info.protocol).toBe(1);
+    const drops: Error[] = [];
+    rpc.onDisconnect?.((err) => drops.push(err));
     await expect(rpc.call("daemon/status")).rejects.toThrow();
+    expect(drops).toHaveLength(1);
+    rpc.close();
+  });
+
+  test("clears and drops notifications for unsubscribed keys without unbounded retention", async () => {
+    const stream = new PassThrough();
+    stream.setEncoding("utf8");
+    const rpc = attachRpc(stream);
+    let outgoing = "";
+    const origWrite = stream.write.bind(stream);
+    stream.write = ((chunk: unknown, ...rest: unknown[]) => {
+      outgoing += typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+      while (outgoing.includes("\n")) {
+        const nl = outgoing.indexOf("\n");
+        const line = outgoing.slice(0, nl);
+        outgoing = outgoing.slice(nl + 1);
+        const msg = JSON.parse(line) as { id: number; method: string };
+        if (msg.method === "initialize") {
+          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } }) + "\n");
+        } else if (msg.method === "session/subscribe") {
+          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: "sub-99" }) + "\n");
+        } else if (msg.method === "session/unsubscribe") {
+          stream.push(JSON.stringify({ jsonrpc: "2.0", method: "session/notification", params: { subscription: "sub-99", result: { stale: true } } }) + "\n");
+          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: null }) + "\n");
+        }
+      }
+      return origWrite("", ...(rest as []));
+    }) as typeof stream.write;
+
+    await initializeRpc(rpc, "0.0.0");
+    const received: unknown[] = [];
+    const sub = await rpc.subscribe("session/subscribe", { session_id: "s1" }, (p) => received.push(p));
+    await sub.unsubscribe();
+    // Re-subscribing to same id must not replay notifications delivered after unsubscribe.
+    await rpc.subscribe("session/subscribe", { session_id: "s1" }, (p) => received.push(p));
+    expect(received).toEqual([]);
+    rpc.close();
+  });
+
+  test("delivers same-chunk notification on immediate re-subscribe reusing the same subscription id", async () => {
+    const stream = new PassThrough();
+    stream.setEncoding("utf8");
+    const rpc = attachRpc(stream);
+    let outgoing = "";
+    let subscribeCount = 0;
+    const origWrite = stream.write.bind(stream);
+    stream.write = ((chunk: unknown, ...rest: unknown[]) => {
+      outgoing += typeof chunk === "string" ? chunk : Buffer.from(chunk as Uint8Array).toString("utf8");
+      while (outgoing.includes("\n")) {
+        const nl = outgoing.indexOf("\n");
+        const line = outgoing.slice(0, nl);
+        outgoing = outgoing.slice(nl + 1);
+        const msg = JSON.parse(line) as { id: number; method: string };
+        if (msg.method === "initialize") {
+          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } }) + "\n");
+        } else if (msg.method === "session/subscribe") {
+          subscribeCount += 1;
+          if (subscribeCount === 1) {
+            stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: 7 }) + "\n");
+          } else {
+            // Reused subscription id + caught_up notification in the exact same socket chunk.
+            stream.push(
+              JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: 7 }) + "\n"
+              + JSON.stringify({
+                jsonrpc: "2.0",
+                method: "session/notification",
+                params: { subscription: 7, result: { type: "state", caught_up: true } },
+              }) + "\n",
+            );
+          }
+        } else if (msg.method === "session/unsubscribe") {
+          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: null }) + "\n");
+        }
+      }
+      return origWrite("", ...(rest as []));
+    }) as typeof stream.write;
+
+    await initializeRpc(rpc, "0.0.0");
+    const first = await rpc.subscribe("session/subscribe", { session_id: "s1" }, () => {});
+    await first.unsubscribe();
+
+    const seen: unknown[] = [];
+    await rpc.subscribe("session/subscribe", { session_id: "s1" }, (note) => seen.push(note));
+    expect(seen).toEqual([{ type: "state", caught_up: true }]);
     rpc.close();
   });
 

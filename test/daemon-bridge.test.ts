@@ -689,8 +689,8 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     const archiveBtn = callbackValues(ro.latestCard(roFetchId)).find((v) => v.action === "web_archive_more")!;
     expect(archiveBtn).toBeDefined();
     const archRes = await ro.session.handleCardAction({ messageId: roFetchId, chatId: "oc_ro", action: archiveBtn as CardAction });
-    expect(archRes.toast.type).toBe("loading");
-    await waitFor("ro archive tail", () => JSON.stringify(ro.latestCard(roFetchId)).includes("LONG-ARCHIVE-TAIL-MARKER"));
+    expect(archRes.toast.type).toBe("info");
+    expect(JSON.stringify(archRes.card?.data)).toContain("LONG-ARCHIVE-TAIL-MARKER");
 
     await ro.session.handleText({ messageId: "ro_403", chatId: "oc_ro", text: `/fetch ${baseUrl}/forbidden` });
     const ro403Id = ro.sent.at(-1)!.messageId;
@@ -724,10 +724,10 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
       chatId: "oc_full",
       action: refreshVal as CardAction,
     });
-    expect(refreshRes.toast.type).toBe("loading");
-    await waitFor("full crawl refreshed", () => JSON.stringify(full.latestCard(fullCrawlId)).includes("Page One"));
+    expect(refreshRes.toast.type).toBe("success");
+    expect(JSON.stringify(refreshRes.card?.data)).toContain("Page One");
 
-    const citeVal = callbackValues(full.latestCard(fullCrawlId)).find((v) => v.action === "web_cite")!;
+    const citeVal = callbackValues(refreshRes.card?.data).find((v) => v.action === "web_cite")!;
     const citeRes = await full.session.handleCardAction({
       messageId: "full_cite",
       chatId: "oc_full",
@@ -889,10 +889,8 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
       chatId: "oc_full",
       action: artVal as CardAction,
     });
-    expect(artRes.toast.type).toBe("loading");
-    await waitFor("artifact content loaded", () =>
-      JSON.stringify(full.latestCard(handoffCardId)).includes("中文内容与关键步骤"),
-    );
+    expect(artRes.toast.type).toBe("info");
+    expect(JSON.stringify(artRes.card?.data)).toContain("中文内容与关键步骤");
 
     const pngDownloadVal = downloadCallbacks.find((v) => v.artifactId !== artVal.artifactId)!;
     expect(pngDownloadVal).toBeDefined();
@@ -1135,10 +1133,8 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
       chatId: "oc_full",
       action: showBtn as CardAction,
     });
-    expect(showRes.toast.type).toBe("loading");
-    await waitFor("forum detail updated", () =>
-      JSON.stringify(full.latestCard(listCardId)).includes("帖子正文内容"),
-    );
+    expect(showRes.toast.type).toBe("info");
+    expect(JSON.stringify(showRes.card?.data)).toContain("帖子正文内容");
 
     const postId = String(showBtn.postId);
     await full.session.handleText({

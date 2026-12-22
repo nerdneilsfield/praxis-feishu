@@ -61,7 +61,7 @@ cask "praxis-bridge" do
 
   postflight_steps do
     on_macos do
-      run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{staged_path}}/praxis-bridge-#{version}/praxis-bridge"]
+      run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{staged_path}}/praxis-bridge-#{version}"]
     end
   end
 end

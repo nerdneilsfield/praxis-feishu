@@ -22,6 +22,7 @@ const stateSchema = z.object({
 let tmpSeq = 0;
 
 export function createFileStore(filePath: string): Store {
+  let saveChain: Promise<void> = Promise.resolve();
   return {
     async load(): Promise<PersistedState> {
       let raw: string;
@@ -42,23 +43,28 @@ export function createFileStore(filePath: string): Store {
       throw new StoreCorruptError(filePath, checked.error);
     },
 
-    async save(state: PersistedState): Promise<void> {
+    save(state: PersistedState): Promise<void> {
       const data = JSON.stringify(state);
-      await fs.mkdir(path.dirname(filePath), { recursive: true });
-      const tmp = `${filePath}.${process.pid}.${tmpSeq++}.tmp`;
-      try {
-        const fh = await fs.open(tmp, "w", 0o600);
+      const run = async (): Promise<void> => {
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        const tmp = `${filePath}.${process.pid}.${tmpSeq++}.tmp`;
         try {
-          await fh.writeFile(data, "utf8");
-          await fh.sync();
-        } finally {
-          await fh.close();
+          const fh = await fs.open(tmp, "w", 0o600);
+          try {
+            await fh.writeFile(data, "utf8");
+            await fh.sync();
+          } finally {
+            await fh.close();
+          }
+          await fs.rename(tmp, filePath);
+        } catch (err) {
+          await fs.unlink(tmp).catch(() => undefined);
+          throw err;
         }
-        await fs.rename(tmp, filePath);
-      } catch (err) {
-        await fs.unlink(tmp).catch(() => undefined);
-        throw err;
-      }
+      };
+      const next = saveChain.then(run, run);
+      saveChain = next.then(() => undefined, () => undefined);
+      return next;
     },
   };
 }

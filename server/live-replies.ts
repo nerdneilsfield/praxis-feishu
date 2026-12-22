@@ -7,7 +7,29 @@ import { notifyFinished } from "./notifications.js";
 /** 同一张回复卡最多每秒更新一次。回合结束立刻定稿，不受这个间隔限制。 */
 export const WRITE_INTERVAL_MS = 1000;
 export const MAX_MULTI_CARDS = 6;
+const MAX_TRACKED_TURNS = 500;
 const DEFAULT_RETRY_DELAY_MS = 1200;
+
+function isCardFormatError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === "object" && !seen.has(cur)) {
+    seen.add(cur);
+    const obj = cur as {
+      code?: unknown;
+      message?: unknown;
+      response?: { status?: unknown; data?: { code?: unknown; msg?: unknown } };
+      cause?: unknown;
+    };
+    if (obj.code === "format_error" || obj.code === 230099 || obj.code === 11310) return true;
+    const dataCode = obj.response?.data?.code;
+    if (dataCode === 230099 || dataCode === 11310 || dataCode === "230099" || dataCode === "11310") return true;
+    const msg = `${typeof obj.message === "string" ? obj.message : ""} ${typeof obj.response?.data?.msg === "string" ? obj.response.data.msg : ""}`;
+    if (/\b(?:230099|11310)\b|format_error|card validation|invalid card|element exceeds/i.test(msg)) return true;
+    cur = obj.cause;
+  }
+  return false;
+}
 
 interface TurnView {
   sessionId: string;
@@ -25,6 +47,7 @@ interface TurnView {
   typingHeartbeat: ReturnType<typeof setInterval> | null;
   updating: boolean;
   dirty: boolean;
+  streamingSanitized: boolean;
   text: string;
   reasoning: string;
   messageId: string | null;
@@ -82,11 +105,16 @@ export function createTurnCards(deps: {
   });
 
   const paint = (turn: TurnView, status: ReplyStatus): Promise<void> => {
+    const useSanitized = status === "running" && turn.streamingSanitized;
+    const displayText = useSanitized ? sanitizeMarkdownForFeishuCard(turn.text, { tablesAsCode: true }) : turn.text;
+    const displayReasoning = useSanitized && turn.reasoning
+      ? sanitizeMarkdownForFeishuCard(turn.reasoning, { tablesAsCode: true })
+      : turn.reasoning;
     const body = deps.cards.reply(
-      turn.text,
+      displayText,
       status,
       status === "running" ? running(turn) : undefined,
-      turn.reasoning,
+      displayReasoning,
       meta(turn),
     );
     if (!turn.messageId) return Promise.resolve();
@@ -96,8 +124,18 @@ export function createTurnCards(deps: {
   /** 进行中的卡写一次；这一轮已定稿就不写，免得盖掉最终卡。 */
   const repaint = (turn: TurnView): Promise<void> => enqueue(turn, async () => {
     if (turn.sealed || !turn.active) return;
-    await paint(turn, "running");
-    turn.lastWrite = Date.now();
+    try {
+      await paint(turn, "running");
+    } catch (err) {
+      if (!turn.streamingSanitized && isCardFormatError(err)) {
+        turn.streamingSanitized = true;
+        await paint(turn, "running");
+        return;
+      }
+      throw err;
+    } finally {
+      turn.lastWrite = Date.now();
+    }
   });
 
   const schedule = (turn: TurnView): void => {
@@ -122,6 +160,17 @@ export function createTurnCards(deps: {
     }, wait);
   };
 
+  const evictOldSealedTurns = (): void => {
+    if (turns.size <= MAX_TRACKED_TURNS) return;
+    for (const [k, t] of turns) {
+      if (turns.size <= MAX_TRACKED_TURNS) break;
+      if (t.sealed) {
+        pause(t);
+        turns.delete(k);
+      }
+    }
+  };
+
   const ensure = (input: { sessionId: string; turnId: string; chatId: string; label?: string }): TurnView => {
     const key = turnKey(input.sessionId, input.turnId);
     const existing = turns.get(key);
@@ -138,11 +187,13 @@ export function createTurnCards(deps: {
       reasoning: "",
       messageId: null,
       sealed: false, started: Date.now(), calls: 0, lastSeq: 0, active: true, heartbeat: null, typingHeartbeat: null, updating: false, dirty: false,
+      streamingSanitized: false,
       lastWrite: 0,
       timer: null,
       chain: Promise.resolve(),
     };
     turns.set(key, created);
+    evictOldSealedTurns();
     return created;
   };
 
@@ -170,30 +221,54 @@ export function createTurnCards(deps: {
       const turn = ensure(input);
       if (turn.sealed) return;
       turn.active = true;
-      turn.heartbeat ??= setInterval(() => {
-        if (Date.now() - turn.lastWrite >= 15_000) schedule(turn);
-      }, 15_000);
-      turn.heartbeat.unref?.();
-      if (deps.feishu.sendChatAction) {
-        void deps.feishu.sendChatAction(input.chatId, "typing").catch(() => undefined);
-        if (!turn.typingHeartbeat) {
-          turn.typingHeartbeat = setInterval(() => {
-            if (turn.active && !turn.sealed) {
-              void deps.feishu.sendChatAction?.(turn.chatId, "typing")?.catch(() => undefined);
-            }
-          }, 4_000);
-          turn.typingHeartbeat.unref?.();
+      if (turn.messageId) {
+        turn.heartbeat ??= setInterval(() => {
+          if (Date.now() - turn.lastWrite >= 15_000) schedule(turn);
+        }, 15_000);
+        turn.heartbeat.unref?.();
+        if (deps.feishu.sendChatAction) {
+          void deps.feishu.sendChatAction(input.chatId, "typing").catch(() => undefined);
+          if (!turn.typingHeartbeat) {
+            turn.typingHeartbeat = setInterval(() => {
+              if (turn.active && !turn.sealed) {
+                void deps.feishu.sendChatAction?.(turn.chatId, "typing")?.catch(() => undefined);
+              }
+            }, 4_000);
+            turn.typingHeartbeat.unref?.();
+          }
         }
+        return;
       }
-      if (turn.messageId) return;
       await enqueue(turn, async () => {
         if (turn.messageId || turn.sealed) return;
         const initial = turn.activity;
-        turn.messageId = await deps.feishu.sendCard(
-          turn.chatId,
-          deps.cards.reply(turn.text || "…", "running", running(turn), turn.reasoning, meta(turn)),
-        );
+        try {
+          turn.messageId = await deps.feishu.sendCard(
+            turn.chatId,
+            deps.cards.reply(turn.text || "…", "running", running(turn), turn.reasoning, meta(turn)),
+          );
+        } catch (err) {
+          pause(turn);
+          throw err;
+        }
         turn.lastWrite = Date.now();
+        if (!turn.sealed && turn.active) {
+          turn.heartbeat ??= setInterval(() => {
+            if (Date.now() - turn.lastWrite >= 15_000) schedule(turn);
+          }, 15_000);
+          turn.heartbeat.unref?.();
+          if (deps.feishu.sendChatAction) {
+            void deps.feishu.sendChatAction(input.chatId, "typing").catch(() => undefined);
+            if (!turn.typingHeartbeat) {
+              turn.typingHeartbeat = setInterval(() => {
+                if (turn.active && !turn.sealed) {
+                  void deps.feishu.sendChatAction?.(turn.chatId, "typing")?.catch(() => undefined);
+                }
+              }, 4_000);
+              turn.typingHeartbeat.unref?.();
+            }
+          }
+        }
         void deps.feishu.onTurnLifecycle?.({
           phase: "started",
           chatId: turn.chatId,
@@ -299,42 +374,83 @@ export function createTurnCards(deps: {
         ? `praxis · ${turn.label} · ${input.ok ? "已完成" : "失败"}`
         : (input.ok ? "praxis · 已完成" : "praxis · 失败");
 
-      const sendChunkWithFallback = async (
-        chunkText: string,
-        chunkMeta: ReplyMeta,
-        partIndex: number,
-        fallbackText: string,
-      ): Promise<string | null> => {
-        const partReasoning = partIndex === 0 ? turn.reasoning : undefined;
-        try {
-          return await deps.feishu.sendCard(
-            turn.chatId,
-            deps.cards.reply(chunkText, status, undefined, partReasoning, chunkMeta),
-          );
-        } catch (err) {
-          logError("reply.send.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId, partIndex });
-        }
-        try {
-          const sanitizedText = sanitizeMarkdownForFeishuCard(chunkText, { tablesAsCode: true });
-          const sanitizedReasoning = partReasoning
-            ? sanitizeMarkdownForFeishuCard(partReasoning, { tablesAsCode: true })
-            : undefined;
-          return await deps.feishu.sendCard(
-            turn.chatId,
-            deps.cards.reply(sanitizedText, status, undefined, sanitizedReasoning, chunkMeta),
-          );
-        } catch (err) {
-          logError("reply.send.sanitized.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId, partIndex });
-        }
+      const finalReasoning = turn.reasoning;
+      const sendPlainFallback = async (partIndex: number, fallbackText: string): Promise<void> => {
         if (partIndex === 0) {
-          await notifyFinished(deps.feishu, turn.chatId, input.ok, fallbackText);
+          const r = finalReasoning.trim();
+          const summary = r ? `【思考摘要（${r.length} 字）】\n${r.length > 400 ? `${r.slice(0, 400)}…` : r}` : "";
+          const body = summary ? `${summary}\n\n${fallbackText}` : fallbackText;
+          await notifyFinished(deps.feishu, turn.chatId, input.ok, body);
         } else {
           const textParts = splitMarkdownGreedy(fallbackText, { maxChars: 2600, maxBytes: 10_000 });
           for (const part of textParts) {
             await deps.feishu.sendText(turn.chatId, part);
           }
         }
-        return null;
+      };
+
+      const sendChunkWithFallback = async (
+        chunkText: string,
+        chunkMeta: ReplyMeta,
+        partIndex: number,
+        fallbackText: string,
+        opts?: { skipRaw?: boolean },
+      ): Promise<{ messageId: string | null; emittedCount: number }> => {
+        const partReasoning = partIndex === 0 ? finalReasoning : undefined;
+        if (!opts?.skipRaw) {
+          try {
+            const messageId = await deps.feishu.sendCard(
+              turn.chatId,
+              deps.cards.reply(chunkText, status, undefined, partReasoning, chunkMeta),
+            );
+            return { messageId, emittedCount: 1 };
+          } catch (err) {
+            logError("reply.send.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId, partIndex });
+          }
+        }
+        const sanitizedText = sanitizeMarkdownForFeishuCard(chunkText, { tablesAsCode: true });
+        const sanitizedReasoning = partReasoning
+          ? sanitizeMarkdownForFeishuCard(partReasoning, { tablesAsCode: true })
+          : undefined;
+        const subChunks = replyPages(sanitizedText);
+        if (subChunks.length === 1) {
+          try {
+            const messageId = await deps.feishu.sendCard(
+              turn.chatId,
+              deps.cards.reply(subChunks[0]!, status, undefined, sanitizedReasoning, chunkMeta),
+            );
+            return { messageId, emittedCount: 1 };
+          } catch (err) {
+            logError("reply.send.sanitized.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId, partIndex });
+          }
+          await sendPlainFallback(partIndex, fallbackText);
+          return { messageId: null, emittedCount: 1 };
+        }
+
+        const baseIndex = chunkMeta.part?.index ?? 0;
+        const baseTotal = chunkMeta.part?.total ?? 1;
+        const total = baseTotal + subChunks.length - 1;
+        let firstMsgId: string | null = null;
+        for (let k = 0; k < subChunks.length; k++) {
+          const subMeta: ReplyMeta = {
+            ...chunkMeta,
+            part: { index: baseIndex + k, total },
+            ...(k > 0 || chunkMeta.continuation ? { continuation: true } : {}),
+          };
+          try {
+            const msgId = await deps.feishu.sendCard(
+              turn.chatId,
+              deps.cards.reply(subChunks[k]!, status, undefined, k === 0 ? sanitizedReasoning : undefined, subMeta),
+            );
+            if (firstMsgId === null) firstMsgId = msgId;
+          } catch (err) {
+            logError("reply.send.sanitized.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId, partIndex, subIndex: k });
+            const remainingText = k === 0 && partIndex === 0 ? fallbackText : subChunks.slice(k).join("\n\n");
+            await sendPlainFallback(k === 0 ? partIndex : partIndex + 1, remainingText);
+            return { messageId: firstMsgId, emittedCount: k > 0 ? k : 1 };
+          }
+        }
+        return { messageId: firstMsgId, emittedCount: subChunks.length };
       };
 
       let attachmentSent = false;
@@ -344,18 +460,42 @@ export function createTurnCards(deps: {
         const part0Meta: ReplyMeta = isMulti
           ? { ...baseMeta, part: { index: 0, total: deliverChunks.length } }
           : baseMeta;
-        const part0Card = deps.cards.reply(part0Text, status, undefined, turn.reasoning, part0Meta);
+        const part0Card = deps.cards.reply(part0Text, status, undefined, finalReasoning, part0Meta);
+        let remainingChunks = deliverChunks.slice(1);
+        let part0Emitted = 1;
 
         if (turn.messageId) {
           let updated = false;
+          let firstFormatError = false;
           try {
             await deps.feishu.updateCard(turn.messageId, part0Card);
             updated = true;
           } catch (err) {
+            firstFormatError = isCardFormatError(err);
             logError("reply.finalize.update.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId, attempt: 1 });
-            await waitRetry();
+            if (!firstFormatError) await waitRetry();
+            const sanitizedPart0 = sanitizeMarkdownForFeishuCard(part0Text, { tablesAsCode: true });
+            const sanitizedReasoning = finalReasoning
+              ? sanitizeMarkdownForFeishuCard(finalReasoning, { tablesAsCode: true })
+              : undefined;
+            const subChunks = replyPages(sanitizedPart0);
+            const candidateRemaining = subChunks.length > 1
+              ? [...subChunks.slice(1), ...remainingChunks]
+              : remainingChunks;
+            const sanitizedTotal = 1 + candidateRemaining.length;
+            const sanitizedPart0Meta: ReplyMeta = sanitizedTotal > 1
+              ? { ...baseMeta, part: { index: 0, total: sanitizedTotal } }
+              : baseMeta;
+            const sanitizedPart0Card = deps.cards.reply(
+              subChunks[0]!,
+              status,
+              undefined,
+              sanitizedReasoning,
+              sanitizedPart0Meta,
+            );
             try {
-              await deps.feishu.updateCard(turn.messageId, part0Card);
+              await deps.feishu.updateCard(turn.messageId, sanitizedPart0Card);
+              remainingChunks = candidateRemaining;
               updated = true;
             } catch (retryErr) {
               logError("reply.finalize.update.failed", retryErr, { sessionId: turn.sessionId, turnId: turn.turnId, attempt: 2 });
@@ -366,20 +506,30 @@ export function createTurnCards(deps: {
               turn.messageId,
               deps.cards.decisionDone(doneTitle, "回合已结束，完整结果见下方新消息。"),
             ).catch(() => undefined);
-            turn.messageId = await sendChunkWithFallback(part0Text, part0Meta, 0, part0Fallback);
+            const res = await sendChunkWithFallback(part0Text, part0Meta, 0, part0Fallback, {
+              skipRaw: firstFormatError,
+            });
+            turn.messageId = res.messageId;
+            part0Emitted = res.emittedCount;
           }
         } else {
-          turn.messageId = await sendChunkWithFallback(part0Text, part0Meta, 0, part0Fallback);
+          const res = await sendChunkWithFallback(part0Text, part0Meta, 0, part0Fallback);
+          turn.messageId = res.messageId;
+          part0Emitted = res.emittedCount;
         }
 
-        for (let i = 1; i < deliverChunks.length; i++) {
-          const chunkText = deliverChunks[i]!;
+        let totalParts = part0Emitted + remainingChunks.length;
+        let nextIndex = part0Emitted;
+        for (let i = 0; i < remainingChunks.length; i++) {
+          const chunkText = remainingChunks[i]!;
           const partMeta: ReplyMeta = {
             ...baseMeta,
-            part: { index: i, total: deliverChunks.length },
+            part: { index: nextIndex, total: totalParts },
             continuation: true,
           };
-          await sendChunkWithFallback(chunkText, partMeta, i, chunkText);
+          const res = await sendChunkWithFallback(chunkText, partMeta, nextIndex, chunkText);
+          nextIndex += res.emittedCount;
+          totalParts += res.emittedCount - 1;
         }
 
         if (hasAttachmentPath && deps.feishu.sendFile) {
@@ -392,6 +542,10 @@ export function createTurnCards(deps: {
             attachmentSent = true;
           } catch (err) {
             logError("reply.attachment.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId });
+            await deps.feishu.sendText(
+              turn.chatId,
+              "完整回复的 Markdown 附件上传失败，可使用 /outline 分页查看或在 Praxis 客户端查看完整内容。",
+            ).catch(() => undefined);
           }
         }
 
@@ -409,6 +563,7 @@ export function createTurnCards(deps: {
       })?.catch(() => undefined);
       // Pagination reads the persisted turn. Keep only the completion marker.
       turn.text = turn.reasoning = "";
+      evictOldSealedTurns();
     },
 
     isSealed(sessionId, turnId) {

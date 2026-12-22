@@ -41,6 +41,10 @@ export interface TelegramFormPick {
   value: string;
 }
 
+export interface RenderTelegramMarkdownOptions {
+  allowBlockquote?: boolean;
+}
+
 export interface RenderTelegramCardOptions {
   isRunning?: boolean;
   registerFormPick?: (pick: TelegramFormPick) => string;
@@ -84,7 +88,7 @@ function sliceTailSafe(text: string, maxChars: number): string {
   return text.slice(start);
 }
 
-function sliceHeadSafe(text: string, maxChars: number): string {
+export function sliceHeadSafe(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   let end = maxChars;
   if (end > 0 && text.charCodeAt(end - 1) >= 0xd800 && text.charCodeAt(end - 1) <= 0xdbff) {
@@ -118,11 +122,14 @@ function looksLikeTableRowLine(line: string): boolean {
 function charDisplayWidth(cp: number): number {
   if (cp === 0 || cp < 0x20 || (cp >= 0x7f && cp < 0xa0)) return 0;
   if (
+    cp === 0x200d ||
     (cp >= 0x0300 && cp <= 0x036f) ||
     (cp >= 0x1ab0 && cp <= 0x1aff) ||
     (cp >= 0x1dc0 && cp <= 0x1dff) ||
     (cp >= 0x20d0 && cp <= 0x20ff) ||
-    (cp >= 0xfe20 && cp <= 0xfe2f)
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
   ) {
     return 0;
   }
@@ -203,19 +210,87 @@ function parseGfmTableRow(line: string): string[] {
   if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
   const cells: string[] = [];
   let cur = "";
+  let codeTickLen = 0;
   for (let i = 0; i < s.length; i++) {
-    if (s[i] === "\\" && s[i + 1] === "|") {
+    const ch = s[i]!;
+    if (ch === "\\" && s[i + 1] === "|" && codeTickLen === 0) {
       cur += "|";
       i += 1;
-    } else if (s[i] === "|") {
+      continue;
+    }
+    if (ch === "`") {
+      let ticks = 1;
+      while (s[i + ticks] === "`") ticks += 1;
+      if (codeTickLen === 0) {
+        let j = i + ticks;
+        let hasClose = false;
+        while (j < s.length) {
+          if (s[j] === "`") {
+            let closeLen = 1;
+            while (s[j + closeLen] === "`") closeLen += 1;
+            if (closeLen === ticks) {
+              hasClose = true;
+              break;
+            }
+            j += closeLen;
+          } else {
+            j += 1;
+          }
+        }
+        if (hasClose) codeTickLen = ticks;
+      } else if (ticks === codeTickLen) {
+        codeTickLen = 0;
+      }
+      cur += s.slice(i, i + ticks);
+      i += ticks - 1;
+      continue;
+    }
+    if (ch === "|" && codeTickLen === 0) {
       cells.push(cur.replace(/\s+/g, " ").trim());
       cur = "";
-    } else {
-      cur += s[i];
+      continue;
     }
+    cur += ch;
   }
   cells.push(cur.replace(/\s+/g, " ").trim());
   return cells;
+}
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
+function replaceFencedCodeBlocks(text: string, hold: (html: string) => string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    const openMatch = FENCE_OPEN_RE.exec(line);
+    if (openMatch) {
+      const run = openMatch[1]!;
+      const fenceChar = run[0] as "`" | "~";
+      const fenceLen = run.length;
+      const info = openMatch[2] ?? "";
+      // CommonMark: backtick info strings cannot contain backticks (prevents inline ```foo``` matching as a fence).
+      if (!(fenceChar === "`" && info.includes("`"))) {
+        let closeIdx = i + 1;
+        while (closeIdx < lines.length) {
+          const closeMatch = FENCE_CLOSE_RE.exec(lines[closeIdx]!);
+          if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLen) {
+            break;
+          }
+          closeIdx += 1;
+        }
+        const code = lines.slice(i + 1, closeIdx).join("\n");
+        out.push(hold(`<pre><code>${escapeTelegramHtml(code)}</code></pre>`));
+        i = closeIdx < lines.length ? closeIdx + 1 : lines.length;
+        continue;
+      }
+    }
+    out.push(line);
+    i += 1;
+  }
+  return out.join("\n");
 }
 
 function replaceGfmTables(text: string, hold: (html: string) => string): string {
@@ -247,8 +322,12 @@ function replaceGfmTables(text: string, hold: (html: string) => string): string 
   return out.join("\n");
 }
 
-export function renderMarkdownToTelegramHtml(md: string): string {
+export function renderMarkdownToTelegramHtml(
+  md: string,
+  options?: RenderTelegramMarkdownOptions,
+): string {
   if (!md) return "";
+  const allowBlockquote = options?.allowBlockquote ?? true;
   // Strip NUL bytes so internal placeholder tokens cannot collide with user text.
   let text = md.replace(/\r\n/g, "\n").replace(/\0/g, "");
   const tokens: string[] = [];
@@ -258,17 +337,8 @@ export function renderMarkdownToTelegramHtml(md: string): string {
     return `\0TG${idx}\0`;
   };
 
-  // 1. Fenced code blocks (3+ backticks or tildes), including unclosed trailing fence during streaming.
-  text = text.replace(
-    /(^|\n)(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\2(?=\n|$)/g,
-    (_m, lead: string, _fence: string, code: string) =>
-      `${lead}${hold(`<pre><code>${escapeTelegramHtml(code)}</code></pre>`)}`,
-  );
-  text = text.replace(
-    /(^|\n)(`{3,}|~{3,})[^\n]*\n([\s\S]+)$/,
-    (_m, lead: string, _fence: string, code: string) =>
-      `${lead}${hold(`<pre><code>${escapeTelegramHtml(code)}</code></pre>`)}`,
-  );
+  // 1. Fenced code blocks (CommonMark line-based parser, including unclosed trailing fence during streaming).
+  text = replaceFencedCodeBlocks(text, hold);
 
   // 1b. GFM tables (outside fenced code blocks) rendered as aligned <pre> monospace blocks.
   text = replaceGfmTables(text, hold);
@@ -293,22 +363,35 @@ export function renderMarkdownToTelegramHtml(md: string): string {
 
   // 7. Headings (# Heading -> <b>Heading</b>).
   text = text.replace(/^#{1,6}\s+(.+)$/gm, (_m, title: string) => {
-    if (title.startsWith("<b>") && title.endsWith("</b>")) return title;
+    if (
+      title.startsWith("<b>") &&
+      title.endsWith("</b>") &&
+      title.indexOf("</b>") === title.length - 4
+    ) {
+      return title;
+    }
     return `<b>${title}</b>`;
   });
 
   // 8. Blockquotes (consecutive lines starting with >).
   text = text.replace(/(?:^&gt;\s?.*(?:\n|$))+/gm, (block) => {
-    const inner = block
+    const hasTrailingNewline = block.endsWith("\n");
+    const lines = block
       .replace(/\n$/, "")
       .split("\n")
-      .map((line) => line.replace(/^&gt;\s?/, ""))
-      .join("\n");
-    return `<blockquote>${inner}</blockquote>${block.endsWith("\n") ? "\n" : ""}`;
+      .map((line) => line.replace(/^&gt;\s?/, ""));
+    if (!allowBlockquote) {
+      return `${lines.map((line) => (line ? `┃ ${line}` : "┃")).join("\n")}${hasTrailingNewline ? "\n" : ""}`;
+    }
+    return `<blockquote>${lines.join("\n")}</blockquote>${hasTrailingNewline ? "\n" : ""}`;
   });
 
-  // 9. Restore placeholders.
-  return text.replace(/\0TG(\d+)\0/g, (_m, idx: string) => tokens[Number(idx)] ?? "");
+  // 9. Restore placeholders (bounded loop handles nested tokens such as [`code`](url)).
+  let out = text;
+  for (let pass = 0; pass < 4 && /\0TG\d+\0/.test(out); pass += 1) {
+    out = out.replace(/\0TG(\d+)\0/g, (_m, idx: string) => tokens[Number(idx)] ?? "");
+  }
+  return out;
 }
 
 const CLOSING_OVERHEAD: Record<string, number> = {
@@ -674,7 +757,9 @@ export function renderCardForTelegram(
       const boundedPanelRaw = options?.isRunning && panelRaw.length > 900
         ? `…\n${sliceTailSafe(panelRaw, 900)}`
         : panelRaw;
-      const panelBodyHtml = boundedPanelRaw ? renderMarkdownToTelegramHtml(boundedPanelRaw) : "";
+      const panelBodyHtml = boundedPanelRaw
+        ? renderMarkdownToTelegramHtml(boundedPanelRaw, { allowBlockquote: false })
+        : "";
       htmlSections.push(
         `<blockquote expandable><b>${escapeTelegramHtml(panelTitle)}</b>${panelBodyHtml ? `\n${panelBodyHtml}` : ""}</blockquote>`,
       );

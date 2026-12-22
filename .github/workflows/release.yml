@@ -12,19 +12,36 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write # gh release create and asset upload
+  contents: read
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            family: linux
+            targets: "linux-x64 linux-arm64"
+            smoke_stage: "linux-x86_64"
+          - os: macos-latest
+            family: darwin
+            targets: "darwin-arm64 darwin-x64"
+            smoke_stage: "macos-aarch64"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
-      - run: bun run typecheck
-      - run: bun test
+      - name: Typecheck and test
+        if: matrix.family == 'linux'
+        run: |
+          bun run typecheck
+          bun test
       - name: Tag must match package.json version
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -33,12 +50,55 @@ jobs:
             echo "tag v$tag does not match package.json version $pkg" >&2
             exit 1
           fi
-      - name: Cross-compile Bun AOT standalone binaries (Linux & macOS)
-        run: ./scripts/package-aot.sh all
+      - name: Build Bun AOT standalone archives
+        run: |
+          for target in ${{ matrix.targets }}; do
+            ./scripts/package-aot.sh "$target"
+          done
+      - name: Verify macOS ad-hoc code signatures
+        if: matrix.family == 'darwin'
+        run: |
+          version="$(bun -e "console.log(require('./package.json').version)")"
+          for stage in macos-aarch64 macos-x86_64; do
+            bin="dist-aot/stage/${stage}/praxis-bridge-${version}/praxis-bridge"
+            codesign -vvv --verify "$bin"
+          done
+      - name: Smoke-test native binary and wrappers
+        run: |
+          version="$(bun -e "console.log(require('./package.json').version)")"
+          stage_dir="dist-aot/stage/${{ matrix.smoke_stage }}/praxis-bridge-${version}"
+          test "$("$stage_dir/praxis-bridge" --version)" = "$version"
+          test "$("$stage_dir/praxis-feishu" --version)" = "$version"
+          test "$("$stage_dir/praxis-telegram" --version)" = "$version"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: praxis-bridge-${{ matrix.family }}
+          path: dist-aot/praxis-bridge-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: praxis-bridge-*
+          path: dist-aot
+          merge-multiple: true
       - name: Create the release and upload the assets
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          shopt -s nullglob
           aot_assets=(dist-aot/praxis-bridge-*.tar.gz)
           test ${#aot_assets[@]} -eq 4
           (
@@ -47,6 +107,11 @@ jobs:
           prerelease="$(bun -e "console.log(require('./package.json').version.includes('-') ? '--prerelease' : '')")"
           gh release create "$GITHUB_REF_NAME" "${aot_assets[@]}" SHA256SUMS \
             --title "$GITHUB_REF_NAME" --generate-notes $prerelease
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sha256sums
+          path: SHA256SUMS
+          if-no-files-found: error
 
   homebrew:
     needs: release
@@ -56,12 +121,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: sha256sums
+          path: .
       - name: Update the cask in nerdneilsfield/homebrew-apps
         env:
           GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
           gh auth setup-git
           gh repo clone nerdneilsfield/homebrew-apps tap -- --depth 1
           mkdir -p tap/Casks

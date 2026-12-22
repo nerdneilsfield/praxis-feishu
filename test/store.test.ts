@@ -52,4 +52,17 @@ describe("createFileStore", () => {
     await fs.writeFile(old, JSON.stringify({ version: 4, cursor: 1, sessions: { oc_dm: "sess-1" } }), "utf8");
     await expect(createFileStore(old).load()).rejects.toBeInstanceOf(StoreCorruptError);
   });
+
+  it("serializes concurrent save() calls in order without temp-file races", async () => {
+    const file = await tmpFile("concurrent.json");
+    const store = createFileStore(file);
+    const writes = Array.from({ length: 12 }, (_, idx) =>
+      store.save({
+        ...emptyState(),
+        cursor: idx + 1,
+      }),
+    );
+    await Promise.all(writes);
+    expect((await store.load()).cursor).toBe(12);
+  });
 });

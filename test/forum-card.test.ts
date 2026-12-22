@@ -249,14 +249,13 @@ describe("forum cards & parser", () => {
     });
     expect(postCall.params).not.toHaveProperty("author_kind");
 
-    // 2. /forum lists posts, clicking "查看详情" returns loading immediately & updates card asynchronously
+    // 2. /forum lists posts, clicking "查看详情" awaits RPC directly and returns detail card without loadingCard race
     await session.handleText({ messageId: "m2", chatId: "oc", text: "/forum" });
     const listCard = updated.at(-1)!.card;
     const showBtn = callbackValues(listCard).find((v) => v.action === "forum_show")! as unknown as CardAction;
     const showRes = await session.handleCardAction({ messageId: "om_2", chatId: "oc", action: showBtn });
-    expect(showRes.toast.type).toBe("loading");
-    expect(JSON.stringify(showRes.card?.data)).toContain("处理中");
-    await waitFor(() => updated.some((u) => u.messageId === "om_2" && JSON.stringify(u.card).includes("长帖子测试")));
+    expect(showRes.toast.type).toBe("info");
+    expect(JSON.stringify(showRes.card?.data)).toContain("长帖子测试");
 
     // 3. Different chatId rejects ref
     const wrongChat = await session.handleCardAction({ messageId: "om_2", chatId: "oc_other", action: showBtn });
@@ -280,5 +279,22 @@ describe("forum cards & parser", () => {
     expect(JSON.stringify(updated.at(-1)!.card)).toContain("权限不足");
 
     await session.close();
+  });
+
+  test("forumDetailCard preserves raw Markdown on shared cards (sanitized at Feishu boundary)", () => {
+    const detail = makeGetResult(1);
+    detail.post.body = "Post <script>x</script> ![img](https://example.com/p.png)";
+    detail.replies[0]!.body = "Reply <div>y</div> ![](https://example.com/r.png)";
+    const card = forumDetailCard({
+      ref: "fref-san",
+      workspace: "/tmp/ws",
+      post: detail.post,
+      replies: detail.replies,
+    });
+    const cardJson = JSON.stringify(card);
+    expect(cardJson).toContain("Post <script>x</script> ![img](https://example.com/p.png)");
+    expect(cardJson).toContain("Reply <div>y</div> ![](https://example.com/r.png)");
+    expect(cardJson).not.toContain("&lt;script>");
+    expect(cardJson).not.toContain("&lt;div>");
   });
 });

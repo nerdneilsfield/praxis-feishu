@@ -1,13 +1,16 @@
-import { Bot, type BotConfig, type Context } from "grammy";
+import { Bot, GrammyError, type BotConfig, type Context } from "grammy";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createCardBuilders } from "../server/cards.js";
-import type { SessionController, TelegramBridgeConfig } from "../server/contracts.js";
+import { emptyState, type ChannelAdapter, type SessionController, type Store, type TelegramBridgeConfig } from "../server/contracts.js";
 import { logError } from "../server/log.js";
+import type { RpcClient } from "../server/rpc.js";
 import {
   createTelegramChannel,
+  createTelegramProxyFetch,
   formatTelegramChatKey,
+  parseTelegramChatKey,
 } from "../server/telegram-channel.js";
-import { defaultTelegramStateFile, readTelegramConfig, telegramCliUsage } from "../telegram.server.js";
+import { defaultTelegramStateFile, readTelegramConfig, startTelegramBridge, telegramCliUsage } from "../telegram.server.js";
 
 const OWNER_ID = "10001";
 const OTHER_ID = "20002";
@@ -259,6 +262,24 @@ describe("telegram config & security validation", () => {
     await channel.port.sendText(formatTelegramChatKey(TOPICS_CHAT_ID, 42), "reply in topic");
     const sent = calls.find((c) => c.method === "sendMessage" && c.payload.chat_id === TOPICS_CHAT_ID);
     expect(sent?.payload.message_thread_id).toBe(42);
+
+    // General topic (message_thread_id === 1) normalizes to bare chatId without threadId
+    expect(parseTelegramChatKey(`${TOPICS_CHAT_ID}#1`)).toEqual({ chatId: TOPICS_CHAT_ID });
+    expect(formatTelegramChatKey(TOPICS_CHAT_ID, 1)).toBe(TOPICS_CHAT_ID);
+    await bot.handleUpdate(
+      privateTextUpdate("hello general", Number(OWNER_ID), {
+        chatType: "supergroup",
+        chatId: Number(TOPICS_CHAT_ID),
+        threadId: 1,
+      }) as never,
+    );
+    expect(session.handleText).toHaveBeenLastCalledWith(expect.objectContaining({
+      chatId: TOPICS_CHAT_ID,
+      text: "hello general",
+    }));
+    await channel.port.sendText(TOPICS_CHAT_ID, "reply in general");
+    const sentGeneral = calls.filter((c) => c.method === "sendMessage" && c.payload.chat_id === TOPICS_CHAT_ID).at(-1);
+    expect(sentGeneral?.payload.message_thread_id).toBeUndefined();
   });
 });
 
@@ -276,6 +297,12 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
     expect(session.handleText).toHaveBeenNthCalledWith(1, expect.objectContaining({ text: "/status" }));
     expect(session.handleText).toHaveBeenNthCalledWith(2, expect.objectContaining({ text: "/model gpt-5" }));
     expect(session.handleText).toHaveBeenNthCalledWith(3, expect.objectContaining({ text: "//path@PraxisTestBot" }));
+
+    // /start and /start@bot with optional payload rewrite to /help
+    await bot.handleUpdate(privateTextUpdate("/start") as never);
+    await bot.handleUpdate(privateTextUpdate("/start@PraxisTestBot ref_123") as never);
+    expect(session.handleText).toHaveBeenNthCalledWith(4, expect.objectContaining({ text: "/help" }));
+    expect(session.handleText).toHaveBeenNthCalledWith(5, expect.objectContaining({ text: "/help" }));
   });
 
   test("reply-to-running-turn auto-routes as /steer with lightning reaction unless starting with /", async () => {
@@ -371,7 +398,7 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
     });
   });
 
-  test("sends .md attachment on long finished reply, reacts ✅/❌, and ignores 'message is not modified'", async () => {
+  test("sends .md attachment on long finished reply, reacts 👍/👎, and ignores 'message is not modified'", async () => {
     const { bot, calls } = makeBotWithSpy({
       onCall: (method) => {
         if (method === "editMessageText") {
@@ -403,7 +430,7 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
     const docCall = calls.find((c) => c.method === "sendDocument");
     expect(docCall).toBeDefined();
     const reactDone = calls.find((c) => c.method === "setMessageReaction");
-    expect(JSON.stringify(reactDone?.payload.reaction)).toContain("✅");
+    expect(JSON.stringify(reactDone?.payload.reaction)).toContain("👍");
 
     // Skips duplicate .md upload when attachmentSent is already true
     const docCountBefore = calls.filter((c) => c.method === "sendDocument").length;
@@ -418,7 +445,7 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
     });
     expect(calls.filter((c) => c.method === "sendDocument").length).toBe(docCountBefore);
 
-    // Failed turn reacts ❌ without sending attachment
+    // Failed turn reacts 👎 without sending attachment
     await channel.port.onTurnLifecycle?.({
       phase: "failed",
       chatId: OWNER_ID,
@@ -428,7 +455,7 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
       text: "boom",
     });
     const reactFail = calls.filter((c) => c.method === "setMessageReaction").at(-1);
-    expect(JSON.stringify(reactFail?.payload.reaction)).toContain("❌");
+    expect(JSON.stringify(reactFail?.payload.reaction)).toContain("👎");
   });
 
   test("falls back to plain text on Telegram entity parse error and handles photo download + expired callbacks", async () => {
@@ -495,5 +522,521 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
     expect(logged).not.toContain(BOT_TOKEN);
     expect(logged).toContain("[redacted]");
     errorLog.mockRestore();
+  });
+
+  test("handles single-field select form key, form guard for /command & captionless photo, and captionless photo steer", async () => {
+    const { bot } = makeBotWithSpy();
+    const cards = createCardBuilders();
+    const session = makeSession();
+    const channel = createTelegramChannel(baseConfig(), {
+      bot,
+      startPolling: false,
+      downloadFile: async () => Buffer.from("fake-png-bytes"),
+    });
+    await channel.start(session);
+
+    // 1. Single structured select field (q0f0, no altTextName) stores reply under field.name
+    const structuredCard = cards.decision({
+      sessionId: "sess-struct",
+      decisionId: "dec-struct",
+      kind: "question",
+      summary: "",
+      paths: [],
+      diff: "",
+      questions: [
+        {
+          question: "Pick env",
+          multi: false,
+          fields: [
+            { name: "env", label: "Env", type: "select", options: [{ label: "Dev", value: "dev" }] },
+          ],
+        },
+      ],
+    });
+    const structMsg = await channel.port.sendCard(OWNER_ID, structuredCard);
+    const rawStructId = Number(structMsg.split(":").at(-1));
+
+    // Slash command reply to pending form is NOT hijacked as a form answer
+    await bot.handleUpdate(privateTextUpdate("/cancel", Number(OWNER_ID), { replyToMessageId: rawStructId }) as never);
+    expect(session.handleText).toHaveBeenLastCalledWith(expect.objectContaining({ text: "/cancel" }));
+    expect(session.handleCardAction).not.toHaveBeenCalled();
+
+    // Captionless photo reply to pending form is NOT hijacked as an empty form answer
+    await bot.handleUpdate({
+      update_id: updateSeq++,
+      message: {
+        message_id: updateSeq++,
+        date: 1700000000,
+        chat: { id: Number(OWNER_ID), type: "private" },
+        from: { id: Number(OWNER_ID), is_bot: false, first_name: "Owner" },
+        reply_to_message: {
+          message_id: rawStructId,
+          date: 1700000000,
+          chat: { id: Number(OWNER_ID), type: "private" },
+          from: { id: 999, is_bot: true, first_name: "PraxisBot" },
+          text: "form",
+        },
+        photo: [{ file_id: "f_form", file_unique_id: "u_form", width: 10, height: 10, file_size: 10 }],
+      },
+    } as never);
+    expect(session.handleText).toHaveBeenLastCalledWith(expect.objectContaining({
+      text: "请看这张图片。",
+      images: [expect.any(Object)],
+    }));
+    expect(session.handleCardAction).not.toHaveBeenCalled();
+
+    // Free-text reply to q0f0 stores under q0f0 (not q0f0t)
+    await bot.handleUpdate(privateTextUpdate("staging", Number(OWNER_ID), { replyToMessageId: rawStructId }) as never);
+    expect(session.handleCardAction).toHaveBeenLastCalledWith({
+      messageId: structMsg,
+      chatId: OWNER_ID,
+      action: { action: "decide", sessionId: "sess-struct", decisionId: "dec-struct", accepted: true },
+      formValue: { q0f0: "staging" },
+    });
+
+    // 2. Captionless photo reply to running card steers with IMAGE_ONLY_TEXT
+    const runMsg = await channel.port.sendCard(OWNER_ID, cards.reply("working", "running", {
+      sessionId: "s-run",
+      turnId: "t-run",
+      live: true,
+    }));
+    const rawRunId = Number(runMsg.split(":").at(-1));
+    await channel.port.onTurnLifecycle?.({
+      phase: "started",
+      chatId: OWNER_ID,
+      sessionId: "s-run",
+      turnId: "t-run",
+      messageId: runMsg,
+    });
+    await bot.handleUpdate({
+      update_id: updateSeq++,
+      message: {
+        message_id: updateSeq++,
+        date: 1700000000,
+        chat: { id: Number(OWNER_ID), type: "private" },
+        from: { id: Number(OWNER_ID), is_bot: false, first_name: "Owner" },
+        reply_to_message: {
+          message_id: rawRunId,
+          date: 1700000000,
+          chat: { id: Number(OWNER_ID), type: "private" },
+          from: { id: 999, is_bot: true, first_name: "PraxisBot" },
+          text: "running",
+        },
+        photo: [{ file_id: "f_steer", file_unique_id: "u_steer", width: 10, height: 10, file_size: 10 }],
+      },
+    } as never);
+    expect(session.handleText).toHaveBeenLastCalledWith(expect.objectContaining({
+      text: "/steer 请看这张图片。",
+      images: [expect.any(Object)],
+    }));
+  });
+
+  test("evicts prior message callback tokens on updateCard, truncates callback toast safely, and sanitizes sendFile name", async () => {
+    const { bot, calls } = makeBotWithSpy();
+    const cards = createCardBuilders();
+    const longSurrogateToast = "A".repeat(199) + "😀";
+    const session = makeSession({
+      handleCardAction: mock().mockResolvedValue({ toast: { type: "success", content: longSurrogateToast } }),
+    });
+    const channel = createTelegramChannel(baseConfig(), { bot, startPolling: false });
+    await channel.start(session);
+
+    // Send menu card (msg1) and capture its button callback token
+    const menuMsg = await channel.port.sendCard(OWNER_ID, cards.help("home", { pending: 0 }));
+    const rawMenuId = Number(menuMsg.split(":").at(-1));
+    const menuSend = calls.filter((c) => c.method === "sendMessage").at(-1)!;
+    const menuBtn = (menuSend.payload.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> })
+      .inline_keyboard.flat()[0]!.callback_data;
+
+    // Send running card (msg2) and capture its initial button token, then updateCard msg2
+    const runMsg = await channel.port.sendCard(OWNER_ID, cards.reply("tick 1", "running", {
+      sessionId: "s1",
+      turnId: "t1",
+      live: true,
+    }));
+    const rawRunId = Number(runMsg.split(":").at(-1));
+    const runSend = calls.filter((c) => c.method === "sendMessage").at(-1)!;
+    const oldRunBtn = (runSend.payload.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> })
+      .inline_keyboard.flat()[0]!.callback_data;
+
+    await channel.port.updateCard(runMsg, cards.reply("tick 2", "running", {
+      sessionId: "s1",
+      turnId: "t1",
+      live: true,
+    }));
+
+    // Old token for runMsg was replaced and is now expired
+    await bot.handleUpdate(callbackUpdate(oldRunBtn, rawRunId) as never);
+    expect(session.handleCardAction).not.toHaveBeenCalled();
+
+    // Unrelated menuMsg button still works and toast truncation does not split surrogate pair
+    await bot.handleUpdate(callbackUpdate(menuBtn, rawMenuId) as never);
+    expect(session.handleCardAction).toHaveBeenCalledTimes(1);
+    const toast = calls.filter((c) => c.method === "answerCallbackQuery").at(-1)?.payload.text as string;
+    expect(toast.length).toBe(199);
+    expect(toast.endsWith("A")).toBe(true);
+
+    // sendFile strips CR/LF and control characters
+    await channel.port.sendFile?.(OWNER_ID, "bad\r\nname\x00.txt", Buffer.from("hi"));
+    const doc = calls.find((c) => c.method === "sendDocument");
+    expect((doc?.payload.document as { filename?: string }).filename).toBe("badname.txt");
+  });
+
+  test("triggers onFatalError on 401/409 polling errors and configures Bun proxy fetch vs SocksProxyAgent", async () => {
+    const { bot } = makeBotWithSpy();
+    const fatalErr = new GrammyError(
+      "Conflict",
+      { ok: false, error_code: 409, description: "Conflict: terminated by other getUpdates request" },
+      "getUpdates",
+      {},
+    );
+    bot.start = mock().mockRejectedValue(fatalErr);
+    const onFatalError = mock();
+    const channel = createTelegramChannel(baseConfig(), { bot, startPolling: true, onFatalError });
+    await channel.start(makeSession());
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onFatalError).toHaveBeenCalledWith(fatalErr);
+    await channel.stop();
+
+    // Proxy wiring check: HTTP(S) proxy uses client.fetch on Bun; SOCKS uses baseFetchConfig.agent
+    const seenConfigs: Array<BotConfig<Context>> = [];
+    createTelegramChannel(baseConfig({ proxyUrl: "http://127.0.0.1:7890" }), {
+      startPolling: false,
+      createBot: (token, cfg) => {
+        seenConfigs.push(cfg);
+        return new Bot(token, {
+          ...cfg,
+          botInfo: { id: 1, is_bot: true, first_name: "B", username: "B", can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false } as never,
+        });
+      },
+    });
+    expect(typeof seenConfigs[0]?.client?.fetch).toBe("function");
+    expect((seenConfigs[0]?.client?.baseFetchConfig as Record<string, unknown> | undefined)?.agent).toBeUndefined();
+
+    createTelegramChannel(baseConfig({ proxyUrl: "socks5://127.0.0.1:1080" }), {
+      startPolling: false,
+      createBot: (token, cfg) => {
+        seenConfigs.push(cfg);
+        return new Bot(token, {
+          ...cfg,
+          botInfo: { id: 1, is_bot: true, first_name: "B", username: "B", can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false } as never,
+        });
+      },
+    });
+    expect(seenConfigs[1]?.client?.fetch).toBeUndefined();
+    expect((seenConfigs[1]?.client?.baseFetchConfig as Record<string, unknown> | undefined)?.agent).toBeDefined();
+
+    // createTelegramProxyFetch strips agent/compress and injects proxy
+    const origFetch = globalThis.fetch;
+    let capturedInit: Record<string, unknown> | undefined;
+    globalThis.fetch = (async (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      capturedInit = init as Record<string, unknown>;
+      return new Response(JSON.stringify({ ok: true, result: true }));
+    }) as typeof fetch;
+    try {
+      const proxyFetch = createTelegramProxyFetch("http://127.0.0.1:7890");
+      await proxyFetch("https://api.telegram.org/botx/getMe", {
+        method: "POST",
+        agent: {},
+        compress: true,
+      } as RequestInit);
+      expect(capturedInit?.proxy).toBe("http://127.0.0.1:7890");
+      expect(capturedInit?.agent).toBeUndefined();
+      expect(capturedInit?.compress).toBeUndefined();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  test("createTelegramProxyFetch bridges non-native AbortSignal polyfill cleanly on Bun (non-aborted and aborted)", async () => {
+    // Non-native EventTarget signal (mimics npm abort-controller shim.node.js where !(signal instanceof AbortSignal)).
+    class PolyfillAbortSignal extends EventTarget {
+      aborted = false;
+      reason: unknown = undefined;
+    }
+    class PolyfillAbortController {
+      readonly signal = new PolyfillAbortSignal();
+      abort(reason?: unknown): void {
+        if (this.signal.aborted) return;
+        this.signal.aborted = true;
+        this.signal.reason = reason ?? new Error("Aborted");
+        this.signal.dispatchEvent(new Event("abort"));
+      }
+    }
+
+    // 1. Real Bun.serve HTTP proxy + real globalThis.fetch with non-native signal does NOT throw TypeError.
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(JSON.stringify({ ok: true, result: { id: 1 } }), {
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    try {
+      const proxyFetch = createTelegramProxyFetch(`http://127.0.0.1:${server.port}`);
+      const extAc1 = new PolyfillAbortController();
+      expect(extAc1.signal instanceof AbortSignal).toBe(false);
+      // Confirm raw Bun Request rejects non-native signal while proxyFetch succeeds cleanly.
+      expect(() => new Request("http://example.test/", { signal: extAc1.signal as unknown as AbortSignal })).toThrow();
+
+      const res = await proxyFetch("http://example.test/bot/getMe", {
+        method: "GET",
+        signal: extAc1.signal as unknown as AbortSignal,
+      });
+      expect(res.ok).toBe(true);
+      expect(await res.json()).toEqual({ ok: true, result: { id: 1 } });
+
+      // 2. Pre-aborted external signal immediately aborts the bridged native signal.
+      const extAc2 = new PolyfillAbortController();
+      extAc2.abort("pre-aborted");
+      await expect(
+        proxyFetch("http://example.test/bot/getMe", {
+          method: "GET",
+          signal: extAc2.signal as unknown as AbortSignal,
+        }),
+      ).rejects.toThrow();
+
+      // 3. Aborting external signal mid-flight aborts the bridged native signal and cleans up on rejection.
+      const extAc3 = new PolyfillAbortController();
+      const origFetch = globalThis.fetch;
+      let bridgedSignal: AbortSignal | undefined;
+      globalThis.fetch = ((_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+        bridgedSignal = init?.signal as AbortSignal | undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          bridgedSignal?.addEventListener("abort", () => reject(new Error("aborted-in-flight")), { once: true });
+        });
+      }) as typeof fetch;
+      try {
+        const pending = proxyFetch("http://example.test/bot/getMe", {
+          method: "GET",
+          signal: extAc3.signal as unknown as AbortSignal,
+        });
+        expect(bridgedSignal instanceof AbortSignal).toBe(true);
+        expect(bridgedSignal?.aborted).toBe(false);
+        extAc3.abort();
+        expect(bridgedSignal?.aborted).toBe(true);
+        await expect(pending).rejects.toThrow("aborted-in-flight");
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("redacts telegramBotToken in photo download errors while preserving size-limit messages", async () => {
+    const errorLog = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // 1. Raw network/URL error containing BOT_TOKEN falls back to clean message without leaking token.
+      const { bot: bot1, calls: calls1 } = makeBotWithSpy();
+      const ch1 = createTelegramChannel(baseConfig(), {
+        bot: bot1,
+        startPolling: false,
+        downloadFile: async () => {
+          throw new Error(`request to https://api.telegram.org/file/bot${BOT_TOKEN}/photos/pic.png failed: ECONNREFUSED`);
+        },
+      });
+      await ch1.start(makeSession());
+      await bot1.handleUpdate({
+        update_id: updateSeq++,
+        message: {
+          message_id: updateSeq++,
+          date: 1700000000,
+          chat: { id: Number(OWNER_ID), type: "private" },
+          from: { id: Number(OWNER_ID), is_bot: false, first_name: "Owner" },
+          photo: [{ file_id: "f1", file_unique_id: "u1", width: 10, height: 10, file_size: 10 }],
+        },
+      } as never);
+      const sent1 = calls1.filter((c) => c.method === "sendMessage").at(-1)?.payload.text as string;
+      expect(sent1).toBe("图片下载失败，请检查网络或重试。");
+      expect(sent1).not.toContain(BOT_TOKEN);
+
+      // 2. Clean size-limit error message is preserved.
+      const { bot: bot2, calls: calls2 } = makeBotWithSpy();
+      const ch2 = createTelegramChannel(baseConfig(), {
+        bot: bot2,
+        startPolling: false,
+        downloadFile: async () => {
+          throw new Error("image exceeds 10485760 byte limit");
+        },
+      });
+      await ch2.start(makeSession());
+      await bot2.handleUpdate({
+        update_id: updateSeq++,
+        message: {
+          message_id: updateSeq++,
+          date: 1700000000,
+          chat: { id: Number(OWNER_ID), type: "private" },
+          from: { id: Number(OWNER_ID), is_bot: false, first_name: "Owner" },
+          photo: [{ file_id: "f2", file_unique_id: "u2", width: 10, height: 10, file_size: 10 }],
+        },
+      } as never);
+      const sent2 = calls2.filter((c) => c.method === "sendMessage").at(-1)?.payload.text as string;
+      expect(sent2).toBe("图片大小超过 10 MiB 限制，请压缩后再发送。");
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  test("serializes concurrent updateCard calls per messageId so callback tokens are not overwritten out of order", async () => {
+    const editOrder: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const { bot, calls } = makeBotWithSpy({
+      onCall: (method, payload) => {
+        if (method === "editMessageText") {
+          const text = String(payload.text ?? "");
+          editOrder.push(text.includes("first") ? "first" : "second");
+          if (text.includes("first")) {
+            return firstGate.then(() => ({ ok: true, result: true })) as never;
+          }
+        }
+        return undefined;
+      },
+    });
+    const cards = createCardBuilders();
+    const session = makeSession();
+    const channel = createTelegramChannel(baseConfig(), { bot, startPolling: false });
+    await channel.start(session);
+
+    const msgId = await channel.port.sendCard(OWNER_ID, cards.reply("init", "running", {
+      sessionId: "s1",
+      turnId: "t1",
+      live: true,
+    }));
+    const rawMsgId = Number(msgId.split(":").at(-1));
+
+    const p1 = channel.port.updateCard(msgId, cards.reply("first", "running", {
+      sessionId: "s1",
+      turnId: "t1",
+      live: true,
+    }));
+    const p2 = channel.port.updateCard(msgId, cards.reply("second", "running", {
+      sessionId: "s1",
+      turnId: "t2",
+      live: true,
+    }));
+
+    // Even after a microtask tick, second update must wait for first to complete.
+    await new Promise((r) => setTimeout(r, 10));
+    expect(editOrder).toEqual(["first"]);
+
+    releaseFirst();
+    await Promise.all([p1, p2]);
+    expect(editOrder).toEqual(["first", "second"]);
+
+    const edits = calls.filter((c) => c.method === "editMessageText");
+    const firstBtn = (edits[0]!.payload.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> })
+      .inline_keyboard.flat()[0]!.callback_data;
+    const secondBtn = (edits[1]!.payload.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> })
+      .inline_keyboard.flat()[0]!.callback_data;
+
+    // First update's token must be expired; second update's token must be active.
+    await bot.handleUpdate(callbackUpdate(firstBtn, rawMsgId) as never);
+    expect(session.handleCardAction).not.toHaveBeenCalled();
+
+    await bot.handleUpdate(callbackUpdate(secondBtn, rawMsgId) as never);
+    expect(session.handleCardAction).toHaveBeenCalledTimes(1);
+    expect(session.handleCardAction).toHaveBeenCalledWith(expect.objectContaining({
+      action: expect.objectContaining({ turnId: "t2" }),
+    }));
+  });
+
+  test("startTelegramBridge calls session.startup() before channel.start() and rolls back on failure", async () => {
+    const events: string[] = [];
+    const rpcClose = mock(() => {
+      events.push("rpc.close");
+    });
+    const makeRpc = (failInit = false): RpcClient => ({
+      call: mock(async (method: string) => {
+        events.push(`rpc.call:${method}`);
+        if (method === "initialize" && failInit) {
+          throw new Error("init failed");
+        }
+        return { protocol: 1, server_version: "0.0.0" } as never;
+      }),
+      subscribe: mock(async (method: string) => {
+        events.push(`rpc.subscribe:${method}`);
+        return {
+          id: "sub-1",
+          unsubscribe: mock(async () => {
+            events.push("rpc.unsubscribe");
+          }),
+        };
+      }),
+      onDisconnect: mock(() => undefined),
+      close: rpcClose,
+    });
+    const store: Store = {
+      load: mock(async () => emptyState()),
+      save: mock(async () => undefined),
+    };
+
+    // 1. Normal startup order: rpc initialize + events/watch BEFORE channel.start(), then shutdown closes all.
+    const channel1: ChannelAdapter = {
+      port: {
+        sendText: mock().mockResolvedValue(undefined),
+        sendCard: mock().mockResolvedValue("1:1"),
+        updateCard: mock().mockResolvedValue(undefined),
+      },
+      start: mock(async () => {
+        events.push("channel.start");
+      }),
+      stop: mock(async () => {
+        events.push("channel.stop");
+      }),
+    };
+    const stop = await startTelegramBridge(baseConfig(), {
+      rpc: makeRpc(false),
+      channel: channel1,
+      store,
+    });
+    const watchIdx = events.indexOf("rpc.subscribe:events/watch");
+    const startIdx = events.indexOf("channel.start");
+    expect(watchIdx).toBeGreaterThan(-1);
+    expect(startIdx).toBeGreaterThan(watchIdx);
+    await stop();
+    expect(events).toContain("channel.stop");
+    expect(events).toContain("rpc.close");
+
+    // 2. Rollback when session.startup() fails before channel.start().
+    events.length = 0;
+    const channel2: ChannelAdapter = {
+      port: channel1.port,
+      start: mock(async () => {
+        events.push("channel.start");
+      }),
+      stop: mock(async () => {
+        events.push("channel.stop");
+      }),
+    };
+    await expect(
+      startTelegramBridge(baseConfig(), { rpc: makeRpc(true), channel: channel2, store }),
+    ).rejects.toThrow("init failed");
+    expect(events).not.toContain("channel.start");
+    expect(events).not.toContain("channel.stop");
+    expect(events).toContain("rpc.close");
+
+    // 3. Rollback when channel.start() fails after session.startup().
+    events.length = 0;
+    const channel3: ChannelAdapter = {
+      port: channel1.port,
+      start: mock(async () => {
+        events.push("channel.start");
+        throw new Error("telegram start failed");
+      }),
+      stop: mock(async () => {
+        events.push("channel.stop");
+      }),
+    };
+    await expect(
+      startTelegramBridge(baseConfig(), { rpc: makeRpc(false), channel: channel3, store }),
+    ).rejects.toThrow("telegram start failed");
+    expect(events).toContain("channel.stop");
+    expect(events).toContain("rpc.unsubscribe");
+    expect(events).toContain("rpc.close");
   });
 });

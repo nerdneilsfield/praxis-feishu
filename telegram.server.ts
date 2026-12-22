@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { daemonSocketPath, defaultDaemonSocket, type CliArgs } from "./index.server";
 import { createCardBuilders } from "./server/cards";
-import type { CardBuilders, ChannelAdapter, Store, TelegramBridgeConfig } from "./server/contracts";
+import type { CardBuilders, ChannelAdapter, SessionController, Store, TelegramBridgeConfig } from "./server/contracts";
 import { openPraxisLink } from "./server/herdr";
 import { idHint, logError, logInfo, setLogPrefix } from "./server/log";
 import type { RpcClient } from "./server/rpc";
@@ -70,29 +70,41 @@ export async function startTelegramBridge(
     ? undefined
     : () => openPraxisLink({ socketPath: config.socketPath, remote: config.remote });
   const rpc = parts.rpc ?? await openRpc!();
-  const cards = parts.cards ?? createCardBuilders();
-  const session = await createSession({
-    ownerOpenId: config.ownerUserId,
-    channel: "telegram",
-    clientName: "praxis-telegram",
-    store: parts.store,
-    rpc,
-    feishu: parts.channel.port,
-    cards,
-    version: CLI_VERSION,
-    ...(openRpc ? { reconnect: openRpc } : {}),
-  });
-  await parts.channel.start(session);
-  await session.startup();
-  logInfo("startup.ready", { remote: config.remote });
+  let session: SessionController | undefined;
+  let channelStarted = false;
   let stopped = false;
-  return async () => {
+  const stopAll = async (): Promise<void> => {
     if (stopped) return;
     stopped = true;
     logInfo("shutdown.started");
-    await Promise.allSettled([parts.channel.stop(), session.close()]);
+    await Promise.allSettled([
+      ...(channelStarted ? [parts.channel.stop()] : []),
+      ...(session ? [session.close()] : []),
+    ]);
     rpc.close();
   };
+  try {
+    const cards = parts.cards ?? createCardBuilders();
+    session = await createSession({
+      ownerOpenId: config.ownerUserId,
+      channel: "telegram",
+      clientName: "praxis-telegram",
+      store: parts.store,
+      rpc,
+      feishu: parts.channel.port,
+      cards,
+      version: CLI_VERSION,
+      ...(openRpc ? { reconnect: openRpc } : {}),
+    });
+    await session.startup();
+    channelStarted = true;
+    await parts.channel.start(session);
+    logInfo("startup.ready", { remote: config.remote });
+    return stopAll;
+  } catch (err) {
+    await stopAll().catch(() => undefined);
+    throw err;
+  }
 }
 
 async function main(): Promise<void> {
@@ -105,31 +117,74 @@ async function main(): Promise<void> {
     stateFile: config.stateFile,
     remote: config.remote,
   });
-  const shutdown = await startTelegramBridge(config, {
-    channel: createTelegramChannel(config),
-    store: createFileStore(config.stateFile),
-  });
-  let stopping = false;
-  const stop = (signal: NodeJS.Signals): void => {
-    if (stopping) {
-      logInfo("shutdown.forced", { signal });
-      process.exit(1);
+  let shutdownFn: (() => Promise<void>) | null = null;
+  let startPromise: Promise<() => Promise<void>> | null = null;
+  let stopPromise: Promise<void> | null = null;
+  let signalStopSeen = false;
+  let channel!: ChannelAdapter;
+
+  const beginShutdown = (reason: string, exitCode: number): void => {
+    if (stopPromise) {
+      if (reason.startsWith("signal:")) {
+        if (signalStopSeen) {
+          logInfo("shutdown.forced", { reason });
+          process.exit(1);
+        }
+        signalStopSeen = true;
+      }
+      return;
     }
-    stopping = true;
-    logInfo("shutdown.signal", { signal });
+    if (reason.startsWith("signal:")) signalStopSeen = true;
+    process.exitCode = exitCode;
+    logInfo("shutdown.signal", { reason });
     const deadline = setTimeout(() => {
       logInfo("shutdown.timed_out");
       process.exit(1);
     }, SHUTDOWN_GRACE_MS);
-    shutdown()
+    const run = async (): Promise<void> => {
+      if (shutdownFn) {
+        await shutdownFn();
+      } else if (startPromise) {
+        const resolved = await startPromise.catch(() => null);
+        if (resolved) await resolved();
+      } else {
+        await channel.stop();
+      }
+    };
+    stopPromise = run()
       .catch((err: unknown) => logError("shutdown.failed", err, {}, [config.telegramBotToken]))
       .finally(() => {
         clearTimeout(deadline);
-        process.exit(0);
+        process.exit(exitCode);
       });
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+
+  const onSigInt = (): void => beginShutdown("signal:SIGINT", 0);
+  const onSigTerm = (): void => beginShutdown("signal:SIGTERM", 0);
+  process.on("SIGINT", onSigInt);
+  process.on("SIGTERM", onSigTerm);
+
+  channel = createTelegramChannel(config, {
+    onFatalError: () => beginShutdown("fatal_polling_error", 1),
+  });
+  startPromise = startTelegramBridge(config, {
+    channel,
+    store: createFileStore(config.stateFile),
+  });
+  try {
+    shutdownFn = await startPromise;
+  } catch (err) {
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
+    if (stopPromise) {
+      await stopPromise;
+      return;
+    }
+    throw err;
+  }
+  if (stopPromise) {
+    await stopPromise;
+  }
 }
 
 export function telegramCliUsage(): string {

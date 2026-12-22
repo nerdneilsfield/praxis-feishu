@@ -75,6 +75,56 @@ describe("renderMarkdownToTelegramHtml", () => {
     expect(html).toContain("<pre><code>| not | a_table |\n| --- | --- |</code></pre>");
     assertBalancedHtmlTags(html);
   });
+
+  test("handles CommonMark fenced code blocks: empty, tilde, longer close, and inline triple backticks", () => {
+    const input = [
+      "Empty:",
+      "```",
+      "```",
+      "",
+      "  ~~~py",
+      "x = 1",
+      "  ~~~~  ",
+      "",
+      "Inline ```foo``` should not open a multiline fence",
+      "Next **bold** line",
+    ].join("\n");
+    const html = renderMarkdownToTelegramHtml(input);
+    expect(html).toContain("<pre><code></code></pre>");
+    expect(html).toContain("<pre><code>x = 1</code></pre>");
+    expect(html).toContain("Next <b>bold</b> line");
+    assertBalancedHtmlTags(html);
+  });
+
+  test("does not split table cells on pipes inside inline code spans or escaped pipes", () => {
+    const input = [
+      "| Expr | Note |",
+      "| --- | --- |",
+      "| `a | b` | escaped \\| ok |",
+      "| 👍🏽 | ok |",
+    ].join("\n");
+    const html = renderMarkdownToTelegramHtml(input);
+    expect(html).toContain("`a | b`");
+    expect(html).toContain("escaped | ok");
+    assertBalancedHtmlTags(html);
+  });
+
+  test("renders headings with multiple bold spans without leaving middle text unbolded", () => {
+    const single = renderMarkdownToTelegramHtml("# **OnlyBold**");
+    expect(single).toBe("<b>OnlyBold</b>");
+    const multi = renderMarkdownToTelegramHtml("# **A** and **B**");
+    expect(multi).toBe("<b><b>A</b> and <b>B</b></b>");
+    assertBalancedHtmlTags(multi);
+  });
+
+  test("renders nested inline code inside Markdown links without leaking placeholder NUL bytes", () => {
+    const html = renderMarkdownToTelegramHtml("Call [`fetch`](https://example.com) and [`a < b`](https://example.com/q)");
+    expect(html).toBe(
+      'Call <a href="https://example.com"><code>fetch</code></a> and <a href="https://example.com/q"><code>a &lt; b</code></a>',
+    );
+    expect(html).not.toContain("\0");
+    assertBalancedHtmlTags(html);
+  });
 });
 
 describe("truncateTelegramHtml", () => {
@@ -125,6 +175,26 @@ describe("renderCardForTelegram", () => {
     expect(rendered.html).toContain("<pre>");
     expect(rendered.html).toContain("latency");
     expect(rendered.html).toContain("42ms");
+    assertBalancedHtmlTags(rendered.html);
+  });
+
+  test("renders quotes inside collapsible_panel without nested <blockquote>", () => {
+    const card = {
+      schema: "2.0",
+      body: {
+        elements: [
+          {
+            tag: "collapsible_panel",
+            header: { title: { tag: "plain_text", content: "思考" } },
+            elements: [{ tag: "markdown", content: "> first **quote**\n> second\n\nnormal" }],
+          },
+        ],
+      },
+    };
+    const rendered = renderCardForTelegram(card, () => "c:1");
+    expect(rendered.html).toStartWith("<blockquote expandable>");
+    expect(rendered.html.slice("<blockquote expandable>".length)).not.toContain("<blockquote>");
+    expect(rendered.html).toContain("┃ first <b>quote</b>\n┃ second");
     assertBalancedHtmlTags(rendered.html);
   });
 

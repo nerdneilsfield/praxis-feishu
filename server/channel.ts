@@ -5,6 +5,7 @@ import type {
 } from "@larksuite/channel";
 import { z } from "zod";
 import { idHint, logError, logInfo, withMessageLog } from "./log.js";
+import { sanitizeFeishuCard } from "./markdown-split.js";
 import type {
   BridgeConfig,
   CardResponse,
@@ -18,7 +19,44 @@ import type { ImageInput } from "./rpc-types.js";
 
 // 飞书 3 秒卡片回调硬限制：2.5 秒内 session 未返回则先回 loading，后台继续。
 const CARD_ACTION_TIMEOUT_MS = 2500;
+const UPDATE_CARD_MIN_INTERVAL_MS = 220;
+const RATE_LIMIT_BACKOFF_MS = [300, 800] as const;
 const IMAGE_ONLY_TEXT = "请看这张图片。";
+
+function isRateLimitError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === "object" && !seen.has(cur)) {
+    seen.add(cur);
+    const obj = cur as {
+      code?: unknown;
+      message?: unknown;
+      response?: { status?: unknown; data?: { code?: unknown; msg?: unknown } };
+      cause?: unknown;
+    };
+    const status = obj.response?.status;
+    const dataCode = obj.response?.data?.code;
+    if (
+      obj.code === "format_error" ||
+      status === 400 ||
+      dataCode === 230099 ||
+      dataCode === 11310 ||
+      dataCode === 230001 ||
+      dataCode === 230002 ||
+      dataCode === 230020 ||
+      dataCode === "230099" ||
+      dataCode === "11310"
+    ) {
+      return false;
+    }
+    if (obj.code === "rate_limited" || status === 429) return true;
+    if (dataCode === 11232 || dataCode === 99991400 || dataCode === "11232" || dataCode === "99991400") return true;
+    const msg = `${typeof obj.message === "string" ? obj.message : ""} ${typeof obj.response?.data?.msg === "string" ? obj.response.data.msg : ""}`;
+    if (/\b429\b|rate[_ -]?limit|frequency limit|too many requests/i.test(msg)) return true;
+    cur = obj.cause;
+  }
+  return false;
+}
 
 const LOADING_RESPONSE: CardResponse = { toast: { type: "loading", content: "正在处理…" } };
 const INVALID_RESPONSE: CardResponse = {
@@ -98,11 +136,18 @@ const cardActionSchema = z.discriminatedUnion("action", [
 export function createFeishuChannel(
   config: Pick<BridgeConfig, "feishuAppId" | "feishuAppSecret" | "feishuDomain" | "ownerOpenId">,
 ): FeishuChannel {
-  const { ownerOpenId } = config;
+  const ownerOpenId = config.ownerOpenId.trim();
+  if (!ownerOpenId) {
+    throw new Error("ownerOpenId must be a non-empty Feishu open_id");
+  }
+  const hasProxyEnv = Boolean(
+    process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy,
+  );
   const channel = createLarkChannel({
     appId: config.feishuAppId,
     appSecret: config.feishuAppSecret,
     ...(config.feishuDomain ? { domain: config.feishuDomain } : {}),
+    ...(hasProxyEnv ? { respectProxyEnv: true } : {}),
     transport: "websocket",
     policy: { dmMode: "allowlist", dmAllowlist: [ownerOpenId] },
     // 显式声明队列行为：不依赖 SDK 默认值。
@@ -114,6 +159,8 @@ export function createFeishuChannel(
     // 不设上限时，一个卡住的飞书 API 会永久挂住私聊：SDK 文档明写 Unset = no timeout。
     httpTimeoutMs: 20_000,
   });
+
+  const updateState = new Map<string, { chain: Promise<void>; lastAt: number; inFlight: number }>();
 
   const port: FeishuPort = {
     async sendFile(chatId, fileName, source) {
@@ -133,8 +180,9 @@ export function createFeishuChannel(
     async sendCard(chatId, card) {
       const started = Date.now();
       logInfo("feishu.send.started", { kind: "card", chatId: idHint(chatId) });
+      const safeCard = sanitizeFeishuCard(card);
       try {
-        const result = await channel.send(chatId, { card });
+        const result = await channel.send(chatId, { card: safeCard });
         logInfo("feishu.send.succeeded", { kind: "card", chatId: idHint(chatId), messageId: result.messageId, elapsedMs: Date.now() - started });
         return result.messageId;
       } catch (err) {
@@ -142,16 +190,57 @@ export function createFeishuChannel(
         throw err;
       }
     },
-    async updateCard(messageId, card) {
-      const started = Date.now();
-      logInfo("feishu.card.update.started", { messageId });
-      try {
-        await channel.updateCard(messageId, card);
-        logInfo("feishu.card.update.succeeded", { messageId, elapsedMs: Date.now() - started });
-      } catch (err) {
-        logError("feishu.card.update.failed", err, { messageId, elapsedMs: Date.now() - started }, [config.feishuAppSecret]);
-        throw err;
+    updateCard(messageId, card) {
+      const safeCard = sanitizeFeishuCard(card);
+      let entry = updateState.get(messageId);
+      if (entry) {
+        updateState.delete(messageId);
+        updateState.set(messageId, entry);
+        entry.inFlight += 1;
+      } else {
+        entry = { chain: Promise.resolve(), lastAt: 0, inFlight: 1 };
+        updateState.set(messageId, entry);
+        if (updateState.size > 500) {
+          for (const [k, v] of updateState) {
+            if (updateState.size <= 500) break;
+            if (v.inFlight === 0) updateState.delete(k);
+          }
+        }
       }
+      const current = entry;
+      const run = current.chain.then(async () => {
+        const started = Date.now();
+        logInfo("feishu.card.update.started", { messageId });
+        try {
+          const elapsed = Date.now() - current.lastAt;
+          if (current.lastAt > 0 && elapsed < UPDATE_CARD_MIN_INTERVAL_MS) {
+            await new Promise<void>((r) => setTimeout(r, UPDATE_CARD_MIN_INTERVAL_MS - elapsed));
+          }
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              await channel.updateCard(messageId, safeCard);
+              current.lastAt = Date.now();
+              break;
+            } catch (err) {
+              current.lastAt = Date.now();
+              const backoff = RATE_LIMIT_BACKOFF_MS[attempt];
+              if (backoff !== undefined && isRateLimitError(err)) {
+                await new Promise<void>((r) => setTimeout(r, backoff));
+                continue;
+              }
+              throw err;
+            }
+          }
+          logInfo("feishu.card.update.succeeded", { messageId, elapsedMs: Date.now() - started });
+        } catch (err) {
+          logError("feishu.card.update.failed", err, { messageId, elapsedMs: Date.now() - started }, [config.feishuAppSecret]);
+          throw err;
+        } finally {
+          current.inFlight -= 1;
+        }
+      });
+      current.chain = run.then(() => undefined, () => undefined);
+      return run;
     },
   };
 
@@ -218,7 +307,7 @@ export function createFeishuChannel(
   function raceWithLoading(pending: Promise<CardResponse>, messageId: string, chatId: string): Promise<CardResponse> {
     // safe 永不 reject：session 抛错记为失败 toast；超时后后台继续，不取消。
     const safe = pending.then(
-      (res) => res,
+      (res) => (res.card ? { ...res, card: { ...res.card, data: sanitizeFeishuCard(res.card.data) } } : res),
       (err: unknown) => {
         logError("feishu.card.action.failed", err, { messageId });
         return FAILED_RESPONSE;
@@ -234,8 +323,18 @@ export function createFeishuChannel(
         void safe.then(async ({ card, toast }) => {
           if (latest.get(messageId) !== safe) return;
           latest.delete(messageId);
-          if (card) await port.updateCard(messageId, card.data);
-          else if (toast.type === "error" || toast.type === "warning") await port.sendText(chatId, toast.content);
+          if (card) {
+            try {
+              await port.updateCard(messageId, card.data);
+            } catch (err) {
+              logError("feishu.card.deferred.failed", err, { messageId });
+              await port.sendText(chatId, "操作已完成，但更新卡片失败，请发送 /status 或刷新重试。").catch(() => undefined);
+            }
+            return;
+          }
+          if (toast?.content && toast.type !== "loading") {
+            await port.sendText(chatId, toast.content);
+          }
         }).catch((err: unknown) => logError("feishu.card.deferred.failed", err, { messageId }));
       }, CARD_ACTION_TIMEOUT_MS);
     });

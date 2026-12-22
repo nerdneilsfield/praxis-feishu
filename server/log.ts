@@ -12,24 +12,78 @@ export function withMessageLog<T>(messageId: string, run: () => T): T {
   return messageContext.run(messageId, run);
 }
 
+const SECRET_ENV_KEYS = [
+  "PRAXIS_FEISHU_APP_SECRET",
+  "PRAXIS_TELEGRAM_BOT_TOKEN",
+] as const;
+
+const PROXY_ENV_KEYS = [
+  "HTTPS_PROXY",
+  "https_proxy",
+  "HTTP_PROXY",
+  "http_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "PRAXIS_TELEGRAM_PROXY",
+  "praxis_telegram_proxy",
+] as const;
+
+function collectSecretValues(sensitive: readonly string[]): string[] {
+  const secrets = new Set<string>();
+  const add = (raw: string | undefined): void => {
+    const trimmed = raw?.trim();
+    if (!trimmed || trimmed.length < 2) return;
+    secrets.add(raw!);
+    secrets.add(trimmed);
+  };
+
+  for (const key of SECRET_ENV_KEYS) {
+    add(process.env[key]);
+  }
+  for (const key of PROXY_ENV_KEYS) {
+    const raw = process.env[key]?.trim();
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.username || parsed.password) {
+        add(raw);
+        if (parsed.password) {
+          add(`${parsed.username}:${parsed.password}`);
+          try {
+            add(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`);
+          } catch {
+            // Ignore malformed percent-encoding.
+          }
+        }
+      }
+    } catch {
+      if (/[^/\s@]+:[^/\s@]+@/.test(raw)) add(raw);
+    }
+  }
+  for (const value of sensitive) {
+    add(value);
+  }
+  return [...secrets];
+}
+
 // 只输出诊断字段，不序列化 SDK/Axios 对象（其中可能含请求正文、请求头和凭证）。
 function redact(text: string, sensitive: readonly string[] = []): string {
-  for (const value of [process.env.PRAXIS_FEISHU_APP_SECRET, process.env.PRAXIS_TELEGRAM_BOT_TOKEN, ...sensitive]) {
-    if (value) text = text.split(value).join("[redacted]");
+  for (const value of collectSecretValues(sensitive)) {
+    text = text.split(value).join("[redacted]");
   }
   return text
     .replace(/\/bot\d+:[^/\s"'<>]+/g, "/bot[redacted]")
-    .replace(/(?:https?|wss?):\/\/[^\s"<>]+/gi, (url) => {
+    .replace(/(?:https?|wss?|socks(?:4a?|5h?)):\/\/[^\s"'<>]+/gi, (url) => {
       try {
         const parsed = new URL(url);
-        return `${parsed.origin}${parsed.pathname}`;
+        return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
       } catch {
         return "[redacted-url]";
       }
     })
     .replace(/\/bot\d+:[^/\s"'<>]+/g, "/bot[redacted]")
     .replace(/(Bearer\s+)\S+/gi, "$1[redacted]")
-    .replace(/((?:app_secret|access_token|refresh_token|authToken|auth_token|password)["']?\s*[:=]\s*["']?)[^\s,"'}]+/gi, "$1[redacted]")
+    .replace(/((?:app_secret|bot_token|api_key|secret|access_token|refresh_token|authToken|auth_token|password)["']?\s*[:=]\s*["']?)[^\s,"'}]+/gi, "$1[redacted]")
     .slice(0, 1500);
 }
 

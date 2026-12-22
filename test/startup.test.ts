@@ -126,4 +126,64 @@ describe("startBridge", () => {
     await stop();
     expect(calls).toContain("close");
   });
+
+  test("SIGINT during pending startup waits for startBridge and calls shutdown before exiting", async () => {
+    stubEnv();
+    let resolveInit!: (value: unknown) => void;
+    let initStarted!: () => void;
+    const initReady = new Promise<void>((resolve) => {
+      initStarted = resolve;
+    });
+    let channelStopped = false;
+    let rpcClosed = false;
+    const rpc: RpcClient = {
+      async call<T>(method: string): Promise<T> {
+        if (method === "initialize") {
+          initStarted();
+          return (await new Promise<unknown>((resolve) => {
+            resolveInit = resolve;
+          })) as T;
+        }
+        return {} as T;
+      },
+      async subscribe() {
+        return { id: "1", async unsubscribe() {} };
+      },
+      close() {
+        rpcClosed = true;
+      },
+    };
+    const channel: FeishuChannel = {
+      port: { async sendText() {}, async sendCard() { return "om"; }, async updateCard() {} },
+      async start() {},
+      async stop() {
+        channelStopped = true;
+      },
+    };
+    const store: Store = { async load() { return emptyState(); }, async save() {} };
+
+    const exitCodes: Array<number | undefined> = [];
+    const exitSpy = spyOn(process, "exit").mockImplementation(((code?: number) => {
+      exitCodes.push(code);
+      return undefined as never;
+    }) as never);
+
+    try {
+      const cliPromise = runCli([], { rpc, channel, store });
+      await initReady;
+      process.emit("SIGINT");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(exitCodes).toEqual([]);
+      expect(rpcClosed).toBe(false);
+
+      resolveInit({ protocol: 1, version: "t", build: "b", build_match: true, pid: 1 });
+      const code = await cliPromise;
+      expect(code).toBe(0);
+      expect(channelStopped).toBe(true);
+      expect(rpcClosed).toBe(true);
+      expect(exitCodes).toEqual([0]);
+    } finally {
+      exitSpy.mockRestore();
+    }
+  });
 });

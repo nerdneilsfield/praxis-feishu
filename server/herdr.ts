@@ -19,7 +19,7 @@ export interface PraxisLinkTarget {
 
 export function openPraxisLink(target: PraxisLinkTarget): Promise<RpcClient> {
   if (target.remote) return openSsh(target.remote);
-  if (!target.socketPath) return Promise.reject(new Error("praxis-feishu: missing daemon socket"));
+  if (!target.socketPath) return Promise.reject(new Error("praxis-bridge: missing daemon socket"));
   return openSocket(target.socketPath);
 }
 
@@ -44,7 +44,7 @@ function openSsh(host: string): Promise<RpcClient> {
   });
   if (!child.stdin || !child.stdout) {
     child.kill();
-    return Promise.reject(new Error("praxis-feishu: ssh stdio was not piped"));
+    return Promise.reject(new Error("praxis-bridge: ssh stdio was not piped"));
   }
   const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
   child.once("error", (err) => stream.destroy(err));

@@ -65,9 +65,21 @@ export function resolveBridgeRoute(
   return { kind: "unknown", subcommand: first ?? "" };
 }
 
+export function resolveInvokedName(
+  argv1: string | undefined = "",
+  execPath: string | undefined = "",
+): string {
+  // Compiled Bun binaries pass a virtual `/$bunfs/...` path in `process.argv[1]`;
+  // fall back to `process.execPath` so symlink/binary name routing works.
+  const raw = argv1 && !/^\/?\$bunfs\//.test(argv1) && !argv1.includes("/$bunfs/")
+    ? argv1
+    : execPath || "";
+  return basename(raw);
+}
+
 export async function runBridgeCli(
   argv: readonly string[] = process.argv.slice(2),
-  invokedName = basename(process.argv[1] || process.execPath || ""),
+  invokedName = resolveInvokedName(process.argv[1], process.execPath),
 ): Promise<number> {
   const route = resolveBridgeRoute(argv, invokedName);
   if (route.kind === "feishu") return runCli(route.args);

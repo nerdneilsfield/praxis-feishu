@@ -165,6 +165,17 @@ const BEHAVIORS: Array<{ label: string; value: BusyBehavior }> = [
 const MODEL_PAGE_SIZE = 10;
 const SESSION_PAGE_SIZE = 6;
 const HISTORY_PAGE_SIZE = 10;
+const MAX_CACHED_ENTRIES = 500;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize = MAX_CACHED_ENTRIES): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
 
 type WatchEvent = Extract<WatchNotification, { type: "event" }>;
 
@@ -193,13 +204,32 @@ interface DecisionCard {
 
 export async function createSession(deps: SessionDeps): Promise<SessionController> {
   const origin: Origin = { channel: deps.channel ?? "feishu", user: deps.ownerOpenId };
+  const channelLabel = origin.channel === "telegram" ? "Telegram" : origin.channel === "feishu" ? "飞书" : "当前通道";
   let state = await deps.store.load();
   state.watched ??= {};
   const turns = deps.turns ?? createTurnCards({ feishu: deps.feishu, cards: deps.cards, live: state.liveRefresh });
-  const bySession = new Map<string, string>();
-  for (const [chatId, binding] of Object.entries(state.sessions)) {
-    if (binding.session_id) bySession.set(binding.session_id, chatId);
-  }
+  const bySession = new Map<string, Set<string>>();
+  const addSessionChat = (sessionId: string, chatId: string): void => {
+    let chats = bySession.get(sessionId);
+    if (!chats) {
+      chats = new Set<string>();
+      bySession.set(sessionId, chats);
+    }
+    chats.add(chatId);
+  };
+  const removeSessionChat = (sessionId: string, chatId: string): void => {
+    const chats = bySession.get(sessionId);
+    if (!chats) return;
+    chats.delete(chatId);
+    if (chats.size === 0) bySession.delete(sessionId);
+  };
+  const rebuildBySession = (): void => {
+    bySession.clear();
+    for (const [chatId, binding] of Object.entries(state.sessions)) {
+      if (binding.session_id) addSessionChat(binding.session_id, chatId);
+    }
+  };
+  rebuildBySession();
 
   const busy = new Map<string, string>();
   const panelMessages = new Map<string, string>();
@@ -218,6 +248,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   let connected = true;
   let closing = false;
   let reconnecting = false;
+  let reconnectGen = 0;
   let cursorBlocked = false;
   let deferredCursor = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -256,12 +287,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const rememberSession = (sessionId: string, name?: string | null, title?: string | null): void => {
     const named = name?.trim();
     if (named) {
-      sessionNames.set(sessionId, named);
+      setBounded(sessionNames, sessionId, named);
       return;
     }
     const titled = title?.trim();
     if (titled && !sessionNames.has(sessionId)) {
-      sessionNames.set(sessionId, titled);
+      setBounded(sessionNames, sessionId, titled);
     }
   };
 
@@ -274,7 +305,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const chatsForSession = (sessionId: string): string[] => {
     const out: string[] = [];
     const bound = bySession.get(sessionId);
-    if (bound) out.push(bound);
+    if (bound) {
+      for (const chatId of bound) out.push(chatId);
+    }
     for (const [chatId, ids] of Object.entries(state.watched)) {
       if (ids.includes(sessionId) && !out.includes(chatId)) out.push(chatId);
     }
@@ -298,19 +331,21 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     else state.watched[chatId] = next;
     await persist();
     if (!on && state.sessions[chatId]?.session_id !== sessionId) {
-      bySession.delete(sessionId);
+      if (!busy.has(sessionId)) removeSessionChat(sessionId, chatId);
       if (!chatsForSession(sessionId).length) unfollow(sessionId);
     }
   };
+
+  const clearBinding = (chatId: string, workspace: string): Promise<void> => setBinding(chatId, workspace, null);
 
   const setBinding = (chatId: string, workspace: string, sessionId: string | null): Promise<void> => {
     const prev = state.sessions[chatId];
     // 切换输入目标后，已打开的运行卡继续接收这一轮的事件，定稿时再解绑。
     if (prev?.session_id && prev.session_id !== sessionId && !busy.has(prev.session_id)) {
-      bySession.delete(prev.session_id);
+      removeSessionChat(prev.session_id, chatId);
     }
     state.sessions[chatId] = { workspace, session_id: sessionId };
-    if (sessionId) bySession.set(sessionId, chatId);
+    if (sessionId) addSessionChat(sessionId, chatId);
     if (prev?.session_id && prev.session_id !== sessionId && chatsForSession(prev.session_id).length === 0) {
       unfollow(prev.session_id);
     }
@@ -1358,7 +1393,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     try {
       text = new TextDecoder("utf-8", { fatal: true }).decode(buf);
     } catch {
-      throw new Error("该文件不是 UTF-8 文本，暂不支持在飞书预览。");
+      throw new Error(`该文件不是 UTF-8 文本，暂不支持在${channelLabel}预览。`);
     }
     const clean = text.startsWith("\uFEFF") ? text.slice(1) : text;
     if (clean.length === 0) return [];
@@ -1589,7 +1624,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       diff: payloadString(payload, "diff"),
       questions,
     }));
-    decisions.set(key, { sessionId, turnId, messageId, kind, questions });
+    setBounded(decisions, key, { sessionId, turnId, messageId, kind, questions });
   };
 
   const syncPendingDecisions = async (chatId: string, sessionId: string): Promise<void> => {
@@ -1630,11 +1665,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (!trackedIds.has(s.session_id)) continue;
       const targetChat = chatsForSession(s.session_id)[0];
       if (!targetChat) continue;
-      if (s.state === "running" && s.turn_id) {
-        await openTurn(targetChat, s.session_id, s.turn_id);
-      }
-      if (s.waiting) {
-        await syncPendingDecisions(targetChat, s.session_id);
+      try {
+        if (s.state === "running" && s.turn_id) {
+          await openTurn(targetChat, s.session_id, s.turn_id);
+        }
+        if (s.waiting) {
+          await syncPendingDecisions(targetChat, s.session_id);
+        }
+      } catch (err) {
+        logError("session.reconcile.session_failed", err, { sessionId: s.session_id });
       }
     }
   };
@@ -1649,7 +1688,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       const messageId = panelMessages.get(key);
       const card = deps.cards.panel(panel);
       if (messageId) await deps.feishu.updateCard(messageId, card);
-      else panelMessages.set(key, await deps.feishu.sendCard(primaryChatId, card));
+      else setBounded(panelMessages, key, await deps.feishu.sendCard(primaryChatId, card));
       return;
     }
     if (note.kind === "session_notice") {
@@ -1674,7 +1713,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         label: sessionLabel(sessionId),
       });
       if (!busy.has(sessionId)) {
-        if (state.sessions[primaryChatId]?.session_id !== sessionId) bySession.delete(sessionId);
+        for (const chatId of [...(bySession.get(sessionId) ?? [])]) {
+          if (state.sessions[chatId]?.session_id !== sessionId) removeSessionChat(sessionId, chatId);
+        }
         unfollow(sessionId);
       }
       return;
@@ -1813,10 +1854,14 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return run;
   };
 
-  const lock = (chatId: string, job: () => Promise<void>): Promise<void> => {
+  const lock = <T>(chatId: string, job: () => Promise<T>): Promise<T> => {
     const prev = chatChain.get(chatId) ?? Promise.resolve();
     const run = prev.then(job, job);
-    chatChain.set(chatId, run.then(() => undefined, () => undefined));
+    const tail = run.then(() => undefined, () => undefined);
+    chatChain.set(chatId, tail);
+    void tail.then(() => {
+      if (chatChain.get(chatId) === tail) chatChain.delete(chatId);
+    });
     return run;
   };
 
@@ -1893,7 +1938,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         ...(images && images.length > 0 ? { images } : {}),
       };
       const result = await rpc.call<TurnStartResult>("turn/start", params);
-      void setBinding(chatId, workspace, result.session_id);
+      await setBinding(chatId, workspace, result.session_id);
       await takeEarly(chatId, result.session_id);
       if (result.duplicate) return;
       await openTurn(chatId, result.session_id, result.turn_id);
@@ -1990,7 +2035,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           const archivedName = sessionNames.get(sessionId) ?? null;
           lastArchivedByChat.set(incoming.chatId, { workspace: binding.workspace, sessionId });
           const ref = rememberArchiveRef({ chatId: incoming.chatId, workspace: binding.workspace, sessionId });
-          await setBinding(incoming.chatId, binding.workspace, null);
+          await clearBinding(incoming.chatId, binding.workspace);
           await deps.feishu.sendCard(incoming.chatId, sessionArchivedCard({
             ref,
             sessionId,
@@ -2663,7 +2708,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           text: JSON.stringify({ panel_id: panel.id, turn_id: panel.turn_id, revision: panel.revision, action: control.name }),
         } satisfies InboxQueueParams);
         if (queued.turn_id) {
-          bySession.set(panel.session_id, incoming.chatId);
+          addSessionChat(panel.session_id, incoming.chatId);
           await openTurn(incoming.chatId, panel.session_id, queued.turn_id);
         }
         return { toast: { type: "success", content: "已提交到原会话" } };
@@ -2679,27 +2724,30 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return render(await listSources(incoming.chatId, action.sessionId, binding.workspace, action.beforeSeq), "已刷新搜索来源", "info");
       }
       if (action.action === "cite_source") {
-        const binding = state.sessions[incoming.chatId];
-        const entry = searchRefs.get(action.ref);
-        if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId
-          || binding?.session_id !== action.sessionId || binding?.workspace !== entry.workspace) {
-          return failure("搜索来源引用已失效或会话已切换，请重新打开 /sources。");
-        }
-        const safeTitle = entry.title.replace(/[\r\n[\]]+/g, " ").trim() || entry.url;
-        const citation = `引用来源：[${safeTitle}](${entry.url})`;
-        if (busy.has(entry.sessionId)) {
-          const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
-            session_id: entry.sessionId,
-            text: citation,
-            origin,
-            client_msg_id: incoming.messageId,
-            workspace: entry.workspace,
-          } satisfies InboxQueueParams);
-          if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
-          return { toast: { type: "success", content: "已引用来源并加入队列" } };
-        }
-        await startTurn(incoming.chatId, incoming.messageId, entry.workspace, { message: citation }, entry.sessionId);
-        return { toast: { type: "success", content: "已引用来源到原会话" } };
+        return await lock(incoming.chatId, async () => {
+          const binding = state.sessions[incoming.chatId];
+          const entry = searchRefs.get(action.ref);
+          if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId
+            || binding?.session_id !== action.sessionId || binding?.workspace !== entry.workspace) {
+            return failure("搜索来源引用已失效或会话已切换，请重新打开 /sources。");
+          }
+          const safeTitle = entry.title.replace(/[\r\n[\]]+/g, " ").trim() || entry.url;
+          const citation = `引用来源：[${safeTitle}](${entry.url})`;
+          const citeMsgId = [incoming.messageId, "cite_source", action.ref].join(":");
+          if (busy.has(entry.sessionId)) {
+            const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
+              session_id: entry.sessionId,
+              text: citation,
+              origin,
+              client_msg_id: citeMsgId,
+              workspace: entry.workspace,
+            } satisfies InboxQueueParams);
+            if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
+            return { toast: { type: "success", content: "已引用来源并加入队列" } };
+          }
+          await startTurn(incoming.chatId, citeMsgId, entry.workspace, { message: citation }, entry.sessionId);
+          return { toast: { type: "success", content: "已引用来源到原会话" } };
+        });
       }
       if (
         action.action === "web_page" ||
@@ -2733,59 +2781,75 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return render(renderWebEntryCard(action.ref, entry, action.page), "已翻页", "info");
         }
         if (action.action === "web_cite") {
-          let title = "";
-          let url = "";
-          if (entry.kind === "crawl" && action.index === undefined) {
-            if (isSafeHttpUrl(entry.result.url)) {
+          return await lock(incoming.chatId, async () => {
+            const latestBinding = state.sessions[incoming.chatId];
+            if (!latestBinding || latestBinding.workspace !== entry.workspace || (latestBinding.session_id ?? null) !== entry.sessionId) {
+              return {
+                card: {
+                  type: "raw",
+                  data: webErrorCard({
+                    command: "web",
+                    target: "",
+                    message: "网页卡片引用已失效，或当前会话/工作区已切换，请重新执行命令。",
+                  }),
+                },
+                toast: { type: "error", content: "引用已失效或会话已切换" },
+              };
+            }
+            let title = "";
+            let url = "";
+            if (entry.kind === "crawl" && action.index === undefined) {
+              if (isSafeHttpUrl(entry.result.url)) {
+                url = entry.result.url;
+                title = entry.result.url;
+              } else {
+                const first = entry.items[0];
+                if (!first || !isSafeHttpUrl(first.url)) {
+                  return failure("所选链接无效或已失效，请重新执行命令。");
+                }
+                title = first.title;
+                url = first.url;
+              }
+            } else if (entry.kind === "search" || entry.kind === "map" || entry.kind === "crawl") {
+              const item = action.index !== undefined ? entry.items[action.index] : entry.items[0];
+              if (!item || !isSafeHttpUrl(item.url)) {
+                return failure("所选链接无效或已失效，请重新执行命令。");
+              }
+              title = item.title;
+              url = item.url;
+            } else if (entry.kind === "fetch") {
               url = entry.result.url;
               title = entry.result.url;
             } else {
-              const first = entry.items[0];
-              if (!first || !isSafeHttpUrl(first.url)) {
-                return failure("所选链接无效或已失效，请重新执行命令。");
-              }
-              title = first.title;
-              url = first.url;
+              url = isSafeHttpUrl(entry.result.final_url) ? entry.result.final_url : entry.result.url;
+              title = entry.result.title || url;
             }
-          } else if (entry.kind === "search" || entry.kind === "map" || entry.kind === "crawl") {
-            const item = action.index !== undefined ? entry.items[action.index] : entry.items[0];
-            if (!item || !isSafeHttpUrl(item.url)) {
-              return failure("所选链接无效或已失效，请重新执行命令。");
+            if (!isSafeHttpUrl(url)) {
+              return failure("仅支持引用 http/https 来源链接。");
             }
-            title = item.title;
-            url = item.url;
-          } else if (entry.kind === "fetch") {
-            url = entry.result.url;
-            title = entry.result.url;
-          } else {
-            url = isSafeHttpUrl(entry.result.final_url) ? entry.result.final_url : entry.result.url;
-            title = entry.result.title || url;
-          }
-          if (!isSafeHttpUrl(url)) {
-            return failure("仅支持引用 http/https 来源链接。");
-          }
-          const cleanTitle = title.replace(/[\r\n[\]]+/g, " ").trim() || url;
-          const citation = `引用来源：[${cleanTitle}](${url})`;
-          const citeMsgId = [incoming.messageId, "web_cite", action.ref, action.index ?? "root"].join(":");
-          if (entry.sessionId && busy.has(entry.sessionId)) {
-            const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
-              session_id: entry.sessionId,
-              text: citation,
-              origin,
-              client_msg_id: citeMsgId,
-              workspace: entry.workspace,
-            } satisfies InboxQueueParams);
-            if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
-            return { toast: { type: "success", content: "已引用网页并加入队列" } };
-          }
-          await startTurn(
-            incoming.chatId,
-            citeMsgId,
-            entry.workspace,
-            { message: citation },
-            entry.sessionId,
-          );
-          return { toast: { type: "success", content: entry.sessionId ? "已引用网页到原会话" : "已引用网页并新建会话" } };
+            const cleanTitle = title.replace(/[\r\n[\]]+/g, " ").trim() || url;
+            const citation = `引用来源：[${cleanTitle}](${url})`;
+            const citeMsgId = [incoming.messageId, "web_cite", action.ref, action.index ?? "root"].join(":");
+            if (entry.sessionId && busy.has(entry.sessionId)) {
+              const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
+                session_id: entry.sessionId,
+                text: citation,
+                origin,
+                client_msg_id: citeMsgId,
+                workspace: entry.workspace,
+              } satisfies InboxQueueParams);
+              if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
+              return { toast: { type: "success", content: "已引用网页并加入队列" } };
+            }
+            await startTurn(
+              incoming.chatId,
+              citeMsgId,
+              entry.workspace,
+              { message: citation },
+              entry.sessionId,
+            );
+            return { toast: { type: "success", content: entry.sessionId ? "已引用网页到原会话" : "已引用网页并新建会话" } };
+          });
         }
         if (action.action === "web_crawl_refresh") {
           if (entry.kind !== "crawl" || !entry.result.job_id) {
@@ -2793,75 +2857,80 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           }
           const jobId = entry.result.job_id;
           const gen = nextWebCardGen(incoming.messageId);
-          void Promise.resolve().then(async () => {
-            try {
-              const res = await rpc.call<WebCrawlResult>("web/crawl", {
-                workspace: entry.workspace,
-                job_id: jobId,
-                ...(entry.backend ? { backend: entry.backend } : {}),
-                ...(entry.sessionId ? { session_id: entry.sessionId } : {}),
-                origin,
-              } satisfies WebCrawlParams);
-              if (webCardGen.get(incoming.messageId) !== gen) return;
-              const current = state.sessions[incoming.chatId];
-              if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
-                await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+          try {
+            const res = await rpc.call<WebCrawlResult>("web/crawl", {
+              workspace: entry.workspace,
+              job_id: jobId,
+              ...(entry.backend ? { backend: entry.backend } : {}),
+              ...(entry.sessionId ? { session_id: entry.sessionId } : {}),
+              origin,
+            } satisfies WebCrawlParams);
+            if (webCardGen.get(incoming.messageId) !== gen) {
+              return { toast: { type: "info", content: "已切换页面" } };
+            }
+            const current = state.sessions[incoming.chatId];
+            if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+              return {
+                card: {
+                  type: "raw",
+                  data: webErrorCard({
+                    command: "/crawl",
+                    target: jobId,
+                    message: "刷新期间会话或工作区已切换，结果未应用。",
+                  }),
+                },
+                toast: { type: "error", content: "会话或工作区已切换" },
+              };
+            }
+            if (!res.ok) {
+              return {
+                card: {
+                  type: "raw",
+                  data: webErrorCard({
+                    command: "/crawl",
+                    target: jobId,
+                    backend: res.backend,
+                    workspace: entry.workspace,
+                    sessionId: entry.sessionId,
+                    message: res.error || "刷新爬取状态失败",
+                    retryCrawlRef: action.ref,
+                  }),
+                },
+                toast: { type: "error", content: "刷新爬取状态失败" },
+              };
+            }
+            webRefs.delete(action.ref);
+            const items = buildCrawlItems(res);
+            const nextEntry: WebRefEntry = {
+              kind: "crawl",
+              chatId: entry.chatId,
+              workspace: entry.workspace,
+              sessionId: entry.sessionId,
+              ...(entry.backend ? { backend: entry.backend } : {}),
+              result: res,
+              items,
+            };
+            const nextRef = rememberWebRef(nextEntry);
+            return render(renderWebEntryCard(nextRef, nextEntry, 0), "已刷新爬取状态");
+          } catch (err) {
+            if (webCardGen.get(incoming.messageId) !== gen) {
+              return { toast: { type: "info", content: "已切换页面" } };
+            }
+            return {
+              card: {
+                type: "raw",
+                data: webErrorCard({
                   command: "/crawl",
                   target: jobId,
-                  message: "刷新期间会话或工作区已切换，结果未应用。",
-                }));
-                return;
-              }
-              if (!res.ok) {
-                await deps.feishu.updateCard(incoming.messageId, webErrorCard({
-                  command: "/crawl",
-                  target: jobId,
-                  backend: res.backend,
                   workspace: entry.workspace,
                   sessionId: entry.sessionId,
-                  message: res.error || "刷新爬取状态失败",
+                  message: formatWebRpcError(err, "/crawl"),
                   retryCrawlRef: action.ref,
-                }));
-                return;
-              }
-              webRefs.delete(action.ref);
-              const items = buildCrawlItems(res);
-              const nextEntry: WebRefEntry = {
-                kind: "crawl",
-                chatId: entry.chatId,
-                workspace: entry.workspace,
-                sessionId: entry.sessionId,
-                ...(entry.backend ? { backend: entry.backend } : {}),
-                result: res,
-                items,
-              };
-              const nextRef = rememberWebRef(nextEntry);
-              await deps.feishu.updateCard(incoming.messageId, renderWebEntryCard(nextRef, nextEntry, 0));
-            } catch (err) {
-              if (webCardGen.get(incoming.messageId) !== gen) return;
-              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
-                command: "/crawl",
-                target: jobId,
-                workspace: entry.workspace,
-                sessionId: entry.sessionId,
-                message: formatWebRpcError(err, "/crawl"),
-                retryCrawlRef: action.ref,
-              }));
-            }
-          }).catch((err: unknown) => logError("feishu.web.crawl.refresh.failed", err, { messageId: incoming.messageId }));
-          return {
-            card: {
-              type: "raw",
-              data: webLoadingCard({
-                command: "/crawl",
-                target: jobId,
-                workspace: entry.workspace,
-                sessionId: entry.sessionId,
-                detail: "正在刷新爬取任务状态，完成后自动更新本卡片…",
-              }),
-            },
-            toast: { type: "loading", content: "正在刷新爬取状态…" },
-          };
+                }),
+              },
+              toast: { type: "error", content: "刷新爬取状态失败" },
+            };
+          }
         }
         if (action.action === "web_archive_more") {
           if (entry.kind !== "fetch" && entry.kind !== "scrape" && entry.kind !== "crawl") {
@@ -2879,29 +2948,36 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             : entry.kind === "fetch" ? entry.result.url
             : (entry.result.url ?? "");
           const gen = nextWebCardGen(incoming.messageId);
-          void Promise.resolve().then(async () => {
-            try {
-              const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
-                session_id: sessionIdForArchive,
-                ref: outputId,
-                offset: action.offset,
-                limit: 3000,
-                origin,
-              });
-              if (webCardGen.get(incoming.messageId) !== gen) return;
-              const current = state.sessions[incoming.chatId];
-              if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
-                await deps.feishu.updateCard(incoming.messageId, webErrorCard({
-                  command: "归档读取",
-                  target: outputId,
-                  message: "读取期间会话或工作区已切换，结果未应用。",
-                }));
-                return;
-              }
-              const rawBuf = Buffer.from(chunk.data, "base64");
-              const { text, consumedBytes } = decodeUtf8ArchiveChunk(rawBuf, chunk.eof);
-              const nextOffset = chunk.eof ? chunk.nextOffset : action.offset + consumedBytes;
-              await deps.feishu.updateCard(incoming.messageId, webArchiveCard({
+          try {
+            const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
+              session_id: sessionIdForArchive,
+              ref: outputId,
+              offset: action.offset,
+              limit: 3000,
+              origin,
+            });
+            if (webCardGen.get(incoming.messageId) !== gen) {
+              return { toast: { type: "info", content: "已切换页面" } };
+            }
+            const current = state.sessions[incoming.chatId];
+            if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+              return {
+                card: {
+                  type: "raw",
+                  data: webErrorCard({
+                    command: "归档读取",
+                    target: outputId,
+                    message: "读取期间会话或工作区已切换，结果未应用。",
+                  }),
+                },
+                toast: { type: "error", content: "会话或工作区已切换" },
+              };
+            }
+            const rawBuf = Buffer.from(chunk.data, "base64");
+            const { text, consumedBytes } = decodeUtf8ArchiveChunk(rawBuf, chunk.eof, channelLabel);
+            const nextOffset = chunk.eof ? chunk.nextOffset : action.offset + consumedBytes;
+            return render(
+              webArchiveCard({
                 ref: action.ref,
                 workspace: entry.workspace,
                 sessionId: sessionIdForArchive,
@@ -2913,31 +2989,28 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
                 nextOffset,
                 eof: chunk.eof && consumedBytes === rawBuf.length,
                 totalSize: chunk.size,
-              }));
-            } catch (err) {
-              if (webCardGen.get(incoming.messageId) !== gen) return;
-              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
-                command: "归档读取",
-                target: outputId,
-                workspace: entry.workspace,
-                sessionId: sessionIdForArchive,
-                message: formatWebRpcError(err, "artifacts/read"),
-              }));
-            }
-          }).catch((err: unknown) => logError("feishu.web.archive.failed", err, { messageId: incoming.messageId }));
-          return {
-            card: {
-              type: "raw",
-              data: webLoadingCard({
-                command: "归档读取",
-                target: title,
-                workspace: entry.workspace,
-                sessionId: sessionIdForArchive,
-                detail: "正在读取完整归档内容，完成后自动更新本卡片…",
               }),
-            },
-            toast: { type: "loading", content: "正在读取归档…" },
-          };
+              "已读取归档",
+              "info",
+            );
+          } catch (err) {
+            if (webCardGen.get(incoming.messageId) !== gen) {
+              return { toast: { type: "info", content: "已切换页面" } };
+            }
+            return {
+              card: {
+                type: "raw",
+                data: webErrorCard({
+                  command: "归档读取",
+                  target: outputId,
+                  workspace: entry.workspace,
+                  sessionId: sessionIdForArchive,
+                  message: formatWebRpcError(err, "artifacts/read"),
+                }),
+              },
+              toast: { type: "error", content: "读取归档失败" },
+            };
+          }
         }
         // web_scrape_url
         if (entry.kind !== "search" && entry.kind !== "map") {
@@ -2949,71 +3022,76 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }
         const targetUrl = item.url;
         const gen = nextWebCardGen(incoming.messageId);
-        void Promise.resolve().then(async () => {
-          try {
-            const res = await rpc.call<WebScrapeResult>("web/scrape", {
-              workspace: entry.workspace,
-              url: targetUrl,
-              formats: ["markdown", "links"],
-              only_main_content: true,
-              ...(entry.sessionId ? { session_id: entry.sessionId } : {}),
-              origin,
-            } satisfies WebScrapeParams);
-            if (webCardGen.get(incoming.messageId) !== gen) return;
-            const current = state.sessions[incoming.chatId];
-            if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
-              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
+        try {
+          const res = await rpc.call<WebScrapeResult>("web/scrape", {
+            workspace: entry.workspace,
+            url: targetUrl,
+            formats: ["markdown", "links"],
+            only_main_content: true,
+            ...(entry.sessionId ? { session_id: entry.sessionId } : {}),
+            origin,
+          } satisfies WebScrapeParams);
+          if (webCardGen.get(incoming.messageId) !== gen) {
+            return { toast: { type: "info", content: "已切换页面" } };
+          }
+          const current = state.sessions[incoming.chatId];
+          if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+            return {
+              card: {
+                type: "raw",
+                data: webErrorCard({
+                  command: "/scrape",
+                  target: targetUrl,
+                  message: "抓取期间会话或工作区已切换，结果未应用。",
+                }),
+              },
+              toast: { type: "error", content: "会话或工作区已切换" },
+            };
+          }
+          if (!res.ok) {
+            return {
+              card: {
+                type: "raw",
+                data: webErrorCard({
+                  command: "/scrape",
+                  target: res.final_url || res.url || targetUrl,
+                  backend: res.backend,
+                  status: res.status || null,
+                  workspace: entry.workspace,
+                  sessionId: entry.sessionId,
+                  message: res.error || "网页抓取失败",
+                }),
+              },
+              toast: { type: "error", content: "网页抓取失败" },
+            };
+          }
+          const nextEntry: WebRefEntry = {
+            kind: "scrape",
+            chatId: entry.chatId,
+            workspace: entry.workspace,
+            sessionId: entry.sessionId,
+            result: res,
+          };
+          const nextRef = rememberWebRef(nextEntry);
+          return render(renderWebEntryCard(nextRef, nextEntry, 0), "已抓取网页");
+        } catch (err) {
+          if (webCardGen.get(incoming.messageId) !== gen) {
+            return { toast: { type: "info", content: "已切换页面" } };
+          }
+          return {
+            card: {
+              type: "raw",
+              data: webErrorCard({
                 command: "/scrape",
                 target: targetUrl,
-                message: "抓取期间会话或工作区已切换，结果未应用。",
-              }));
-              return;
-            }
-            if (!res.ok) {
-              await deps.feishu.updateCard(incoming.messageId, webErrorCard({
-                command: "/scrape",
-                target: res.final_url || res.url || targetUrl,
-                backend: res.backend,
-                status: res.status || null,
                 workspace: entry.workspace,
                 sessionId: entry.sessionId,
-                message: res.error || "网页抓取失败",
-              }));
-              return;
-            }
-            const nextEntry: WebRefEntry = {
-              kind: "scrape",
-              chatId: entry.chatId,
-              workspace: entry.workspace,
-              sessionId: entry.sessionId,
-              result: res,
-            };
-            const nextRef = rememberWebRef(nextEntry);
-            await deps.feishu.updateCard(incoming.messageId, renderWebEntryCard(nextRef, nextEntry, 0));
-          } catch (err) {
-            if (webCardGen.get(incoming.messageId) !== gen) return;
-            await deps.feishu.updateCard(incoming.messageId, webErrorCard({
-              command: "/scrape",
-              target: targetUrl,
-              workspace: entry.workspace,
-              sessionId: entry.sessionId,
-              message: formatWebRpcError(err, "/scrape"),
-            }));
-          }
-        }).catch((err: unknown) => logError("feishu.web.scrape.failed", err, { messageId: incoming.messageId }));
-        return {
-          card: {
-            type: "raw",
-            data: webLoadingCard({
-              command: "/scrape",
-              target: targetUrl,
-              workspace: entry.workspace,
-              sessionId: entry.sessionId,
-              detail: "正在通过 Daemon 抓取网页正文，完成后自动更新本卡片…",
-            }),
-          },
-          toast: { type: "loading", content: "正在抓取网页…" },
-        };
+                message: formatWebRpcError(err, "/scrape"),
+              }),
+            },
+            toast: { type: "error", content: "网页抓取失败" },
+          };
+        }
       }
       if (
         action.action === "handoff_page" ||
@@ -3128,51 +3206,63 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }
         const gen = nextHandoffCardGen(incoming.messageId);
         const artName = art.name || art.id;
-        void Promise.resolve().then(async () => {
+        try {
+          const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
+            session_id: entry.sessionId,
+            ref: art.id,
+            offset: action.offset,
+            limit: 3000,
+            origin,
+          });
+          if (handoffCardGen.get(incoming.messageId) !== gen) {
+            return { toast: { type: "info", content: "已切换页面" } };
+          }
+          const current = state.sessions[incoming.chatId];
+          if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
+            return {
+              card: {
+                type: "raw",
+                data: handoffErrorCard({
+                  command: "附件读取",
+                  target: artName,
+                  message: "读取附件期间会话或工作区已切换，结果未应用。",
+                }),
+              },
+              toast: { type: "error", content: "会话或工作区已切换" },
+            };
+          }
+          const rawBuf = Buffer.from(chunk.data, "base64");
+          let text: string;
+          let consumedBytes: number;
           try {
-            const chunk = await rpc.call<ArtifactReadResult>("artifacts/read", {
-              session_id: entry.sessionId,
-              ref: art.id,
-              offset: action.offset,
-              limit: 3000,
-              origin,
-            });
-            if (handoffCardGen.get(incoming.messageId) !== gen) return;
-            const current = state.sessions[incoming.chatId];
-            if (!current || current.workspace !== entry.workspace || (current.session_id ?? null) !== entry.sessionId) {
-              await deps.feishu.updateCard(incoming.messageId, handoffErrorCard({
-                command: "附件读取",
-                target: artName,
-                message: "读取附件期间会话或工作区已切换，结果未应用。",
-              }));
-              return;
-            }
-            const rawBuf = Buffer.from(chunk.data, "base64");
-            let text: string;
-            let consumedBytes: number;
-            try {
-              const decoded = decodeUtf8ArchiveChunk(rawBuf, chunk.eof);
-              text = decoded.text;
-              consumedBytes = decoded.consumedBytes;
-            } catch {
-              await deps.feishu.updateCard(incoming.messageId, handoffErrorCard({
-                command: "附件预览",
-                target: artName,
-                workspace: entry.workspace,
-                sessionId: entry.sessionId,
-                message: "该附件为二进制或非 UTF-8 内容，无法文本预览，请点击下方按钮直接下载原文件。",
-                download: {
-                  ref: action.ref,
-                  handoffId: entry.handoff.handoff_id,
-                  artifactId: art.id,
-                  label: artName,
-                },
-                backRef: action.ref,
-              }));
-              return;
-            }
-            const nextOffset = chunk.eof ? chunk.nextOffset : action.offset + consumedBytes;
-            await deps.feishu.updateCard(incoming.messageId, handoffArtifactCard({
+            const decoded = decodeUtf8ArchiveChunk(rawBuf, chunk.eof, channelLabel);
+            text = decoded.text;
+            consumedBytes = decoded.consumedBytes;
+          } catch {
+            return {
+              card: {
+                type: "raw",
+                data: handoffErrorCard({
+                  command: "附件预览",
+                  target: artName,
+                  workspace: entry.workspace,
+                  sessionId: entry.sessionId,
+                  message: "该附件为二进制或非 UTF-8 内容，无法文本预览，请点击下方按钮直接下载原文件。",
+                  download: {
+                    ref: action.ref,
+                    handoffId: entry.handoff.handoff_id,
+                    artifactId: art.id,
+                    label: artName,
+                  },
+                  backRef: action.ref,
+                }),
+              },
+              toast: { type: "error", content: "不支持文本预览" },
+            };
+          }
+          const nextOffset = chunk.eof ? chunk.nextOffset : action.offset + consumedBytes;
+          return render(
+            handoffArtifactCard({
               ref: action.ref,
               workspace: entry.workspace,
               sessionId: entry.sessionId,
@@ -3185,91 +3275,94 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
               nextOffset,
               eof: chunk.eof && consumedBytes === rawBuf.length,
               totalSize: chunk.size,
-            }));
-          } catch (err) {
-            if (handoffCardGen.get(incoming.messageId) !== gen) return;
-            await deps.feishu.updateCard(incoming.messageId, handoffErrorCard({
-              command: "附件读取",
-              target: artName,
-              workspace: entry.workspace,
-              sessionId: entry.sessionId,
-              message: formatHandoffRpcError(err, "artifacts/read"),
-              download: {
-                ref: action.ref,
-                handoffId: entry.handoff.handoff_id,
-                artifactId: art.id,
-                label: artName,
-              },
-              backRef: action.ref,
-            }));
-          }
-        }).catch((err: unknown) => logError("feishu.handoff.artifact.failed", err, { messageId: incoming.messageId }));
-        return {
-          card: {
-            type: "raw",
-            data: handoffLoadingCard({
-              command: "交接附件",
-              target: artName,
-              workspace: entry.workspace,
-              sessionId: entry.sessionId,
-              detail: "正在通过 Daemon 读取附件快照，完成后自动更新本卡片…",
             }),
-          },
-          toast: { type: "loading", content: "正在读取附件…" },
-        };
+            "已读取附件",
+            "info",
+          );
+        } catch (err) {
+          if (handoffCardGen.get(incoming.messageId) !== gen) {
+            return { toast: { type: "info", content: "已切换页面" } };
+          }
+          return {
+            card: {
+              type: "raw",
+              data: handoffErrorCard({
+                command: "附件读取",
+                target: artName,
+                workspace: entry.workspace,
+                sessionId: entry.sessionId,
+                message: formatHandoffRpcError(err, "artifacts/read"),
+                download: {
+                  ref: action.ref,
+                  handoffId: entry.handoff.handoff_id,
+                  artifactId: art.id,
+                  label: artName,
+                },
+                backRef: action.ref,
+              }),
+            },
+            toast: { type: "error", content: "读取附件失败" },
+          };
+        }
       }
       if (action.action === "file_page" || action.action === "cite_file") {
-        const binding = state.sessions[incoming.chatId];
-        const entry = fileRefs.get(action.ref);
-        if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId
-          || binding?.session_id !== action.sessionId || binding?.workspace !== entry.workspace) {
-          return failure("会话或工作区已切换，请重新打开文件。");
-        }
-        const res = await readWorkspaceFile(entry.workspace, entry.path);
-        const lines = decodeUtf8File(res);
-        if (action.action === "file_page") {
-          const nextRef = res.revision === entry.revision
-            ? action.ref
-            : rememberFileRef(entry.chatId, entry.sessionId, entry.workspace, res.path, res.revision);
-          return render(fileCard({
-            sessionId: entry.sessionId,
-            workspace: entry.workspace,
-            path: res.path,
-            revision: res.revision,
-            ref: nextRef,
-            lines,
-            page: action.page,
-          }), "已读取文件", "info");
-        }
-        if (res.revision !== entry.revision) {
-          return failure("文件已更新，请刷新或重新打开后再引用。");
-        }
-        if (action.startLine > action.endLine || action.endLine > Math.max(lines.length, 1)) {
-          return failure("引用行号超出当前文件范围，请刷新后重试。");
-        }
-        const snippet = lines.slice(action.startLine - 1, action.endLine).join("\n");
-        const range = action.startLine === action.endLine ? `L${action.startLine}` : `L${action.startLine}-L${action.endLine}`;
-        const header = `引用文件 \`${res.path}\`（rev \`${res.revision.slice(0, 12)}\`，${range}）`;
-        let citation: string;
-        if (Buffer.byteLength(snippet, "utf8") <= 1500) {
-          const fence = snippet.includes("```") ? "````" : "```";
-          citation = `${header}\n${fence}\n${snippet}\n${fence}`;
-        } else {
-          citation = `${header}\n（所选内容超过引用预算，仅引用已保存位置。）`;
-        }
-        if (busy.has(entry.sessionId)) {
-          const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
-            session_id: entry.sessionId,
-            text: citation,
-            origin,
-            client_msg_id: incoming.messageId,
-            workspace: entry.workspace,
-          } satisfies InboxQueueParams);
-          if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
-          return { toast: { type: "success", content: "已引用并加入队列" } };
-        }
-        await startTurn(incoming.chatId, incoming.messageId, entry.workspace, { message: citation }, entry.sessionId);
-        return { toast: { type: "success", content: "已引用到原会话" } };
+        const handleFileAction = async (): Promise<CardResponse> => {
+          const binding = state.sessions[incoming.chatId];
+          const entry = fileRefs.get(action.ref);
+          if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId
+            || binding?.session_id !== action.sessionId || binding?.workspace !== entry.workspace) {
+            return failure("会话或工作区已切换，请重新打开文件。");
+          }
+          const res = await readWorkspaceFile(entry.workspace, entry.path);
+          const lines = decodeUtf8File(res);
+          if (action.action === "file_page") {
+            const nextRef = res.revision === entry.revision
+              ? action.ref
+              : rememberFileRef(entry.chatId, entry.sessionId, entry.workspace, res.path, res.revision);
+            return render(fileCard({
+              sessionId: entry.sessionId,
+              workspace: entry.workspace,
+              path: res.path,
+              revision: res.revision,
+              ref: nextRef,
+              lines,
+              page: action.page,
+            }), "已读取文件", "info");
+          }
+          if (res.revision !== entry.revision) {
+            return failure("文件已更新，请刷新或重新打开后再引用。");
+          }
+          if (action.startLine > action.endLine || action.endLine > Math.max(lines.length, 1)) {
+            return failure("引用行号超出当前文件范围，请刷新后重试。");
+          }
+          const snippet = lines.slice(action.startLine - 1, action.endLine).join("\n");
+          const range = action.startLine === action.endLine ? `L${action.startLine}` : `L${action.startLine}-L${action.endLine}`;
+          const header = `引用文件 \`${res.path}\`（rev \`${res.revision.slice(0, 12)}\`，${range}）`;
+          let citation: string;
+          if (Buffer.byteLength(snippet, "utf8") <= 1500) {
+            const fence = snippet.includes("```") ? "````" : "```";
+            citation = `${header}\n${fence}\n${snippet}\n${fence}`;
+          } else {
+            citation = `${header}\n（所选内容超过引用预算，仅引用已保存位置。）`;
+          }
+          const citeMsgId = [incoming.messageId, "cite_file", action.ref, action.startLine ?? "", action.endLine ?? ""].join(":");
+          if (busy.has(entry.sessionId)) {
+            const queued = await rpc.call<InboxQueueResult>("inbox/queue", {
+              session_id: entry.sessionId,
+              text: citation,
+              origin,
+              client_msg_id: citeMsgId,
+              workspace: entry.workspace,
+            } satisfies InboxQueueParams);
+            if (queued.turn_id) await openTurn(incoming.chatId, entry.sessionId, queued.turn_id);
+            return { toast: { type: "success", content: "已引用并加入队列" } };
+          }
+          await startTurn(incoming.chatId, citeMsgId, entry.workspace, { message: citation }, entry.sessionId);
+          return { toast: { type: "success", content: "已引用到原会话" } };
+        };
+        return action.action === "cite_file"
+          ? await lock(incoming.chatId, handleFileAction)
+          : await handleFileAction();
       }
       if (action.action === "job_log" || action.action === "job_stop") {
         const params = { job_id: action.jobId, origin };
@@ -3304,19 +3397,21 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }
       }
       if (action.action === "confirm_fork" || action.action === "send_draft") {
-        const binding = state.sessions[incoming.chatId];
-        if (binding?.session_id !== action.sessionId) return failure("会话已切换，请重新选择。");
-        if (action.action === "send_draft") {
-          const question = incoming.formValue?.question;
-          if (typeof question !== "string" || !question.trim()) return failure("请输入问题");
-          await startTurn(incoming.chatId, incoming.messageId, binding.workspace, { message: question }, action.sessionId);
-          return render(deps.cards.settingsDone("问题已发送", action.sessionId), "已发送");
-        }
-        const fork = await rpc.call<SessionForkResult>("session/fork", {
-          session_id: action.sessionId, workspace: binding.workspace, turn_id: action.turnId, boundary: action.boundary, origin,
-        } satisfies SessionForkParams);
-        await setBinding(incoming.chatId, binding.workspace, fork.session_id);
-        return render(deps.cards.forkResult(fork.session_id, fork.through_seq, fork.draft), "已创建分支");
+        return await lock(incoming.chatId, async () => {
+          const binding = state.sessions[incoming.chatId];
+          if (binding?.session_id !== action.sessionId) return failure("会话已切换，请重新选择。");
+          if (action.action === "send_draft") {
+            const question = incoming.formValue?.question;
+            if (typeof question !== "string" || !question.trim()) return failure("请输入问题");
+            await startTurn(incoming.chatId, incoming.messageId, binding.workspace, { message: question }, action.sessionId);
+            return render(deps.cards.settingsDone("问题已发送", action.sessionId), "已发送");
+          }
+          const fork = await rpc.call<SessionForkResult>("session/fork", {
+            session_id: action.sessionId, workspace: binding.workspace, turn_id: action.turnId, boundary: action.boundary, origin,
+          } satisfies SessionForkParams);
+          await setBinding(incoming.chatId, binding.workspace, fork.session_id);
+          return render(deps.cards.forkResult(fork.session_id, fork.through_seq, fork.draft), "已创建分支");
+        });
       }
       if (action.action === "reply_page" || action.action === "preview_fork") {
         const pages: SessionEvent[][] = [];
@@ -3377,104 +3472,110 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         }), "选择工作区", "info");
       }
       if (action.action === "select_workspace") {
-        await setBinding(incoming.chatId, action.workspace, null);
-        return render(deps.cards.workspaceSwitched(action.workspace), `已切换到 ${workspaceName(action.workspace)}`);
+        return await lock(incoming.chatId, async () => {
+          await clearBinding(incoming.chatId, action.workspace);
+          return render(deps.cards.workspaceSwitched(action.workspace), `已切换到 ${workspaceName(action.workspace)}`);
+        });
       }
       if (action.action === "select_session") {
-        const previous = state.sessions[incoming.chatId];
-        const [show, sessions] = await Promise.all([
-          sessionShow(action.sessionId, action.workspace),
-          listSessions(action.workspace).catch(() => [] as SessionSummary[]),
-        ]);
-        if (previous !== state.sessions[incoming.chatId]) return failure("会话已切换，请重新选择。");
-        await setBinding(incoming.chatId, action.workspace, action.sessionId);
-        const summary = sessions.find((s) => s.session_id === action.sessionId);
-        const runningTurn = busy.get(action.sessionId)
-          ?? (summary?.state === "running" ? summary.turn_id ?? null : null)
-          ?? (show?.last_turn?.state === "running" ? show.last_turn.turn_id : null);
-        if (runningTurn) {
-          await openTurn(incoming.chatId, action.sessionId, runningTurn);
-        }
-        if (summary?.waiting) {
-          await syncPendingDecisions(incoming.chatId, action.sessionId);
-        }
-        return render(deps.cards.sessionSwitched({
-          sessionId: action.sessionId,
-          workspace: action.workspace,
-          name: show?.name ?? summary?.name ?? null,
-          title: summary?.title,
-          busy: Boolean(runningTurn),
-          watched: isWatched(incoming.chatId, action.sessionId),
-        }), "已切换会话");
+        return await lock(incoming.chatId, async () => {
+          const previous = state.sessions[incoming.chatId];
+          const [show, sessions] = await Promise.all([
+            sessionShow(action.sessionId, action.workspace),
+            listSessions(action.workspace).catch(() => [] as SessionSummary[]),
+          ]);
+          if (previous !== state.sessions[incoming.chatId]) return failure("会话已切换，请重新选择。");
+          await setBinding(incoming.chatId, action.workspace, action.sessionId);
+          const summary = sessions.find((s) => s.session_id === action.sessionId);
+          const runningTurn = busy.get(action.sessionId)
+            ?? (summary?.state === "running" ? summary.turn_id ?? null : null)
+            ?? (show?.last_turn?.state === "running" ? show.last_turn.turn_id : null);
+          if (runningTurn) {
+            await openTurn(incoming.chatId, action.sessionId, runningTurn);
+          }
+          if (summary?.waiting) {
+            await syncPendingDecisions(incoming.chatId, action.sessionId);
+          }
+          return render(deps.cards.sessionSwitched({
+            sessionId: action.sessionId,
+            workspace: action.workspace,
+            name: show?.name ?? summary?.name ?? null,
+            title: summary?.title,
+            busy: Boolean(runningTurn),
+            watched: isWatched(incoming.chatId, action.sessionId),
+          }), "已切换会话");
+        });
       }
       if (action.action === "unarchive_session") {
-        const entry = archiveRefs.get(action.ref);
-        const binding = state.sessions[incoming.chatId];
-        if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId) {
-          return {
-            card: {
-              type: "raw",
-              data: sessionArchiveErrorCard({
-                command: "取消归档",
-                sessionId: action.sessionId,
-                message: "该归档卡片已失效或不属于当前会话，请使用 /unarchive <session_id>。",
-              }),
-            },
-            toast: { type: "error", content: "归档卡片已失效" },
-          };
-        }
-        if (binding && binding.workspace !== entry.workspace) {
-          return {
-            card: {
-              type: "raw",
-              data: sessionArchiveErrorCard({
-                command: "取消归档",
+        return await lock(incoming.chatId, async () => {
+          const entry = archiveRefs.get(action.ref);
+          const binding = state.sessions[incoming.chatId];
+          if (!entry || entry.chatId !== incoming.chatId || entry.sessionId !== action.sessionId) {
+            return {
+              card: {
+                type: "raw",
+                data: sessionArchiveErrorCard({
+                  command: "取消归档",
+                  sessionId: action.sessionId,
+                  message: "该归档卡片已失效或不属于当前会话，请使用 /unarchive <session_id>。",
+                }),
+              },
+              toast: { type: "error", content: "归档卡片已失效" },
+            };
+          }
+          if (binding && binding.workspace !== entry.workspace) {
+            return {
+              card: {
+                type: "raw",
+                data: sessionArchiveErrorCard({
+                  command: "取消归档",
+                  sessionId: entry.sessionId,
+                  workspace: entry.workspace,
+                  message: "工作区已切换，请先切回原工作区或直接发送 /unarchive <session_id>。",
+                }),
+              },
+              toast: { type: "error", content: "工作区已切换" },
+            };
+          }
+          try {
+            await rpc.call<SessionArchiveResult>("session/archive", {
+              session_id: entry.sessionId,
+              archived: false,
+              origin,
+            } satisfies SessionArchiveParams);
+            if (lastArchivedByChat.get(incoming.chatId)?.sessionId === entry.sessionId) {
+              lastArchivedByChat.delete(incoming.chatId);
+            }
+            const latestBinding = state.sessions[incoming.chatId];
+            const rebound = !latestBinding?.session_id && (!latestBinding || latestBinding.workspace === entry.workspace);
+            if (rebound) {
+              await setBinding(incoming.chatId, entry.workspace, entry.sessionId);
+            }
+            return render(
+              sessionUnarchivedCard({
                 sessionId: entry.sessionId,
                 workspace: entry.workspace,
-                message: "工作区已切换，请先切回原工作区或直接发送 /unarchive <session_id>。",
+                name: sessionNames.get(entry.sessionId) ?? null,
+                rebound,
               }),
-            },
-            toast: { type: "error", content: "工作区已切换" },
-          };
-        }
-        try {
-          await rpc.call<SessionArchiveResult>("session/archive", {
-            session_id: entry.sessionId,
-            archived: false,
-            origin,
-          } satisfies SessionArchiveParams);
-          if (lastArchivedByChat.get(incoming.chatId)?.sessionId === entry.sessionId) {
-            lastArchivedByChat.delete(incoming.chatId);
+              "已取消归档",
+            );
+          } catch (err) {
+            const message = formatArchiveRpcError(err, "session/archive");
+            return {
+              card: {
+                type: "raw",
+                data: sessionArchiveErrorCard({
+                  command: "取消归档",
+                  sessionId: entry.sessionId,
+                  workspace: entry.workspace,
+                  message,
+                }),
+              },
+              toast: { type: "error", content: err instanceof RpcCallError && err.dataCode === "denied" ? "权限不足" : "取消归档失败" },
+            };
           }
-          const latestBinding = state.sessions[incoming.chatId];
-          const rebound = !latestBinding?.session_id && (!latestBinding || latestBinding.workspace === entry.workspace);
-          if (rebound) {
-            await setBinding(incoming.chatId, entry.workspace, entry.sessionId);
-          }
-          return render(
-            sessionUnarchivedCard({
-              sessionId: entry.sessionId,
-              workspace: entry.workspace,
-              name: sessionNames.get(entry.sessionId) ?? null,
-              rebound,
-            }),
-            "已取消归档",
-          );
-        } catch (err) {
-          const message = formatArchiveRpcError(err, "session/archive");
-          return {
-            card: {
-              type: "raw",
-              data: sessionArchiveErrorCard({
-                command: "取消归档",
-                sessionId: entry.sessionId,
-                workspace: entry.workspace,
-                message,
-              }),
-            },
-            toast: { type: "error", content: err instanceof RpcCallError && err.dataCode === "denied" ? "权限不足" : "取消归档失败" },
-          };
-        }
+        });
       }
       if (action.action === "forum_list" || action.action === "forum_show" || action.action === "forum_detail_page") {
         const entry = forumRefs.get(action.ref);
@@ -3523,138 +3624,154 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           const category = action.category ?? (entry.kind === "list" ? entry.category : undefined);
           const status = action.status ?? (entry.kind === "list" ? entry.status : undefined);
           const search = entry.kind === "list" ? entry.search : undefined;
-          void Promise.resolve().then(async () => {
-            try {
-              const res = await rpc.call<ForumListResult>("forum/list", {
-                ...(category ? { category } : {}),
-                ...(status ? { status } : {}),
-                ...(search ? { search } : {}),
-                limit: FORUM_PAGE_SIZE,
-                offset: action.page * FORUM_PAGE_SIZE,
-                origin,
-              } satisfies ForumListParams);
-              if (forumCardGen.get(incoming.messageId) !== gen) return;
-              if ((state.sessions[incoming.chatId]?.workspace ?? null) !== entry.workspace) {
-                await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
-                  command: "/forum",
-                  message: "加载期间工作区已切换，结果未应用，请重新执行 /forum。",
-                }));
-                return;
-              }
-              const nextRef = rememberForumRef({
-                kind: "list",
-                chatId: entry.chatId,
-                workspace: entry.workspace,
-                ...(category ? { category } : {}),
-                ...(status ? { status } : {}),
-                ...(search ? { search } : {}),
-                page: action.page,
-                result: res,
-              });
-              await deps.feishu.updateCard(incoming.messageId, forumListCard({
+          try {
+            const res = await rpc.call<ForumListResult>("forum/list", {
+              ...(category ? { category } : {}),
+              ...(status ? { status } : {}),
+              ...(search ? { search } : {}),
+              limit: FORUM_PAGE_SIZE,
+              offset: action.page * FORUM_PAGE_SIZE,
+              origin,
+            } satisfies ForumListParams);
+            if (forumCardGen.get(incoming.messageId) !== gen) {
+              return { toast: { type: "info", content: "已切换页面" } };
+            }
+            if ((state.sessions[incoming.chatId]?.workspace ?? null) !== entry.workspace) {
+              return {
+                card: {
+                  type: "raw",
+                  data: forumErrorCard({
+                    command: "/forum",
+                    message: "加载期间工作区已切换，结果未应用，请重新执行 /forum。",
+                  }),
+                },
+                toast: { type: "error", content: "工作区已切换" },
+              };
+            }
+            const nextRef = rememberForumRef({
+              kind: "list",
+              chatId: entry.chatId,
+              workspace: entry.workspace,
+              ...(category ? { category } : {}),
+              ...(status ? { status } : {}),
+              ...(search ? { search } : {}),
+              page: action.page,
+              result: res,
+            });
+            return render(
+              forumListCard({
                 ref: nextRef,
                 workspace: entry.workspace,
                 result: res,
                 page: action.page,
                 category,
                 status,
-              }));
-            } catch (err) {
-              if (forumCardGen.get(incoming.messageId) !== gen) return;
-              await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
-                command: "/forum",
-                workspace: entry.workspace,
-                message: formatForumRpcError(err, "forum/list"),
-              }));
-            }
-          }).catch((err: unknown) => logError("feishu.forum.list.failed", err, { messageId: incoming.messageId }));
-          return {
-            card: {
-              type: "raw",
-              data: forumLoadingCard({
-                command: "/forum",
-                target: category ?? "帖子列表",
-                workspace: entry.workspace,
-                detail: "正在加载论坛帖子列表，完成后自动更新本卡片…",
               }),
-            },
-            toast: { type: "loading", content: "正在加载论坛…" },
-          };
+              `第 ${action.page + 1} 页`,
+              "info",
+            );
+          } catch (err) {
+            if (forumCardGen.get(incoming.messageId) !== gen) {
+              return { toast: { type: "info", content: "已切换页面" } };
+            }
+            return {
+              card: {
+                type: "raw",
+                data: forumErrorCard({
+                  command: "/forum",
+                  workspace: entry.workspace,
+                  message: formatForumRpcError(err, "forum/list"),
+                }),
+              },
+              toast: { type: "error", content: "加载论坛失败" },
+            };
+          }
         }
         // forum_show
         const postId = action.postId;
-        void Promise.resolve().then(async () => {
-          try {
-            const res = await rpc.call<ForumGetResult>("forum/get", {
-              post_id: postId,
-              origin,
-            } satisfies ForumGetParams);
-            if (forumCardGen.get(incoming.messageId) !== gen) return;
-            if ((state.sessions[incoming.chatId]?.workspace ?? null) !== entry.workspace) {
-              await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
-                command: "/forum show",
-                target: postId,
-                message: "加载期间工作区已切换，结果未应用，请重新执行 /forum。",
-              }));
-              return;
-            }
-            const nextRef = rememberForumRef({
-              kind: "detail",
-              chatId: entry.chatId,
-              workspace: entry.workspace,
-              postId: res.post.id,
-              result: res,
-            });
-            await deps.feishu.updateCard(incoming.messageId, forumDetailCard({
+        try {
+          const res = await rpc.call<ForumGetResult>("forum/get", {
+            post_id: postId,
+            origin,
+          } satisfies ForumGetParams);
+          if (forumCardGen.get(incoming.messageId) !== gen) {
+            return { toast: { type: "info", content: "已切换页面" } };
+          }
+          if ((state.sessions[incoming.chatId]?.workspace ?? null) !== entry.workspace) {
+            return {
+              card: {
+                type: "raw",
+                data: forumErrorCard({
+                  command: "/forum show",
+                  target: postId,
+                  message: "加载期间工作区已切换，结果未应用，请重新执行 /forum。",
+                }),
+              },
+              toast: { type: "error", content: "工作区已切换" },
+            };
+          }
+          const nextRef = rememberForumRef({
+            kind: "detail",
+            chatId: entry.chatId,
+            workspace: entry.workspace,
+            postId: res.post.id,
+            result: res,
+          });
+          return render(
+            forumDetailCard({
               ref: nextRef,
               workspace: entry.workspace,
               post: res.post,
               replies: res.replies,
-            }));
-          } catch (err) {
-            if (forumCardGen.get(incoming.messageId) !== gen) return;
-            await deps.feishu.updateCard(incoming.messageId, forumErrorCard({
-              command: "/forum show",
-              target: postId,
-              workspace: entry.workspace,
-              message: formatForumRpcError(err, "forum/get"),
-              backRef: action.ref,
-            }));
-          }
-        }).catch((err: unknown) => logError("feishu.forum.show.failed", err, { messageId: incoming.messageId }));
-        return {
-          card: {
-            type: "raw",
-            data: forumLoadingCard({
-              command: "/forum show",
-              target: postId,
-              workspace: entry.workspace,
-              detail: "正在加载帖子正文与回帖，完成后自动更新本卡片…",
             }),
-          },
-          toast: { type: "loading", content: "正在加载帖子…" },
-        };
+            "已加载帖子",
+            "info",
+          );
+        } catch (err) {
+          if (forumCardGen.get(incoming.messageId) !== gen) {
+            return { toast: { type: "info", content: "已切换页面" } };
+          }
+          return {
+            card: {
+              type: "raw",
+              data: forumErrorCard({
+                command: "/forum show",
+                target: postId,
+                workspace: entry.workspace,
+                message: formatForumRpcError(err, "forum/get"),
+                backRef: action.ref,
+              }),
+            },
+            toast: { type: "error", content: "加载帖子失败" },
+          };
+        }
       }
       if (action.action === "toggle_watch") {
-        const next = !isWatched(incoming.chatId, action.sessionId);
-        await setWatched(incoming.chatId, action.sessionId, next);
-        if (next) {
-          await attachIfRunning(incoming.chatId, action.sessionId);
-        }
-        const refreshed = action.page === undefined
-          ? await sessionStatusCard(incoming.chatId)
-          : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false);
-        return render(refreshed, next ? "已关注该会话" : "已取消关注");
+        return await lock(incoming.chatId, async () => {
+          const next = !isWatched(incoming.chatId, action.sessionId);
+          await setWatched(incoming.chatId, action.sessionId, next);
+          if (next) {
+            await attachIfRunning(incoming.chatId, action.sessionId);
+          }
+          const refreshed = action.page === undefined
+            ? await sessionStatusCard(incoming.chatId)
+            : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false);
+          return render(refreshed, next ? "已关注该会话" : "已取消关注");
+        });
       }
       if (action.action === "new_session") {
-        const { card } = await createAndBindSession(incoming.chatId, action.workspace);
-        return render(card, "已新建会话");
+        return await lock(incoming.chatId, async () => {
+          const { card } = await createAndBindSession(incoming.chatId, action.workspace);
+          return render(card, "已新建会话");
+        });
       }
       if (action.action === "select_agent_profile") {
-        const { created, card } = await createAndBindSession(incoming.chatId, action.workspace, {
-          profile: action.profile,
+        return await lock(incoming.chatId, async () => {
+          const { created, card } = await createAndBindSession(incoming.chatId, action.workspace, {
+            profile: action.profile,
+          });
+          return render(card, `已启动 ACP Agent: ${created.backend_profile ?? action.profile}`);
         });
-        return render(card, `已启动 ACP Agent: ${created.backend_profile ?? action.profile}`);
       }
       if (action.action === "sessions_page") {
         return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false), `第 ${action.page + 1} 页`, "info");
@@ -3811,6 +3928,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const attemptReconnect = async (): Promise<void> => {
     if (closing || connected || reconnecting || !deps.reconnect) return;
     reconnecting = true;
+    const gen = ++reconnectGen;
     let next: RpcClient | null = null;
     try {
       next = await deps.reconnect();
@@ -3854,22 +3972,29 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       delayMs = initialDelayMs;
       attachDisconnect(next);
       logInfo("rpc.reconnected");
-      reconnecting = false;
       watchReady = true;
       for (const payload of bufferedWatch) onWatch(payload);
-      await reconcileActiveSessions();
-      await Promise.allSettled([...busy.keys()].filter((id) => chatsForSession(id).length).map((id) => follow(id)));
+      try {
+        await reconcileActiveSessions();
+        await Promise.allSettled([...busy.keys()].filter((id) => chatsForSession(id).length).map((id) => follow(id)));
+      } catch (err) {
+        logError("rpc.reconnect.reconcile.failed", err);
+      }
     } catch (err) {
+      connected = false;
       pendingRpc = null;
       next?.close();
-      reconnecting = false;
+      if (reconnectGen === gen) reconnecting = false;
       if (!closing) {
         logError("rpc.reconnect.failed", err, { retryInMs: delayMs });
         delayMs = Math.min(delayMs * 2, 30_000);
         scheduleReconnect();
       }
     } finally {
-      reconnecting = false;
+      if (reconnectGen === gen) {
+        reconnecting = false;
+        if (!closing && !connected) scheduleReconnect();
+      }
     }
   };
 
@@ -3904,7 +4029,17 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         ...subsBySession.values(),
       ];
       clearSubscriptions();
-      await Promise.allSettled(activeSubs.map((sub) => sub.unsubscribe()));
+      if (activeSubs.length > 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.allSettled(activeSubs.map((sub) => sub.unsubscribe())),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, 500);
+            timer.unref?.();
+          }),
+        ]);
+        if (timer !== undefined) clearTimeout(timer);
+      }
       started = false;
       rpc.close();
     },
@@ -4175,7 +4310,11 @@ function splitWords(raw: string): string[] {
   return words;
 }
 
-function decodeUtf8ArchiveChunk(buf: Buffer, eof: boolean): { text: string; consumedBytes: number } {
+function decodeUtf8ArchiveChunk(
+  buf: Buffer,
+  eof: boolean,
+  channelLabel = "当前通道",
+): { text: string; consumedBytes: number } {
   let validLen = buf.length;
   if (!eof && validLen > 0) {
     // Walk back at most 3 trailing bytes to avoid splitting a multi-byte UTF-8 sequence.
@@ -4201,7 +4340,7 @@ function decodeUtf8ArchiveChunk(buf: Buffer, eof: boolean): { text: string; cons
     const text = new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(0, validLen));
     return { text, consumedBytes: validLen };
   } catch {
-    throw new Error("该归档不是有效 UTF-8 文本，暂不支持在飞书预览。");
+    throw new Error(`该归档不是有效 UTF-8 文本，暂不支持在${channelLabel}预览。`);
   }
 }
 

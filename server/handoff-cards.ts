@@ -96,7 +96,8 @@ export function handoffCard(input: {
   page: number;
 }): FeishuCard {
   const { ref, workspace, sessionId, handoff } = input;
-  const pages = replyPages(handoff.prompt || "(空交接内容)");
+  const safePrompt = handoff.prompt || "(空交接内容)";
+  const pages = replyPages(safePrompt);
   const page = Math.max(0, Math.min(input.page, pages.length - 1));
   const artifacts: ArtifactInfo[] = handoff.artifacts ?? [];
   const shortId = handoff.handoff_id.slice(0, 8);

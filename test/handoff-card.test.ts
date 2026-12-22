@@ -7,6 +7,7 @@ import {
   splitPlainPromptChunks,
 } from "../server/handoff-cards.js";
 import { parseHandoffArgs } from "../server/session.js";
+import { sanitizeFeishuCard } from "../server/markdown-split.js";
 import type { HandoffResult } from "../server/rpc-types.js";
 
 function allButtons(node: unknown): Array<Record<string, unknown>> {
@@ -172,5 +173,23 @@ describe("handoff cards", () => {
     expect(parseHandoffArgs("--before 101").parseError).toContain("0..=100");
     expect(parseHandoffArgs("--unknown foo").parseError).toContain("未知选项");
     expect(parseHandoffArgs("show").parseError).toContain("用法");
+  });
+
+  test("handoffCard preserves raw Markdown on shared card and sanitizes cleanly at Feishu boundary", () => {
+    const card = handoffCard({
+      ref: "ref-san",
+      workspace: "/Users/dev/demo",
+      sessionId: "sess-12345678",
+      handoff: makeHandoff({
+        prompt: "Summary <T> and ![img](https://example.com/h.png)",
+        artifacts: [],
+      }),
+      page: 0,
+    });
+    expect(JSON.stringify(card)).toContain("Summary <T>");
+    const feishuJson = JSON.stringify(sanitizeFeishuCard(card));
+    expect(feishuJson).toContain("&lt;T>");
+    expect(feishuJson).toContain("[图片: img](https://example.com/h.png)");
+    expect(feishuJson).not.toContain("![img]");
   });
 });

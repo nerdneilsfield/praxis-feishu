@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createCardBuilders } from "./server/cards";
 import { createFeishuChannel } from "./server/channel";
-import type { BridgeConfig, CardBuilders, FeishuChannel, Store } from "./server/contracts";
+import type { BridgeConfig, CardBuilders, FeishuChannel, SessionController, Store } from "./server/contracts";
 import { openPraxisLink } from "./server/herdr";
 import { idHint, logError, logInfo } from "./server/log";
 import type { RpcClient } from "./server/rpc";
@@ -39,23 +39,27 @@ function resolveDomain(value: string | undefined): string | undefined {
 
 export function readConfig(env: NodeJS.ProcessEnv): BridgeConfig {
   const missing = ["PRAXIS_FEISHU_APP_ID", "PRAXIS_FEISHU_APP_SECRET", "PRAXIS_FEISHU_OWNER_OPEN_ID"].filter(
-    (key) => !env[key],
+    (key) => !env[key]?.trim(),
   );
   if (missing.length > 0) {
     throw new Error(`praxis-feishu: missing required env: ${missing.join(", ")}`);
   }
+  const feishuAppId = env.PRAXIS_FEISHU_APP_ID!.trim();
+  const feishuAppSecret = env.PRAXIS_FEISHU_APP_SECRET!.trim();
+  const ownerOpenId = env.PRAXIS_FEISHU_OWNER_OPEN_ID!.trim();
   const remote = env.PRAXIS_FEISHU_REMOTE?.trim() || undefined;
   const socketPath = env.PRAXIS_FEISHU_SOCKET?.trim()
     || (env.PRAXIS_FEISHU_STATE_DIR?.trim() ? daemonSocketPath(env.PRAXIS_FEISHU_STATE_DIR.trim()) : defaultDaemonSocket());
   const feishuDomain = resolveDomain(env.PRAXIS_FEISHU_DOMAIN);
+  const stateFile = env.PRAXIS_FEISHU_STATE_FILE?.trim() || defaultStateFile();
   return {
-    feishuAppId: env.PRAXIS_FEISHU_APP_ID!,
-    feishuAppSecret: env.PRAXIS_FEISHU_APP_SECRET!,
+    feishuAppId,
+    feishuAppSecret,
     ...(feishuDomain ? { feishuDomain } : {}),
-    ownerOpenId: env.PRAXIS_FEISHU_OWNER_OPEN_ID!,
+    ownerOpenId,
     ...(socketPath ? { socketPath } : {}),
     ...(remote ? { remote } : {}),
-    stateFile: env.PRAXIS_FEISHU_STATE_FILE || defaultStateFile(),
+    stateFile,
   };
 }
 
@@ -75,30 +79,42 @@ export async function startBridge(config: BridgeConfig, parts: BridgeParts): Pro
     ? undefined
     : () => openPraxisLink({ socketPath: config.socketPath, remote: config.remote });
   const rpc = parts.rpc ?? await openRpc!();
-  const cards = parts.cards ?? createCardBuilders();
-  const session = await createSession({
-    ownerOpenId: config.ownerOpenId,
-    store: parts.store,
-    rpc,
-    feishu: parts.channel.port,
-    cards,
-    version: CLI_VERSION,
-    ...(openRpc ? { reconnect: openRpc } : {}),
-  });
-  await parts.channel.start(session);
-  await session.startup();
-  logInfo("startup.ready", { remote: config.remote });
+  let session: SessionController | undefined;
+  let channelStarted = false;
   let stopped = false;
-  return async () => {
+  const stopAll = async (): Promise<void> => {
     if (stopped) return;
     stopped = true;
     logInfo("shutdown.started");
-    await Promise.allSettled([parts.channel.stop(), session.close()]);
+    await Promise.allSettled([
+      ...(channelStarted ? [parts.channel.stop()] : []),
+      ...(session ? [session.close()] : []),
+    ]);
     rpc.close();
   };
+  try {
+    const cards = parts.cards ?? createCardBuilders();
+    session = await createSession({
+      ownerOpenId: config.ownerOpenId,
+      store: parts.store,
+      rpc,
+      feishu: parts.channel.port,
+      cards,
+      version: CLI_VERSION,
+      ...(openRpc ? { reconnect: openRpc } : {}),
+    });
+    await session.startup();
+    channelStarted = true;
+    await parts.channel.start(session);
+    logInfo("startup.ready", { remote: config.remote });
+    return stopAll;
+  } catch (err) {
+    await stopAll().catch(() => undefined);
+    throw err;
+  }
 }
 
-async function main(): Promise<void> {
+async function main(parts?: BridgeParts): Promise<void> {
   const config = readConfig(process.env);
   logInfo("startup.config.loaded", {
     appId: idHint(config.feishuAppId),
@@ -107,15 +123,30 @@ async function main(): Promise<void> {
     stateFile: config.stateFile,
     remote: config.remote,
   });
-  const shutdown = await startBridge(config, {
-    channel: createFeishuChannel(config),
-    store: createFileStore(config.stateFile),
-  });
+  let shutdown: (() => Promise<void>) | undefined;
   let stopping = false;
+  let startPromise: Promise<() => Promise<void>> | undefined;
+  let shutdownPromise: Promise<void> | undefined;
+  const runShutdown = (): Promise<void> => {
+    shutdownPromise ??= (async () => {
+      if (!shutdown && startPromise) {
+        try {
+          shutdown = await startPromise;
+        } catch {
+          // startBridge already cleans up before rejecting; main() handles the error.
+        }
+      }
+      if (shutdown) {
+        await shutdown();
+      }
+    })();
+    return shutdownPromise;
+  };
   const stop = (signal: NodeJS.Signals): void => {
     if (stopping) {
       logInfo("shutdown.forced", { signal });
       process.exit(1);
+      return;
     }
     stopping = true;
     logInfo("shutdown.signal", { signal });
@@ -123,15 +154,38 @@ async function main(): Promise<void> {
       logInfo("shutdown.timed_out");
       process.exit(1);
     }, SHUTDOWN_GRACE_MS);
-    shutdown()
+    runShutdown()
       .catch((err: unknown) => logError("shutdown.failed", err))
       .finally(() => {
         clearTimeout(deadline);
+        process.off("SIGINT", stop);
+        process.off("SIGTERM", stop);
         process.exit(0);
       });
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  try {
+    startPromise = startBridge(
+      config,
+      parts ?? {
+        channel: createFeishuChannel(config),
+        store: createFileStore(config.stateFile),
+      },
+    );
+    shutdown = await startPromise;
+    if (stopping) {
+      await runShutdown();
+    }
+  } catch (err) {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    if (stopping && shutdownPromise) {
+      await shutdownPromise;
+      return;
+    }
+    throw err;
+  }
 }
 
 export function cliUsage(): string {
@@ -184,7 +238,10 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
+export async function runCli(
+  argv: readonly string[] = process.argv.slice(2),
+  parts?: BridgeParts,
+): Promise<number> {
   let args: CliArgs;
   try {
     args = parseCliArgs(argv);
@@ -209,7 +266,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     }
   }
   try {
-    await main();
+    await main(parts);
   } catch (err) {
     logError("startup.failed", err);
     return 1;

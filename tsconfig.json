@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["index.server.ts", "telegram.server.ts", "cli.ts", "telegram-cli.ts", "bridge-cli.ts", "server/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": ["index.server.ts", "telegram.server.ts", "bridge-cli.ts", "server/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
 }

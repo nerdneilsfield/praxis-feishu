@@ -4,6 +4,9 @@
   "description": "Drive a Praxis daemon from a private Feishu/Lark chat.",
   "type": "module",
   "license": "MIT",
+  "engines": {
+    "bun": ">=1.3.13"
+  },
   "keywords": [
     "feishu",
     "lark",

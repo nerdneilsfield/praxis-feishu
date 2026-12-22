@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createCardBuilders } from "../server/cards.js";
+import { sanitizeFeishuCard } from "../server/markdown-split.js";
 import type { DaemonStatusResult } from "../server/rpc-types.js";
 
 const cards = createCardBuilders();
@@ -197,5 +198,84 @@ describe("cards", () => {
       elements: [{ tag: "markdown", content: "step 1" }],
     });
     expect(withReasoning.body.elements[1]).toMatchObject({ tag: "markdown", content: "hello" });
+  });
+
+  test("reasoningPanel and panel preserve raw Markdown for shared consumers and sanitize cleanly at Feishu boundary", () => {
+    const rawReasoning = "Think <int> ![pic](https://example.com/a.png)";
+    const card = cards.reply("ok", "done", undefined, rawReasoning);
+    const rawText = json(card);
+    expect(rawText).toContain(`思考 · ${rawReasoning.length} 字`);
+    expect(rawText).toContain("<int>");
+    expect(rawText).toContain("![pic](https://example.com/a.png)");
+
+    const feishuText = json(sanitizeFeishuCard(card));
+    expect(feishuText).toContain(`思考 · ${rawReasoning.length} 字`);
+    expect(feishuText).toContain("&lt;int>");
+    expect(feishuText).toContain("[图片: pic](https://example.com/a.png)");
+    expect(feishuText).not.toContain("![pic]");
+
+    const p = cards.panel({
+      id: "p1",
+      session_id: "sess-1234",
+      turn_id: "turn-1",
+      revision: 1,
+      title: "Panel",
+      body: "Body <div>bad</div> and ![](https://example.com/x.png)",
+      actions: [],
+      updated_at: 1,
+    });
+    expect(json(p)).toContain("<div>bad</div>");
+    const pFeishuText = json(sanitizeFeishuCard(p));
+    expect(pFeishuText).toContain("&lt;div>");
+    expect(pFeishuText).toContain("[图片](https://example.com/x.png)");
+  });
+
+  test("enforces Card 2.0 component limits in forkResult, workspacePicker, queue, table, and questionCard", () => {
+    const longDraft = "x".repeat(1200);
+    const forked = cards.forkResult("sess-1", 5, { content: longDraft, images: [] });
+    const forkedText = json(forked);
+    expect(forkedText).toContain('"max_length":1000');
+    expect(forkedText).toContain("已截断预填");
+    const inputEl = (forked as { body: { elements: Array<{ elements?: Array<Record<string, unknown>> }> } }).body.elements
+      .flatMap((e) => e.elements ?? [])
+      .find((e) => e.tag === "input");
+    expect((inputEl?.default_value as string).length).toBe(1000);
+
+    const manyWorkspaces = Array.from({ length: 45 }, (_, i) => `/work/ws-${i}`);
+    const wsCard = cards.workspacePicker({ workspaces: manyWorkspaces, current: "/work/ws-0" });
+    const wsText = json(wsCard);
+    expect(wsText).toContain("还有 15 项未展示");
+    expect(wsText).not.toContain("ws-30");
+
+    const manyQueue = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, kind: "queue", text: `msg ${i + 1}` }));
+    const qCard = cards.queue({ sessionId: "sess-1", items: manyQueue });
+    const qText = json(qCard);
+    expect(qText).toContain("还有 10 项未展示");
+    expect(qText).not.toContain("msg 31");
+
+    const cols = Array.from({ length: 55 }, (_, i) => `C${i}`);
+    const rows = Array.from({ length: 200 }, (_, r) => cols.map((_, c) => `r${r}_c${c}_${"z".repeat(12)}`));
+    const tblCard = cards.table("Big Table", cols, rows);
+    const tblJson = json(tblCard);
+    expect(Buffer.byteLength(tblJson, "utf8")).toBeLessThanOrEqual(28_000);
+    expect(tblJson).toContain("列数已截断至 50/55");
+    expect(tblJson).toContain("行数已截断至");
+
+    const qForm = cards.decision({
+      sessionId: "s",
+      decisionId: "d",
+      kind: "question",
+      summary: "",
+      paths: [],
+      diff: "",
+      questions: [{
+        question: "Pick",
+        multi: false,
+        fields: [{ name: "f0", label: "Choice", type: "select", options: [] }],
+      }],
+    });
+    const qFormJson = json(qForm);
+    expect(qFormJson).not.toContain('"tag":"select_static"');
+    expect(qFormJson).toContain('"tag":"input"');
   });
 });

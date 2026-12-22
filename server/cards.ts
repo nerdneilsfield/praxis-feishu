@@ -195,9 +195,9 @@ function questionCard(input: {
         const base = { name: `q${index}f${i}`, required: field.required, width: "fill" };
         const initial = field.default == null ? undefined : String(field.default);
         fields.push(md(field.label));
-        if (field.type === "select") {
+        if (field.type === "select" && field.options && field.options.length > 0) {
           fields.push({ ...base, tag: "select_static", initial_option: initial, placeholder: plain("请选择"),
-            options: field.options?.map(o => ({ text: plain(o.label), value: o.value ?? o.label })) });
+            options: field.options.map(o => ({ text: plain(o.label), value: o.value ?? o.label })) });
         } else {
           fields.push({ ...base, tag: "input", default_value: initial,
             placeholder: plain(field.type === "number" ? "请输入数值" : "请输入") });
@@ -794,16 +794,54 @@ export function createCardBuilders(): CardBuilders {
     },
 
     table(title, columns, rows) {
-      return card(title || "praxis · 表格", "grey", [{
-        tag: "table", page_size: 5,
-        columns: columns.map((display_name, i) => ({ name: "c" + i, display_name, data_type: "text" })),
-        rows: rows.map(row => Object.fromEntries(row.map((cell, i) => ["c" + i, String(cell ?? "")]))),
-      }]);
+      const MAX_TABLE_COLUMNS = 50;
+      const MAX_TABLE_CARD_BYTES = 28_000;
+      const colTruncated = columns.length > MAX_TABLE_COLUMNS;
+      const keptCols = colTruncated ? columns.slice(0, MAX_TABLE_COLUMNS) : columns;
+      const colDefs = keptCols.map((display_name, i) => ({ name: "c" + i, display_name, data_type: "text" }));
+      const mappedRows = rows.map((row) =>
+        Object.fromEntries(keptCols.map((_, i) => ["c" + i, String(row[i] ?? "")])),
+      );
+
+      const buildTableCard = (rowCount: number): FeishuCard => {
+        const slicedRows = mappedRows.slice(0, rowCount);
+        const rowTruncated = rowCount < mappedRows.length;
+        const notes: string[] = [];
+        if (colTruncated) notes.push(`列数已截断至 ${keptCols.length}/${columns.length}`);
+        if (rowTruncated) notes.push(`行数已截断至 ${rowCount}/${rows.length}`);
+        const elements: Array<Record<string, unknown>> = [{
+          tag: "table",
+          page_size: 5,
+          columns: colDefs,
+          rows: slicedRows,
+        }];
+        if (notes.length > 0) elements.push(md(`_${notes.join(" · ")}_`));
+        return card(title || "praxis · 表格", "grey", elements);
+      };
+
+      const fullCard = buildTableCard(mappedRows.length);
+      if (Buffer.byteLength(JSON.stringify(fullCard), "utf8") <= MAX_TABLE_CARD_BYTES) {
+        return fullCard;
+      }
+
+      let lo = 0;
+      let hi = mappedRows.length;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (Buffer.byteLength(JSON.stringify(buildTableCard(mid)), "utf8") <= MAX_TABLE_CARD_BYTES) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return buildTableCard(lo);
     },
 
     panel(panel) {
       const elements = [md(`会话 \`${panel.session_id.slice(0, 8)}\` · ${panel.turn_id} · v${panel.revision}`)];
-      if (panel.body) elements.push(md(excerpt(panel.body, CARD_TEXT_LIMIT)));
+      if (panel.body) {
+        elements.push(md(excerpt(panel.body, CARD_TEXT_LIMIT)));
+      }
       for (const action of panel.actions ?? []) {
         elements.push(button(action.label, { action: "panel_action", sessionId: panel.session_id,
           panelId: panel.id, panelRevision: panel.revision, name: action.name }));
@@ -844,12 +882,14 @@ export function createCardBuilders(): CardBuilders {
     },
 
     workspacePicker(input) {
+      const MAX_PICKER_ENTRIES = 30;
       const elements: Array<Record<string, unknown>> = [];
       if (input.prompt) elements.push(md(input.prompt));
       if (input.workspaces.length === 0) {
         elements.push(md("没有可用的已信任工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。"));
       } else {
-        for (const workspace of input.workspaces) {
+        const shown = input.workspaces.slice(0, MAX_PICKER_ENTRIES);
+        for (const workspace of shown) {
           const name = workspaceName(workspace);
           const isCurrent = workspace === input.current;
           elements.push(md(isCurrent ? `\`${workspace}\` · **当前**` : `\`${workspace}\``));
@@ -858,6 +898,9 @@ export function createCardBuilders(): CardBuilders {
             { action: "select_workspace", workspace },
             isCurrent ? "primary" : "default",
           ));
+        }
+        if (input.workspaces.length > shown.length) {
+          elements.push(md(`还有 ${input.workspaces.length - shown.length} 项未展示`));
         }
       }
       return menuCard("praxis · 选择工作区", "grey", elements, "sessions");
@@ -1093,11 +1136,17 @@ export function createCardBuilders(): CardBuilders {
     },
 
     forkResult(sessionId, seq, draft) {
+      const INPUT_MAX_LENGTH = 1000;
       const elements = [md(`已切换到新会话 \`${sessionId}\` · 截至 #${seq}`)];
       if (draft) {
         if (draft.images?.length) elements.push(md("原图需在聊天中重新附上，表单仅发送文字：" + draft.images.map(i => i.name || i.sha256).join("、")));
+        const truncated = draft.content.length > INPUT_MAX_LENGTH;
+        const defaultValue = truncated ? sliceSafe(draft.content, INPUT_MAX_LENGTH) : draft.content;
+        if (truncated) {
+          elements.push(md(`原草稿共 ${draft.content.length} 字，输入框上限 ${INPUT_MAX_LENGTH} 字，已截断预填。`));
+        }
         elements.push({ tag: "form", name: "draft", elements: [
-          { tag: "input", name: "question", input_type: "multiline_text", rows: 5, default_value: draft.content },
+          { tag: "input", name: "question", input_type: "multiline_text", rows: 5, max_length: INPUT_MAX_LENGTH, default_value: defaultValue },
           { ...button("发送文字", { action: "send_draft", sessionId }, "primary"), name: "submit", form_action_type: "submit" },
         ] });
       }
@@ -1144,17 +1193,22 @@ export function createCardBuilders(): CardBuilders {
     },
 
     queue(input) {
+      const MAX_QUEUE_ENTRIES = 30;
       const elements: Array<Record<string, unknown>> = [
         md(`会话 \`${input.sessionId.slice(0, 8)}\` · 待交付消息 ${input.items.length} 条`),
       ];
       if (input.items.length === 0) {
         elements.push(md("（队列为空）"));
       } else {
-        for (const item of input.items) {
+        const shown = input.items.slice(0, MAX_QUEUE_ENTRIES);
+        for (const item of shown) {
           const kindLabel = item.kind === "steer" ? "补充" : item.kind === "redirect" ? "改向" : "排队";
           const paused = item.paused ? " · 已暂停" : "";
           elements.push(md(`**#${item.seq}** · ${kindLabel}${paused}\n${excerpt(item.text, 400)}`));
           elements.push(button(`删除 #${item.seq}`, { action: "dismiss_inbox", sessionId: input.sessionId, seq: item.seq }, "danger"));
+        }
+        if (input.items.length > shown.length) {
+          elements.push(md(`还有 ${input.items.length - shown.length} 项未展示`));
         }
         elements.push(button("清空全部", { action: "clear_queue", sessionId: input.sessionId }, "danger"));
       }

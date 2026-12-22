@@ -3,19 +3,34 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { resolveBridgeRoute } from "../bridge-cli.js";
+import { resolveBridgeRoute, resolveInvokedName } from "../bridge-cli.js";
 
 // 发版只在推 v* 标签时由工作流执行，本地跑不了真实发布：这里对着工作流文件核对规则。
 // 不引入 YAML 库：工作流是手写的固定缩进，按步骤切开就够用。
 
 const workflow = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
+const homebrewCaskScript = readFileSync(new URL("../scripts/homebrew-cask.sh", import.meta.url), "utf8");
+const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+  engines?: { bun?: string };
+};
 
 /** 工作流的每一步（以 `- name:`、`- uses:` 或 `- run:` 开始的那一段）。 */
 function steps(): string[] {
   const out: string[] = [];
+  let inStep = false;
   for (const line of workflow.split("\n")) {
-    if (/^ {6}- (name|uses|run):/.test(line)) out.push("");
-    if (out.length > 0) out[out.length - 1] += `${line}\n`;
+    if (/^ {6}- (name|uses|run):/.test(line)) {
+      out.push(`${line}\n`);
+      inStep = true;
+      continue;
+    }
+    if (inStep) {
+      if (/^\S|^ {0,5}\S/.test(line)) {
+        inStep = false;
+      } else {
+        out[out.length - 1] += `${line}\n`;
+      }
+    }
   }
   return out;
 }
@@ -64,8 +79,13 @@ describe("release workflow", () => {
     expect(releaseStep()).toContain("--prerelease");
   });
 
-  test("纯 Bun 构建与测试：没有 Node.js / npm pack / npm publish / Windows 产物", () => {
-    expect(workflow).toContain("oven-sh/setup-bun@v2");
+  test("纯 Bun 构建与测试：固定 Bun 1.4.5 与 engines.bun，无 Node.js / npm / Windows 产物", () => {
+    expect(packageJson.engines?.bun).toBe(">=1.3.13");
+    const setupBunSteps = steps().filter((step) => step.includes("oven-sh/setup-bun@v2"));
+    expect(setupBunSteps.length).toBeGreaterThanOrEqual(2);
+    for (const step of setupBunSteps) {
+      expect(step).toContain('bun-version: "1.4.5"');
+    }
     expect(workflow).toContain("bun install --frozen-lockfile");
     expect(workflow).toContain("bun run typecheck");
     expect(workflow).toContain("bun test");
@@ -73,26 +93,50 @@ describe("release workflow", () => {
     expect(workflow).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|id-token|--provenance/);
   });
 
-  test("只产出 4 个 Unix Bun AOT 独立归档与 SHA256SUMS，并用 github.token 发布", () => {
-    expect(workflow).toContain("./scripts/package-aot.sh all");
+  test("Linux 与 macOS 原生并行矩阵构建、签名校验、冒烟测试并生成 SHA256SUMS 发布", () => {
+    expect(workflow).toContain("os: ubuntu-latest");
+    expect(workflow).toContain("os: macos-latest");
+    expect(workflow).toContain("linux-x64 linux-arm64");
+    expect(workflow).toContain("darwin-arm64 darwin-x64");
+    expect(workflow).toContain("./scripts/package-aot.sh");
+    expect(workflow).toContain("codesign -vvv --verify");
+    expect(workflow).toContain("praxis-bridge");
+    expect(workflow).toContain("praxis-feishu");
+    expect(workflow).toContain("praxis-telegram");
+
     const step = releaseStep();
     expect(step).toContain("dist-aot/praxis-bridge-*.tar.gz");
     expect(step).toContain("test ${#aot_assets[@]} -eq 4");
+    expect(step).toContain("cd dist-aot && sha256sum praxis-bridge-*.tar.gz");
     expect(step).toContain("SHA256SUMS");
     expect(step).toContain("GH_TOKEN: ${{ github.token }}");
   });
 
-  test("稳定版通过 TAP_GITHUB_TOKEN 自动更新 nerdneilsfield/homebrew-apps 的 Casks/praxis-bridge.rb", () => {
+  test("稳定版下载工作流产物 SHA256SUMS 后仅用 TAP_GITHUB_TOKEN 更新 nerdneilsfield/homebrew-apps", () => {
     expect(workflow).toContain("homebrew:");
     expect(workflow).toContain('if: "!contains(github.ref_name, \'-\')"');
     const step = homebrewStep();
     expect(step).toContain("TAP_GITHUB_TOKEN");
+    expect(step).not.toContain("gh release download");
     expect(step).toContain("nerdneilsfield/homebrew-apps");
     expect(step).toContain('./scripts/homebrew-cask.sh "$version" SHA256SUMS > tap/Casks/praxis-bridge.rb');
     expect(step).toContain("git add Casks/praxis-bridge.rb");
   });
 
-  test("bridge-cli 按子命令或调用名正确分流 feishu 与 telegram", () => {
+  test("homebrew-cask.sh 对整个 staged 目录移除 com.apple.quarantine（包含 wrapper 脚本）", () => {
+    expect(homebrewCaskScript).toContain(
+      'run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{staged_path}}/praxis-bridge-#{version}"]',
+    );
+    expect(homebrewCaskScript).not.toContain("{{staged_path}}/praxis-bridge-#{version}/praxis-bridge");
+  });
+
+  test("bridge-cli 忽略虚拟 /$bunfs/ 路径回退到 execPath，并按子命令或调用名正确分流", () => {
+    expect(resolveInvokedName("/$bunfs/root/praxis-bridge", "/usr/local/bin/praxis-feishu")).toBe("praxis-feishu");
+    expect(resolveInvokedName("$bunfs/root/bridge-cli.js", "/opt/bin/praxis-telegram")).toBe("praxis-telegram");
+    expect(resolveInvokedName("C:/$bunfs/root/praxis-bridge.exe", "/tmp/praxis-bridge")).toBe("praxis-bridge");
+    expect(resolveInvokedName(undefined, "/opt/homebrew/bin/praxis-bridge")).toBe("praxis-bridge");
+    expect(resolveInvokedName("/usr/local/bin/praxis-feishu", "/usr/local/bin/bun")).toBe("praxis-feishu");
+
     expect(resolveBridgeRoute(["feishu", "--help"], "praxis-bridge")).toEqual({ kind: "feishu", args: ["--help"] });
     expect(resolveBridgeRoute(["telegram", "--env-file", "a.env"], "praxis-bridge")).toEqual({
       kind: "telegram",

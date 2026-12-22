@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { FEISHU_MAX_TABLES_PER_CARD, replyPages } from "../server/cards.js";
-import { sanitizeMarkdownForFeishuCard, splitMarkdownGreedy, tailMarkdownSafe, utf8Bytes } from "../server/markdown-split.js";
+import { sanitizeFeishuCard, sanitizeMarkdownForFeishuCard, splitMarkdownGreedy, tailMarkdownSafe, utf8Bytes } from "../server/markdown-split.js";
 
 function makeTable(rows: number, pad = 20): string {
   const lines = [
@@ -111,6 +111,30 @@ describe("splitMarkdownGreedy", () => {
     expect(tailCode.trimEnd().endsWith("```")).toBe(true);
   });
 
+  test("tailMarkdownSafe separates ellipsis from a leading GFM table with a blank line within budget", () => {
+    const intro = "前文说明。".repeat(20); // 100 chars: fits on page 1, leaving table alone on page 2
+    const table = [
+      "| 列1 | 列2 |",
+      "| --- | --- |",
+      "| v1 | v2 |",
+    ].join("\n");
+    const full = `${intro}\n\n${table}`;
+    const tail = tailMarkdownSafe(full, 100);
+    expect(tail).toBe(`…\n\n${table}`);
+    expect(tail.length).toBeLessThanOrEqual(100);
+
+    // When adding "…\n\n" (3 chars) would exceed budget (>= 80), omit ellipsis instead of overflowing.
+    const wideTable = [
+      "| column_alpha | column_beta | column_gamma |",
+      "| --- | --- | --- |",
+      "| value_1 | value_2 | value_3 |",
+    ].join("\n");
+    const tightBudget = wideTable.length + 2; // > 80, fits wideTable alone but not "…\n\n" + wideTable
+    const tightTail = tailMarkdownSafe(`${intro}\n\n${wideTable}`, tightBudget);
+    expect(tightTail).toBe(wideTable);
+    expect(tightTail.length).toBeLessThanOrEqual(tightBudget);
+  });
+
   test("enforces UTF-8 maxBytes budget on CJK text, tables, and code blocks without splitting surrogates", () => {
     // 100 CJK chars = 100 chars (< 2600), 300 UTF-8 bytes
     const cjkPara = "中文测试段落。".repeat(20); // 140 chars, 420 bytes
@@ -160,5 +184,143 @@ describe("sanitizeMarkdownForFeishuCard", () => {
     expect(sanitized).toContain("rel (`server/cards.ts`)");
     expect(sanitized).toContain("```text\n| col1 | col2 |\n| --- | --- |\n| <val> | 123 |\n```");
     expect(sanitized).toContain("```ts\nconst x: Array<string> = [];\n```");
+  });
+
+  test("rewrites external http(s) image syntax to links while preserving Feishu img_keys and code spans", () => {
+    const md = [
+      "Look: ![diagram](https://example.com/a.png) and ![](http://example.com/b.jpg).",
+      "Feishu key: ![ok](img_v2_abc123) and ![ok3](img_v3_xyz-9).",
+      "Local: ![local](./local.png).",
+      "Code: `![keep](https://example.com/in-code.png)`.",
+      "```md\n![keep](https://example.com/in-fence.png)\n```",
+    ].join("\n\n");
+
+    const sanitized = sanitizeMarkdownForFeishuCard(md);
+    expect(sanitized).toContain("[图片: diagram](https://example.com/a.png)");
+    expect(sanitized).toContain("[图片](http://example.com/b.jpg)");
+    expect(sanitized).not.toContain("![diagram]");
+    expect(sanitized).not.toContain("![](");
+    expect(sanitized).toContain("![ok](img_v2_abc123)");
+    expect(sanitized).toContain("![ok3](img_v3_xyz-9)");
+    expect(sanitized).toContain("local (`./local.png`)");
+    expect(sanitized).toContain("`![keep](https://example.com/in-code.png)`");
+    expect(sanitized).toContain("```md\n![keep](https://example.com/in-fence.png)\n```");
+  });
+
+  test("strictly validates <font> and <at> tags and escapes malformed, unclosed, or stray ones", () => {
+    const md = [
+      "Good: <font color='red'>err</font> <font color=\"blue\">info</font> <at id=all></at> <at id=\"ou_1\">Bob</at>.",
+      "Bad color: <font color='neonpink'>x</font>.",
+      "Bad attr: <font color='red' size='12'>x</font> <font>x</font> <font color=red>x</font>.",
+      "Unclosed: <font color='red'>oops",
+      "Stray close: bye</font> and </at>.",
+      "Bad at: <at>no-id</at> <at user_id=\"ou_1\">Bob</at> <at id=all>unclosed.",
+      "Misnested: <font color='red'><at id=all></font></at>.",
+    ].join("\n\n");
+
+    const sanitized = sanitizeMarkdownForFeishuCard(md);
+    expect(sanitized).toContain("<font color='red'>err</font>");
+    expect(sanitized).toContain('<font color="blue">info</font>');
+    expect(sanitized).toContain("<at id=all></at>");
+    expect(sanitized).toContain('<at id="ou_1">Bob</at>');
+
+    expect(sanitized).toContain("&lt;font color='neonpink'>x&lt;/font>");
+    expect(sanitized).toContain("&lt;font color='red' size='12'>x&lt;/font>");
+    expect(sanitized).toContain("&lt;font>x&lt;/font>");
+    expect(sanitized).toContain("&lt;font color=red>x&lt;/font>");
+    expect(sanitized).toContain("&lt;font color='red'>oops");
+    expect(sanitized).toContain("bye&lt;/font> and &lt;/at>");
+    expect(sanitized).toContain("&lt;at>no-id&lt;/at>");
+    expect(sanitized).toContain('&lt;at user_id="ou_1">Bob&lt;/at>');
+    expect(sanitized).toContain("&lt;at id=all>unclosed");
+    expect(sanitized).toContain("&lt;font color='red'><at id=all>&lt;/font></at>");
+  });
+
+  test("parses 2-dash table separators, stops before prose/headings/lists with stray pipes, and surrounds tables with blank lines", () => {
+    const md = [
+      "前文说明：",
+      "| 列1 | 列2 |",
+      "|:--|--:|",
+      "| a | b |",
+      "这是紧跟在表格后的正文，里面有一个 | 符号。",
+      "## 带 | 的标题",
+      "- 带 | 的列表项",
+    ].join("\n");
+
+    const sanitized = sanitizeMarkdownForFeishuCard(md, { tablesAsCode: true });
+    expect(sanitized).toContain("```text\n| 列1 | 列2 |\n|:--|--:|\n| a | b |\n```");
+    expect(sanitized).toContain("这是紧跟在表格后的正文，里面有一个 | 符号。");
+    expect(sanitized).not.toContain("这是紧跟在表格后的正文，里面有一个 | 符号。\n```");
+
+    const chunks = splitMarkdownGreedy(md, { maxChars: 2000 });
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toContain("前文说明：\n\n| 列1 | 列2 |\n|:--|--:|\n| a | b |\n\n这是紧跟在表格后的正文");
+  });
+
+  test("preserves balanced parentheses in URLs for both http(s) links/images and non-http links", () => {
+    const md = [
+      "Wiki: ![Diagram](https://en.wikipedia.org/wiki/Function_(mathematics)) and [nested](https://example.com/a(b(c))_(d)).",
+      "Local: [fn](file:///tmp/foo_(1).ts) and ![pic](assets/fig_(2).png).",
+    ].join("\n\n");
+
+    const sanitized = sanitizeMarkdownForFeishuCard(md);
+    expect(sanitized).toBe([
+      "Wiki: [图片: Diagram](https://en.wikipedia.org/wiki/Function_(mathematics)) and [nested](https://example.com/a(b(c))_(d)).",
+      "Local: fn (`file:///tmp/foo_(1).ts`) and pic (`assets/fig_(2).png`).",
+    ].join("\n\n"));
+  });
+});
+
+describe("sanitizeFeishuCard", () => {
+  test("non-mutatingly clones and sanitizes nested markdown elements while leaving non-markdown fields untouched", () => {
+    const original = {
+      schema: "2.0",
+      header: { title: { tag: "plain_text", content: "Title <raw> ![img](https://example.com/h.png)" }, template: "blue" },
+      body: {
+        elements: [
+          { tag: "markdown", content: "Top <script> ![top](https://example.com/t.png)" },
+          {
+            tag: "collapsible_panel",
+            header: { title: { tag: "plain_text", content: "思考 · <raw>" } },
+            elements: [{ tag: "markdown", content: "Think <int> ![p](https://example.com/p.png)" }],
+          },
+          {
+            tag: "column_set",
+            columns: [
+              { tag: "column", elements: [{ tag: "markdown", content: "Col <tag>" }] },
+              { tag: "column", elements: [{ tag: "button", text: { tag: "plain_text", content: "<btn>" } }] },
+            ],
+          },
+          {
+            tag: "form",
+            name: "f",
+            elements: [
+              { tag: "markdown", content: "Form <field>" },
+              { tag: "input", name: "q", default_value: "<keep_input>" },
+            ],
+          },
+          { tag: "div", text: { tag: "plain_text", content: "Div <raw>" } },
+        ],
+      },
+    };
+    const snapshot = structuredClone(original);
+    const sanitized = sanitizeFeishuCard(original);
+
+    // Non-mutating: caller's shared card stays raw (for Telegram).
+    expect(original).toEqual(snapshot);
+
+    // Non-markdown elements stay untouched.
+    expect(sanitized.header.title.content).toBe("Title <raw> ![img](https://example.com/h.png)");
+    const els = sanitized.body.elements;
+    expect((els[1] as { header: { title: { content: string } } }).header.title.content).toBe("思考 · <raw>");
+    expect((els[2] as { columns: Array<{ elements: Array<{ text: { content: string } }> }> }).columns[1]!.elements[0]!.text.content).toBe("<btn>");
+    expect((els[3] as { elements: Array<{ default_value?: string }> }).elements[1]!.default_value).toBe("<keep_input>");
+    expect((els[4] as { text: { content: string } }).text.content).toBe("Div <raw>");
+
+    // Nested markdown elements are sanitized.
+    expect((els[0] as { content: string }).content).toBe("Top &lt;script> [图片: top](https://example.com/t.png)");
+    expect((els[1] as { elements: Array<{ content: string }> }).elements[0]!.content).toBe("Think &lt;int> [图片: p](https://example.com/p.png)");
+    expect((els[2] as { columns: Array<{ elements: Array<{ content: string }> }> }).columns[0]!.elements[0]!.content).toBe("Col &lt;tag>");
+    expect((els[3] as { elements: Array<{ content: string }> }).elements[0]!.content).toBe("Form &lt;field>");
   });
 });

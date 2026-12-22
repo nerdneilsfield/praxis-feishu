@@ -162,11 +162,12 @@ export function forumDetailCard(input: {
     `作者：${authorLabel(post.author_kind, post.author_name, post.author_session_id)} · ${formatTime(post.created_at)} · ${post.reply_count} 条回复${tagsText}`,
   ];
 
-  const rawBody = post.body.trim() || "（无正文）";
-  const bodyTruncated = rawBody.length > FORUM_BODY_LIMIT;
+  const rawBody = post.body.trim();
+  const safeBody = rawBody || "（无正文）";
+  const bodyTruncated = safeBody.length > FORUM_BODY_LIMIT;
   const bodyText = bodyTruncated
-    ? `${excerpt(rawBody, FORUM_BODY_LIMIT)}\n\n_（正文共 ${rawBody.length} 字符，已截断；完整内容请用 \`praxis forum show ${shortId}\` 查看）_`
-    : rawBody;
+    ? `${excerpt(safeBody, FORUM_BODY_LIMIT)}\n\n_（正文共 ${rawBody.length} 字符，已截断；完整内容请用 \`praxis forum show ${shortId}\` 查看）_`
+    : safeBody;
 
   const elements: Array<Record<string, unknown>> = [
     md(metaLines.join("\n")),

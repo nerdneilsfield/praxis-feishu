@@ -377,4 +377,329 @@ describe("turn cards", () => {
     expect(lifecycle.at(-1)).toEqual({ phase: "done", attachmentSent: true });
     turns.close();
   });
+
+  test("streaming 230099 error immediately retries once with sanitization and updates lastWrite (no tight loop)", async () => {
+    jest.useFakeTimers();
+    const updates: string[] = [];
+    let rejectAll = false;
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard() { return "om_stream"; },
+      async updateCard(_id, card) {
+        const json = JSON.stringify(card);
+        updates.push(json);
+        if (rejectAll || json.includes("<bad>")) {
+          throw Object.assign(new Error("230099 invalid markdown"), { code: "format_error" });
+        }
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
+    turns.onDelta("s", "t", "hello <bad> world");
+    await advanceTimers(1000);
+    // Immediate single retry succeeds in sanitized mode at t=1000ms.
+    expect(updates).toHaveLength(2);
+    expect(updates[0]).toContain("<bad>");
+    expect(updates[1]).toContain("&lt;bad>");
+
+    // No extra timer loop after successful immediate retry.
+    await advanceTimers(2000);
+    expect(updates).toHaveLength(2);
+
+    // Subsequent delta stays in sanitized streaming mode.
+    turns.onDelta("s", "t", " <more>");
+    await advanceTimers(1000);
+    expect(updates).toHaveLength(3);
+    expect(updates[2]).toContain("&lt;more>");
+
+    // Even if sanitized card also fails, it must not enter a tight loop.
+    rejectAll = true;
+    turns.onDelta("s", "t", " <again>");
+    await advanceTimers(1000);
+    expect(updates).toHaveLength(4);
+    await advanceTimers(2000);
+    expect(updates).toHaveLength(4);
+    turns.close();
+  });
+
+  test("manual refresh() and setLive() recover from 230099 immediately when live === false", async () => {
+    const updates: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard() { return "om_manual"; },
+      async updateCard(_id, card) {
+        const json = JSON.stringify(card);
+        updates.push(json);
+        if (json.includes("<bad>")) {
+          throw Object.assign(new Error("230099 invalid markdown"), { code: "format_error" });
+        }
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), live: false, retryDelayMs: 0 });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
+    turns.onDelta("s", "t", "manual <bad> text");
+    expect(await turns.refresh("s", "t")).toBe(true);
+    expect(updates).toHaveLength(2);
+    expect(updates[0]).toContain("<bad>");
+    expect(updates[1]).toContain("&lt;bad>");
+
+    // setLive(true) also stays sanitized and succeeds.
+    await turns.setLive(true);
+    expect(updates).toHaveLength(3);
+    expect(updates[2]).toContain("&lt;bad>");
+    turns.close();
+  });
+
+  test("keeps reasoning raw in normal cards (un-inflated header) and sanitizes reasoning only on 230099 fallback", async () => {
+    const sent: string[] = [];
+    const updated: string[] = [];
+    let failRaw = false;
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        const json = JSON.stringify(card);
+        if (failRaw && json.includes("<think>")) {
+          throw Object.assign(new Error("230099"), { code: "format_error" });
+        }
+        sent.push(json);
+        return `om_${sent.length}`;
+      },
+      async updateCard(_id, card) {
+        const json = JSON.stringify(card);
+        if (failRaw && json.includes("<think>")) {
+          throw Object.assign(new Error("230099"), { code: "format_error" });
+        }
+        updated.push(json);
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    await turns.onStarted({ sessionId: "s", turnId: "t-raw", chatId: "c" });
+    const rawReasoning = "Think <tag>";
+    turns.onReasoningDelta("s", "t-raw", rawReasoning);
+    await turns.onFinished({ sessionId: "s", turnId: "t-raw", chatId: "c", text: "done", ok: true });
+    expect(updated.at(-1)).toContain(`思考 · ${rawReasoning.length} 字`);
+    expect(updated.at(-1)).toContain("Think <tag>");
+
+    // On 230099 fallback, reasoning is sanitized with tablesAsCode.
+    failRaw = true;
+    await turns.onStarted({ sessionId: "s", turnId: "t-san", chatId: "c" });
+    turns.onReasoningDelta("s", "t-san", "Check <think>\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
+    await turns.onFinished({ sessionId: "s", turnId: "t-san", chatId: "c", text: "done", ok: true });
+    expect(updated.at(-1)).toContain("&lt;think>");
+    expect(updated.at(-1)).toContain("```text");
+    turns.close();
+  });
+
+  test("sendChunkWithFallback adjusts part.index/part.total monotonically when sanitization splits multi-card chunks", async () => {
+    const sentTitles: string[] = [];
+    const sentCards: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        const json = JSON.stringify(card);
+        if (json.includes("<") && !json.includes("&lt;")) {
+          throw Object.assign(new Error("230099 raw angle"), { code: "format_error" });
+        }
+        sentCards.push(json);
+        sentTitles.push(((card.header as { title: { content: string } }).title).content);
+        return `om_${sentCards.length}`;
+      },
+      async updateCard() {},
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+
+    // Chunk 0 fits 1 card raw (1200 chars), but expands to 4800 chars when '<' -> '&lt;' and splits into 2 sub-chunks;
+    // Chunk 1 stays 1 card. Total should be 1/3, 2/3, 3/3 (no duplicate 2/3 or shrinking 2/2).
+    const chunk0 = "<".repeat(1200);
+    const chunk1 = "SECOND_CHUNK " + "b".repeat(1600);
+    await turns.onFinished({
+      sessionId: "s",
+      turnId: "t-split0",
+      chatId: "c",
+      text: `${chunk0}\n\n${chunk1}`,
+      ok: true,
+    });
+    expect(sentTitles).toEqual([
+      "praxis · 已完成 (1/3)",
+      "praxis · 续 (2/3)",
+      "praxis · 续 (3/3)",
+    ]);
+    expect(sentCards[0]).not.toContain("preview_fork");
+    expect(sentCards[1]).not.toContain("preview_fork");
+    expect(sentCards[2]).toContain("preview_fork");
+
+    // Case 2: Chunk 0 succeeds (1/3), Chunk 1 splits into 2 sub-chunks -> 2/4, 3/4, then Chunk 2 -> 4/4.
+    sentTitles.length = 0;
+    sentCards.length = 0;
+    const c0 = "FIRST_CHUNK " + "a".repeat(2200);
+    const c1 = "<".repeat(1200);
+    const c2 = "THIRD_CHUNK " + "c".repeat(1600);
+    await turns.onFinished({
+      sessionId: "s",
+      turnId: "t-split1",
+      chatId: "c",
+      text: `${c0}\n\n${c1}\n\n${c2}`,
+      ok: true,
+    });
+    expect(sentTitles).toEqual([
+      "praxis · 已完成 (1/3)",
+      "praxis · 续 (2/4)",
+      "praxis · 续 (3/4)",
+      "praxis · 续 (4/4)",
+    ]);
+    expect(sentCards[1]).not.toContain("preview_fork");
+    expect(sentCards[2]).not.toContain("preview_fork");
+    expect(sentCards[3]).toContain("preview_fork");
+    turns.close();
+  });
+
+  test("onFinished rebuilds part-0 with sanitization on 230099 and updates original message in-place (splitting overflow if needed)", async () => {
+    const sentCards: string[] = [];
+    const updatedCards: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard(_chatId, card) {
+        const json = JSON.stringify(card);
+        sentCards.push(json);
+        return `om_${sentCards.length}`;
+      },
+      async updateCard(_id, card) {
+        const json = JSON.stringify(card);
+        updatedCards.push(json);
+        if (json.includes("| col1 |") && !json.includes("```text")) {
+          throw Object.assign(new Error("230099 card validation"), {
+            response: { data: { code: 230099, msg: "card validation failed" } },
+          });
+        }
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
+    const text = "Result <int>:\n\n| col1 | col2 |\n| --- | --- |\n| a | b |";
+    await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text, ok: true });
+
+    expect(sentCards).toHaveLength(1); // original running card only — updated in-place!
+    expect(updatedCards).toHaveLength(2); // 1st raw attempt fails 230099 -> 2nd sanitized update succeeds in-place
+    expect(updatedCards[1]).toContain("```text");
+    expect(updatedCards[1]).toContain("&lt;int>");
+    turns.close();
+  });
+
+  test("sendChunkWithFallback splits sanitized output if < -> &lt; expansion exceeds byte limit, and includes reasoning in text fallback", async () => {
+    const sentCards: string[] = [];
+    const texts: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText(_chatId, text) {
+        texts.push(text);
+      },
+      async sendCard(_chatId, card) {
+        const json = JSON.stringify(card);
+        if (Buffer.byteLength(json, "utf8") > 28_000) {
+          throw new Error("230099 exceeds 30KB");
+        }
+        if (json.includes("<")) {
+          throw new Error("230099 raw angle");
+        }
+        sentCards.push(json);
+        return `om_${sentCards.length}`;
+      },
+      async updateCard() {},
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    // 2550 '<' chars fits within CARD_TEXT_LIMIT (2600) raw, but expands to 10200 chars/bytes (&lt;) > 10000 byte limit!
+    const manyAngles = "<".repeat(2550);
+    await turns.onFinished({ sessionId: "s", turnId: "t-exp", chatId: "c", text: manyAngles, ok: true });
+    expect(texts).toEqual([]);
+    expect(sentCards.length).toBeGreaterThanOrEqual(2);
+
+    // When all cards fail (both raw and sanitized), plain text fallback preserves compact reasoning summary.
+    const alwaysFailFeishu: FeishuPort = {
+      async sendText(_chatId, text) {
+        texts.push(text);
+      },
+      async sendCard() {
+        throw new Error("card rejected");
+      },
+      async updateCard() {},
+    };
+    const turns2 = createTurnCards({ feishu: alwaysFailFeishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    await turns2.onStarted({ sessionId: "s2", turnId: "t2", chatId: "c" }).catch(() => undefined);
+    // Simulate reasoning directly via onSnapshot + onFinished when initial sendCard succeeded
+    const texts2: string[] = [];
+    const turns3 = createTurnCards({
+      feishu: {
+        async sendText(_chatId, text) { texts2.push(text); },
+        async sendCard(_chatId, card) {
+          if (JSON.stringify(card).includes("RUNNING") || JSON.stringify(card).includes("进行中")) return "om_r";
+          throw new Error("card rejected");
+        },
+        async updateCard() { throw new Error("patch rejected"); },
+      },
+      cards: createCardBuilders(),
+      retryDelayMs: 0,
+    });
+    await turns3.onStarted({ sessionId: "s3", turnId: "t3", chatId: "c" });
+    turns3.onReasoningDelta("s3", "t3", "step-by-step analysis");
+    await turns3.onFinished({ sessionId: "s3", turnId: "t3", chatId: "c", text: "final output", ok: true });
+    expect(texts2.join("\n")).toContain("思考摘要");
+    expect(texts2.join("\n")).toContain("step-by-step analysis");
+    expect(texts2.join("\n")).toContain("final output");
+    turns.close();
+    turns2.close();
+    turns3.close();
+  });
+
+  test("notifies user via sendText when >6 page .md file attachment upload fails", async () => {
+    const texts: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText(_chatId, text) {
+        texts.push(text);
+      },
+      async sendCard() { return "om_1"; },
+      async updateCard() {},
+      async sendFile() {
+        throw new Error("upload failed");
+      },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    const chunks = Array.from({ length: 8 }, (_, i) => `CHUNK_${i + 1} ` + "z".repeat(2200));
+    await turns.onFinished({ sessionId: "s", turnId: "turn-fail-file", chatId: "c", text: chunks.join("\n\n"), ok: true });
+    expect(texts.some((t) => t.includes("附件上传失败") && t.includes("/outline"))).toBe(true);
+    turns.close();
+  });
+
+  test("does not leak heartbeat or typingHeartbeat timers when initial sendCard fails in onStarted", async () => {
+    jest.useFakeTimers();
+    const actions: string[] = [];
+    const updates: string[] = [];
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard() { throw new Error("initial send failed"); },
+      async updateCard(_id, card) { updates.push(JSON.stringify(card)); },
+      async sendChatAction(_chatId, action) { actions.push(action); },
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    await expect(turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" })).rejects.toThrow("initial send failed");
+    await advanceTimers(60_000);
+    expect(actions).toEqual([]);
+    expect(updates).toEqual([]);
+    turns.close();
+  });
+
+  test("evicts oldest sealed turns when turns Map exceeds 500", async () => {
+    const feishu: FeishuPort = {
+      async sendText() {},
+      async sendCard() { return "om_1"; },
+      async updateCard() {},
+    };
+    const turns = createTurnCards({ feishu, cards: createCardBuilders(), retryDelayMs: 0 });
+    for (let i = 0; i < 505; i += 1) {
+      await turns.onFinished({ sessionId: "s", turnId: `t_${i}`, chatId: "c", text: "ok", ok: true });
+    }
+    expect(turns.isSealed("s", "t_0")).toBe(false);
+    expect(turns.isSealed("s", "t_4")).toBe(false);
+    expect(turns.isSealed("s", "t_5")).toBe(true);
+    expect(turns.isSealed("s", "t_504")).toBe(true);
+    turns.close();
+  });
 });

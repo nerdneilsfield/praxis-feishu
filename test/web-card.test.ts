@@ -7,6 +7,7 @@ mock.module("@larksuite/channel", () => ({
 
 import { createCardBuilders } from "../server/cards.js";
 import { createFeishuChannel } from "../server/channel.js";
+import { webFetchCard, webScrapeCard } from "../server/web-cards.js";
 import type { CardAction, FeishuCard, FeishuPort, SessionController, Store } from "../server/contracts.js";
 import { emptyState } from "../server/contracts.js";
 import { RpcCallError, type RpcClient } from "../server/rpc.js";
@@ -278,17 +279,12 @@ describe("web commands and cards", () => {
       turn: { message: "引用来源：[Book Ch10](https://doc.rust-lang.org/ch10)" },
     });
 
-    // One-click scrape returns loading card immediately (< 100ms) and updates async
-    const t0 = Date.now();
-    const scrapeRes = await session.handleCardAction({
+    // One-click scrape awaits RPC directly so channel.ts raceWithLoading prevents loadingCard races
+    const scrapePending = session.handleCardAction({
       messageId: msgId,
       chatId: "oc",
       action: stripRevision(scrapeBtn.value),
     });
-    const elapsed = Date.now() - t0;
-    expect(elapsed).toBeLessThan(100);
-    expect(scrapeRes.toast.type).toBe("loading");
-    expect(JSON.stringify(scrapeRes.card!.data)).toContain("处理中");
 
     await scrapeStarted;
     resolveScrape({
@@ -302,10 +298,10 @@ describe("web commands and cards", () => {
       markdown: "# Validating References with Lifetimes",
       links: [{ url: "https://doc.rust-lang.org/ch10-03", text: "Lifetime Syntax" }],
     });
-    await waitFor("async scrape card update", () =>
-      feishu.updates.some((u) => u.messageId === msgId && JSON.stringify(u.card).includes("Book Ch10 Scraped")),
-    );
-    assertRevisionFirst(feishu.latestFor(msgId));
+    const scrapeRes = await scrapePending;
+    expect(scrapeRes.toast.type).toBe("success");
+    expect(JSON.stringify(scrapeRes.card!.data)).toContain("Book Ch10 Scraped");
+    assertRevisionFirst(scrapeRes.card!.data);
   });
 
   test("/fetch paginates text, sends --raw, reads truncated archive via artifacts/read, and shows 403 error card", async () => {
@@ -384,23 +380,19 @@ describe("web commands and cards", () => {
       chatId: "oc",
       action: stripRevision(archiveBtn.value),
     });
-    expect(archStart.toast.type).toBe("loading");
-    await waitFor("archive chunk 1", () =>
-      feishu.updates.some((u) => u.messageId === msgId && JSON.stringify(u.card).includes("ARCHIVE_PART_1_")),
-    );
-    const archBtns1 = assertRevisionFirst(feishu.latestFor(msgId));
+    expect(archStart.toast.type).toBe("info");
+    expect(JSON.stringify(archStart.card!.data)).toContain("ARCHIVE_PART_1_");
+    const archBtns1 = assertRevisionFirst(archStart.card!.data);
     const moreBtn = archBtns1.find((b) => b.label === "继续读取归档")!;
     expect(moreBtn.value.offset).toBe(600);
 
-    await session.handleCardAction({
+    const archChunk2 = await session.handleCardAction({
       messageId: msgId,
       chatId: "oc",
       action: stripRevision(moreBtn.value),
     });
-    await waitFor("archive chunk 2", () =>
-      feishu.updates.some((u) => u.messageId === msgId && JSON.stringify(u.card).includes("ARCHIVE_PART_2_EOF")),
-    );
-    const archBtns2 = assertRevisionFirst(feishu.latestFor(msgId));
+    expect(JSON.stringify(archChunk2.card!.data)).toContain("ARCHIVE_PART_2_EOF");
+    const archBtns2 = assertRevisionFirst(archChunk2.card!.data);
     expect(archBtns2.find((b) => b.label === "继续读取归档")).toBeUndefined();
 
     // HTTP 403 error card
@@ -557,10 +549,8 @@ describe("web commands and cards", () => {
 
     const scrapeBtn = btns.find((b) => b.label.startsWith("抓取 #1"))!;
     const scrapeRes = await session.handleCardAction({ messageId: msgId, chatId: "oc", action: stripRevision(scrapeBtn.value) });
-    expect(scrapeRes.toast.type).toBe("loading");
-    await waitFor("map scrape update", () =>
-      feishu.updates.some((u) => u.messageId === msgId && JSON.stringify(u.card).includes("Mapped Page 1")),
-    );
+    expect(scrapeRes.toast.type).toBe("success");
+    expect(JSON.stringify(scrapeRes.card!.data)).toContain("Mapped Page 1");
   });
 
   test("/crawl start, status aliases, async refresh (< 100ms), and old ref invalidation", async () => {
@@ -619,16 +609,12 @@ describe("web commands and cards", () => {
     expect(crawlCalls[1]).toMatchObject({ job_id: "job-direct" });
     expect(crawlCalls[2]).toMatchObject({ job_id: "job-direct" });
 
-    // Clicking refresh returns loading card immediately (< 100ms)
-    const t0 = Date.now();
-    const refreshRes = await session.handleCardAction({
+    // Clicking refresh awaits RPC directly so channel.ts raceWithLoading prevents loadingCard races
+    const refreshPending = session.handleCardAction({
       messageId: msgId,
       chatId: "oc",
       action: stripRevision(refreshBtn.value),
     });
-    expect(Date.now() - t0).toBeLessThan(100);
-    expect(refreshRes.toast.type).toBe("loading");
-    expect(JSON.stringify(refreshRes.card!.data)).toContain("处理中");
 
     await refreshStarted;
     resolveRefresh({
@@ -643,10 +629,10 @@ describe("web commands and cards", () => {
         { ok: true, backend: "mcp:crw", url: "https://example.com/docs/b", final_url: "https://example.com/docs/b", status: 200, content_type: "text/html", title: "Page B", markdown: "# B" },
       ],
     });
-    await waitFor("crawl refresh completed", () =>
-      feishu.updates.some((u) => u.messageId === msgId && JSON.stringify(u.card).includes("Page A")),
-    );
-    const doneCard = feishu.latestFor(msgId);
+    const refreshRes = await refreshPending;
+    expect(refreshRes.toast.type).toBe("success");
+    const doneCard = refreshRes.card!.data;
+    expect(JSON.stringify(doneCard)).toContain("Page A");
     const doneBtns = assertRevisionFirst(doneCard);
     const newRefreshBtn = doneBtns.find((b) => b.label === "刷新状态")!;
     expect(newRefreshBtn.value.ref).not.toBe(refreshBtn.value.ref);
@@ -846,20 +832,16 @@ describe("web commands and cards", () => {
     await session.handleText({ messageId: "r2", chatId: "oc", text: "/fetch https://example.com/cn" });
     const fetchMsgId = feishu.cards.at(-1)!.messageId;
     const archBtn = assertRevisionFirst(feishu.latestFor(fetchMsgId)).find((b) => b.label === "读取完整归档")!;
-    await session.handleCardAction({ messageId: fetchMsgId, chatId: "oc", action: stripRevision(archBtn.value) });
-    await waitFor("cn archive chunk 1", () =>
-      feishu.updates.some((u) => u.messageId === fetchMsgId && JSON.stringify(u.card).includes("一二三")),
-    );
-    const chunk1Card = feishu.latestFor(fetchMsgId);
+    const cnRes1 = await session.handleCardAction({ messageId: fetchMsgId, chatId: "oc", action: stripRevision(archBtn.value) });
+    const chunk1Card = cnRes1.card!.data;
+    expect(JSON.stringify(chunk1Card)).toContain("一二三");
     expect(JSON.stringify(chunk1Card)).not.toContain("\uFFFD");
     const moreBtn = assertRevisionFirst(chunk1Card).find((b) => b.label === "继续读取归档")!;
     // Trimmed 10 bytes back to 9 bytes (3 full UTF-8 chars) so nextOffset is 9, not 10!
     expect(moreBtn.value.offset).toBe(9);
-    await session.handleCardAction({ messageId: fetchMsgId, chatId: "oc", action: stripRevision(moreBtn.value) });
-    await waitFor("cn archive chunk 2", () =>
-      feishu.updates.some((u) => u.messageId === fetchMsgId && JSON.stringify(u.card).includes("四五六七八九十")),
-    );
-    expect(JSON.stringify(feishu.latestFor(fetchMsgId))).not.toContain("\uFFFD");
+    const cnRes2 = await session.handleCardAction({ messageId: fetchMsgId, chatId: "oc", action: stripRevision(moreBtn.value) });
+    expect(JSON.stringify(cnRes2.card!.data)).toContain("四五六七八九十");
+    expect(JSON.stringify(cnRes2.card!.data)).not.toContain("\uFFFD");
 
     // 3. Strict argument validation: dangling flags, invalid positive ints, /crawl status without id, /crawl javascript: URL
     for (const badCmd of [
@@ -897,15 +879,73 @@ describe("web commands and cards", () => {
     );
 
     // Start delayed archive read, switch session while in flight, verify card rejects applying stale archive!
-    await session.handleCardAction({ messageId: crawlMsgId, chatId: "oc", action: stripRevision(crawlArchBtn.value) });
+    const archPending = session.handleCardAction({ messageId: crawlMsgId, chatId: "oc", action: stripRevision(crawlArchBtn.value) });
     await session.handleCardAction({
       messageId: "sw-arch",
       chatId: "oc",
       action: { action: "select_session", sessionId: "sess-b", workspace: "/ws/b" },
     });
     resolveArchive({ id: "art-bin-1", session_id: "sess-a", size: 4, data: Buffer.from("late").toString("base64"), nextOffset: 4, eof: true, capped: false });
-    await waitFor("archive session switch rejection", () =>
-      feishu.updates.some((u) => u.messageId === crawlMsgId && JSON.stringify(u.card).includes("会话或工作区已切换")),
-    );
+    const archRejected = await archPending;
+    expect(archRejected.toast.type).toBe("error");
+    expect(JSON.stringify(archRejected.card!.data)).toContain("会话或工作区已切换");
+  });
+
+  test("webScrapeCard wraps raw HTML in fenced code and preserves raw Markdown on shared cards (Feishu sanitizes at boundary)", () => {
+    const htmlCard = webScrapeCard({
+      ref: "r-html",
+      workspace: "/ws/a",
+      sessionId: "sess-a",
+      page: 0,
+      result: {
+        ok: true,
+        backend: "local",
+        url: "https://example.com",
+        final_url: "https://example.com",
+        status: 200,
+        content_type: "text/html",
+        title: "Raw HTML",
+        html: "<div>Hello <script>alert(1)</script></div>",
+      },
+    });
+    const htmlJson = JSON.stringify(htmlCard);
+    expect(htmlJson).toContain("```html\\n<div>Hello <script>alert(1)</script></div>\\n```");
+
+    const mdCard = webScrapeCard({
+      ref: "r-md",
+      workspace: "/ws/a",
+      sessionId: "sess-a",
+      page: 0,
+      result: {
+        ok: true,
+        backend: "local",
+        url: "https://example.com",
+        final_url: "https://example.com",
+        status: 200,
+        content_type: "text/markdown",
+        title: "MD",
+        markdown: "Body <span>bad</span> ![pic](https://example.com/a.png)",
+      },
+    });
+    const mdJson = JSON.stringify(mdCard);
+    expect(mdJson).toContain("Body <span>bad</span> ![pic](https://example.com/a.png)");
+    expect(mdJson).not.toContain("&lt;span>");
+
+    const fetchCard = webFetchCard({
+      ref: "r-fetch",
+      workspace: "/ws/a",
+      sessionId: "sess-a",
+      page: 0,
+      result: {
+        ok: true,
+        url: "https://example.com",
+        status: 200,
+        content_type: "text/plain",
+        text: "Fetch <div>x</div> ![i](https://example.com/i.png)",
+      },
+    });
+    const fetchJson = JSON.stringify(fetchCard);
+    expect(fetchJson).toContain("Fetch <div>x</div> ![i](https://example.com/i.png)");
+    expect(fetchJson).not.toContain("&lt;div>");
   });
 });

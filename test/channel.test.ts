@@ -563,3 +563,231 @@ describe("stop 幂等", () => {
     await feishu.stop();
   });
 });
+
+describe("通道健壮性与限流修复", () => {
+  test("空或纯空白 ownerOpenId 抛出明确错误，并 trim 后用于授权校验", async () => {
+    expect(() => createFeishuChannel({ feishuAppId: "a", feishuAppSecret: "s", ownerOpenId: "   " })).toThrow();
+
+    const { feishu, fake } = (() => {
+      const f = createFeishuChannel({ feishuAppId: "a", feishuAppSecret: "s", ownerOpenId: `  ${OWNER}  ` });
+      return { feishu: f, fake: mocks.createLarkChannel.mock.results.at(-1)?.value as FakeSdk };
+    })();
+    const opts = mocks.createLarkChannel.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(opts["policy"]).toMatchObject({ dmAllowlist: [OWNER] });
+    const session = makeSession();
+    await feishu.start(session);
+    await fake.handlers["message"]?.(textMsg({ senderId: OWNER }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(session.handleText).toHaveBeenCalledTimes(1);
+    await feishu.stop();
+  });
+
+  test("存在代理环境变量时自动传入 respectProxyEnv: true", () => {
+    const prev = process.env.HTTPS_PROXY;
+    process.env.HTTPS_PROXY = "http://127.0.0.1:7890";
+    try {
+      setup();
+      const opts = mocks.createLarkChannel.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+      expect(opts["respectProxyEnv"]).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.HTTPS_PROXY;
+      else process.env.HTTPS_PROXY = prev;
+    }
+  });
+
+  test("updateCard 按 messageId 限速并仅对 429 重试，不重试 230099 格式错误", async () => {
+    jest.useFakeTimers();
+    try {
+      const { feishu, fake } = setup();
+      let calls = 0;
+      fake.updateCard = async (messageId, card) => {
+        calls += 1;
+        if (calls === 1) {
+          throw Object.assign(new Error("rate limited"), { code: "rate_limited", response: { status: 429 } });
+        }
+        fake.updated.push({ messageId, card });
+      };
+
+      const p1 = feishu.port.updateCard("om_rate", { v: 1 });
+      await advanceTimers(0); // let queued updateCard run attempt 1 and schedule 300ms backoff
+      expect(calls).toBe(1);
+      await advanceTimers(350);
+      await p1;
+      expect(calls).toBe(2);
+      expect(fake.updated).toHaveLength(1);
+
+      // Same messageId pacing: 2nd update waits >= 220ms before invoking SDK updateCard.
+      let paceDone = false;
+      const p2 = feishu.port.updateCard("om_rate", { v: 2 }).then(() => { paceDone = true; });
+      await advanceTimers(100);
+      expect(paceDone).toBe(false);
+      await advanceTimers(150);
+      await p2;
+      expect(paceDone).toBe(true);
+      expect(fake.updated).toHaveLength(2);
+
+      // Permanent 230099 format error must NOT retry.
+      let formatCalls = 0;
+      fake.updateCard = async () => {
+        formatCalls += 1;
+        throw Object.assign(new Error("230099 format error"), {
+          code: "format_error",
+          response: { status: 400, data: { code: 230099, msg: "invalid" } },
+        });
+      };
+      await expect(feishu.port.updateCard("om_fmt", { v: 2 })).rejects.toThrow("230099");
+      expect(formatCalls).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("超时后若 deferred updateCard 失败则发送文本错误提示；无 card 时发送 success/info toast 文本", async () => {
+    jest.useFakeTimers();
+    try {
+      const { feishu, fake } = setup();
+      fake.updateCard = async () => {
+        throw new Error("patch failed");
+      };
+
+      // Case 1: card returned after timeout, updateCard throws -> sends error text to chatId
+      let res1!: (v: CardResponse) => void;
+      const session1 = makeSession({ handleCardAction: mock().mockReturnValue(new Promise<CardResponse>((r) => { res1 = r; })) });
+      await feishu.start(session1);
+      const click1 = fake.handlers["cardAction"]?.(cardEvt({ action: "open_workspace" }));
+      await advanceTimers(2600);
+      expect(await click1).toEqual({ toast: { type: "loading", content: "正在处理…" } });
+      res1({ card: { type: "raw", data: { schema: "2.0" } }, toast: { type: "success", content: "done" } });
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+      expect(fake.sent.some((s) => s.to === "oc_dm" && JSON.stringify(s.input).includes("更新卡片失败"))).toBe(true);
+      await feishu.stop();
+
+      // Case 2: no card returned, success toast -> sends toast.content via sendText
+      const feishu2 = createFeishuChannel({ feishuAppId: "app", feishuAppSecret: "secret", ownerOpenId: OWNER });
+      const fake2 = mocks.createLarkChannel.mock.results.at(-1)?.value as FakeSdk;
+      let res2!: (v: CardResponse) => void;
+      const session2 = makeSession({ handleCardAction: mock().mockReturnValue(new Promise<CardResponse>((r) => { res2 = r; })) });
+      await feishu2.start(session2);
+      const click2 = fake2.handlers["cardAction"]?.(cardEvt({ action: "open_workspace" }));
+      await advanceTimers(2600);
+      await click2;
+      res2({ toast: { type: "success", content: "后台操作已完成" } });
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+      expect(fake2.sent).toEqual([{ to: "oc_dm", input: { text: "后台操作已完成" } }]);
+      await feishu2.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("Feishu 边界自动清洗 sendCard / updateCard / cardAction 响应（含超时回写）且不修改原卡对象", async () => {
+    jest.useFakeTimers();
+    try {
+      const { feishu, fake } = setup();
+      const rawCard = {
+        schema: "2.0",
+        header: { title: { tag: "plain_text", content: "Header <keep>" } },
+        body: {
+          elements: [
+            { tag: "markdown", content: "Body <script> ![pic](https://example.com/a.png)" },
+            {
+              tag: "collapsible_panel",
+              elements: [{ tag: "markdown", content: "Think <T>" }],
+            },
+          ],
+        },
+      };
+      const snapshot = structuredClone(rawCard);
+
+      await feishu.port.sendCard("oc_dm", rawCard);
+      expect(rawCard).toEqual(snapshot);
+      expect(JSON.stringify(fake.sent[0]!.input)).toContain("&lt;script>");
+      expect(JSON.stringify(fake.sent[0]!.input)).toContain("[图片: pic](https://example.com/a.png)");
+      expect(JSON.stringify(fake.sent[0]!.input)).toContain("Think &lt;T>");
+      expect(JSON.stringify(fake.sent[0]!.input)).toContain("Header <keep>");
+
+      await feishu.port.updateCard("om_1", rawCard);
+      expect(rawCard).toEqual(snapshot);
+      expect(JSON.stringify(fake.updated[0]!.card)).toContain("&lt;script>");
+
+      // Immediate cardAction raw response is sanitized.
+      const session = makeSession({
+        handleCardAction: mock()
+          .mockResolvedValueOnce({
+            card: { type: "raw", data: rawCard },
+            toast: { type: "success", content: "ok" },
+          }),
+      });
+      await feishu.start(session);
+      const immediate = (await fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE))) as CardResponse;
+      expect(JSON.stringify(immediate.card?.data)).toContain("&lt;script>");
+      expect(JSON.stringify(immediate.card?.data)).toContain("[图片: pic](https://example.com/a.png)");
+      expect(rawCard).toEqual(snapshot);
+
+      // Delayed cardAction after timeout also sanitizes deferred updateCard.
+      let resolveDelayed!: (v: CardResponse) => void;
+      session.handleCardAction = mock().mockReturnValue(new Promise<CardResponse>((r) => {
+        resolveDelayed = r;
+      }));
+      const deferredClick = fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE));
+      await advanceTimers(2600);
+      expect(await deferredClick).toEqual({ toast: { type: "loading", content: "正在处理…" } });
+      resolveDelayed({ card: { type: "raw", data: rawCard }, toast: { type: "success", content: "done" } });
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      expect(JSON.stringify(fake.updated.at(-1)?.card)).toContain("&lt;script>");
+      expect(rawCard).toEqual(snapshot);
+      await feishu.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("updateState LRU 淘汰跳过 in-flight 卡片且刷新活跃顺序", async () => {
+    const { feishu, fake } = setup();
+    let releaseBusy!: () => void;
+    const busyGate = new Promise<void>((resolve) => {
+      releaseBusy = resolve;
+    });
+    const order: string[] = [];
+
+    fake.updateCard = async (messageId, card) => {
+      const tag = (card as { tag?: string }).tag ?? "";
+      order.push(`${messageId}:${tag}`);
+      if (messageId === "om_inflight" && tag === "first") {
+        await busyGate;
+      }
+      fake.updated.push({ messageId, card });
+    };
+
+    // Start an in-flight update on om_inflight (oldest entry) and queue a second update behind it.
+    const inflight1 = feishu.port.updateCard("om_inflight", { tag: "first" });
+    const inflight2 = feishu.port.updateCard("om_inflight", { tag: "second" });
+
+    // Create 505 idle entries to trigger >500 LRU eviction.
+    for (let i = 0; i < 505; i += 1) {
+      await feishu.port.updateCard(`om_idle_${i}`, { tag: `idle_${i}` });
+    }
+
+    // Queue a 3rd update on om_inflight BEFORE releasing the first one:
+    // om_inflight must still be in updateState so "third" waits behind "first" and "second"!
+    let thirdStarted = false;
+    const origUpdate = fake.updateCard;
+    fake.updateCard = async (messageId, card) => {
+      if (messageId === "om_inflight" && (card as { tag?: string }).tag === "third") {
+        thirdStarted = true;
+      }
+      return origUpdate(messageId, card);
+    };
+    const inflight3 = feishu.port.updateCard("om_inflight", { tag: "third" });
+    await Promise.resolve();
+    expect(thirdStarted).toBe(false);
+
+    releaseBusy();
+    await Promise.all([inflight1, inflight2, inflight3]);
+    expect(order.filter((x) => x.startsWith("om_inflight:"))).toEqual([
+      "om_inflight:first",
+      "om_inflight:second",
+      "om_inflight:third",
+    ]);
+  });
+});

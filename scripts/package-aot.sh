@@ -36,6 +36,9 @@ if [ "${1:-}" = "--bin-only" ]; then
     bridge-cli.ts \
     --outfile "$OUT_ROOT/praxis-bridge"
   chmod +x "$OUT_ROOT/praxis-bridge"
+  if [ "$(uname -s)" = "Darwin" ]; then
+    codesign --force --sign - "$OUT_ROOT/praxis-bridge"
+  fi
   printf '%s\n' "$OUT_ROOT/praxis-bridge"
   exit 0
 fi
@@ -45,7 +48,19 @@ write_unix_wrapper() {
   subcmd="$2"
   cat > "$dest" <<EOF
 #!/bin/sh
-dir="\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)"
+self="\$0"
+case "\$self" in
+  */*) ;;
+  *) self="\$(command -v -- "\$self" 2>/dev/null || printf '%s' "\$self")" ;;
+esac
+while [ -L "\$self" ]; do
+  link="\$(readlink "\$self")"
+  case "\$link" in
+    /*) self="\$link" ;;
+    *)  self="\$(dirname -- "\$self")/\$link" ;;
+  esac
+done
+dir="\$(CDPATH= cd -- "\$(dirname -- "\$self")" && pwd)"
 if [ -x "\$dir/praxis-bridge" ]; then
   exec "\$dir/praxis-bridge" $subcmd "\$@"
 fi
@@ -55,14 +70,13 @@ EOF
 }
 
 package_one() {
-  target="$1"
-  case "$target" in
-    bun-linux-x64)     os=linux; arch=x86_64 ;;
-    bun-linux-arm64)   os=linux; arch=aarch64 ;;
-    bun-darwin-x64)    os=macos; arch=x86_64 ;;
-    bun-darwin-arm64)  os=macos; arch=aarch64 ;;
+  case "$1" in
+    linux-x64|bun-linux-x64)       target=bun-linux-x64; os=linux; arch=x86_64 ;;
+    linux-arm64|bun-linux-arm64)   target=bun-linux-arm64; os=linux; arch=aarch64 ;;
+    darwin-x64|bun-darwin-x64)     target=bun-darwin-x64; os=macos; arch=x86_64 ;;
+    darwin-arm64|bun-darwin-arm64) target=bun-darwin-arm64; os=macos; arch=aarch64 ;;
     *)
-      echo "unsupported target: $target" >&2
+      echo "unsupported target: $1" >&2
       exit 1
       ;;
   esac
@@ -80,6 +94,9 @@ package_one() {
     --outfile "$stage_dir/praxis-bridge"
 
   chmod 755 "$stage_dir/praxis-bridge"
+  if [ "$(uname -s)" = "Darwin" ] && [ "$os" = "macos" ]; then
+    codesign --force --sign - "$stage_dir/praxis-bridge"
+  fi
   write_unix_wrapper "$stage_dir/praxis-feishu" "feishu"
   write_unix_wrapper "$stage_dir/praxis-telegram" "telegram"
   cp LICENSE README.md "$stage_dir/"

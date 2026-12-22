@@ -1,7 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { readConfig, startBridge } from "../index.server.js";
 import { createCardBuilders } from "../server/cards.js";
-import type { CardAction, FeishuPort, Store } from "../server/contracts.js";
+import type { CardAction, FeishuChannel, FeishuPort, Store } from "../server/contracts.js";
 import { emptyState } from "../server/contracts.js";
+import { logError } from "../server/log.js";
 import type { RpcClient } from "../server/rpc.js";
 import { RpcCallError } from "../server/rpc.js";
 import { createSession, filterModels, pageOf, parseCommand } from "../server/session.js";
@@ -2215,6 +2217,648 @@ describe("session", () => {
       expect(JSON.stringify(helpTools.card?.data)).toContain("/attention");
       expect(JSON.stringify(helpTools.card?.data)).toContain("/trace");
       expect(JSON.stringify(helpTools.card?.data)).toContain("/refine [global]");
+    });
+  });
+
+  describe("core audit fixes", () => {
+    test("P0-C1: reconnect stays connected when reconcile fails and retries after outer catch", async () => {
+      const first = fakeRpc();
+      let failFirstCard = true;
+      const feishu: FeishuPort = {
+        async sendText() {},
+        async sendCard() {
+          if (failFirstCard) {
+            failFirstCard = false;
+            throw new Error("temporary sendCard failure");
+          }
+          return "om_ok";
+        },
+        async updateCard() {},
+      };
+      const store = memoryStore();
+      store.state.sessions["oc"] = { workspace: "/tmp/ws", session_id: "sess-1" };
+
+      const second = fakeRpc({
+        "sessions/list": () => ({
+          sessions: [{ session_id: "sess-1", workspace: "/tmp/ws", state: "running", turn_id: "turn-1" }],
+        }),
+        "daemon/status": () => ({
+          pid: 9, version: "0", build: "b", build_match: true, started_at: 1, uptime_ms: 1, busy_ms: 1,
+          process: { resident_bytes: 1, virtual_bytes: 1, cpu_time_ms: 1, cpu_percent: 1, children: { count: 0, resident_bytes: 0, virtual_bytes: 0, cpu_time_ms: 0 } },
+          counts: { workspaces: 1, trusted_projects: 1, sessions_loaded: 1, sessions_running: 0, sessions_auto: 0, sessions_waiting: 0, schedules_pending: 0, subscribers: 0 },
+          usage: [], sessions: [],
+        }),
+      });
+
+      const broken = fakeRpc({
+        initialize: () => {
+          throw new Error("init failed");
+        },
+      });
+      let attempt = 0;
+      const session = await createSession({
+        ownerOpenId: "ou_owner",
+        store,
+        rpc: first.client,
+        feishu,
+        cards: createCardBuilders(),
+        version: "0",
+        reconnectDelayMs: 10,
+        reconnect: async () => {
+          attempt += 1;
+          return attempt === 1 ? broken.client : second.client;
+        },
+      });
+      await session.startup();
+
+      first.disconnect();
+      await waitFor(() => attempt >= 2 && second.calls.some((c) => c.method === "events/watch"));
+      await waitFor(() => second.calls.some((c) => c.method === "sessions/list"));
+      // Reconcile threw inside sendCard; second client must remain open and connected.
+      expect(second.closed).toBe(false);
+
+      await session.handleText({ messageId: "om_after", chatId: "oc", text: "/overview" });
+      expect(second.calls.some((c) => c.method === "daemon/status")).toBe(true);
+      await session.close();
+    });
+
+    test("P0-F2: 6 card callbacks await RPC directly and return result card without loadingCard race", async () => {
+      const ctx = await setup({
+        "web/crawl": (params) => {
+          const p = params as { url?: string; job_id?: string };
+          if (p.job_id) {
+            return {
+              ok: true,
+              backend: "mcp:crw",
+              job_id: p.job_id,
+              status: "completed",
+              pages: [{ ok: true, backend: "mcp:crw", url: "https://example.com/a", final_url: "https://example.com/a", status: 200, title: "Crawled A", markdown: "# A" }],
+            };
+          }
+          return { ok: true, backend: "mcp:crw", url: p.url, job_id: "job-1", status: "queued" };
+        },
+        "web/fetch": () => ({
+          ok: true,
+          url: "https://example.com/doc",
+          status: 200,
+          content_type: "text/plain",
+          text: "short",
+          truncated: true,
+          output_id: "art-web-1",
+        }),
+        "web/search": () => ({
+          ok: true,
+          backend: "praxis:serper",
+          query: "q",
+          call_id: "c1",
+          results: [{ backend: "praxis:serper", query: "q", title: "Hit 1", url: "https://example.com/hit1", snippet: "s" }],
+        }),
+        "web/scrape": (params) => ({
+          ok: true,
+          backend: "local",
+          url: (params as { url: string }).url,
+          final_url: (params as { url: string }).url,
+          status: 200,
+          content_type: "text/html",
+          title: "Scraped Hit 1",
+          markdown: "# Scraped",
+        }),
+        "session/handoff": () => ({
+          handoff_id: "h-1",
+          session_id: "sess-1",
+          workspace: "/tmp/ws",
+          workspace_label: "ws",
+          through_seq: 1,
+          before: 0,
+          after: 0,
+          format: "bundle",
+          history_command: "praxis handoff show h-1",
+          prompt: "summary",
+          artifacts: [{ id: "art-h-1", session_id: "sess-1", name: "plan.md", mime: "text/markdown", size: 12 }],
+          created_at: 1,
+        }),
+        "artifacts/read": (params) => {
+          const p = params as { ref: string };
+          const text = p.ref === "art-web-1" ? "WEB-ARCHIVE-BODY" : "HANDOFF-ARTIFACT-BODY";
+          return { id: p.ref, session_id: "sess-1", size: text.length, data: Buffer.from(text).toString("base64"), nextOffset: text.length, eof: true, capped: false };
+        },
+        "forum/list": () => ({
+          total: 1,
+          categories: ["general"],
+          posts: [{
+            id: "post-1",
+            title: "Forum Post 1",
+            excerpt: "excerpt",
+            author_kind: "user",
+            author_session_id: null,
+            author_name: "feishu:ou_owner",
+            workspace: "/tmp/ws",
+            category: "general",
+            tags: [],
+            pinned: false,
+            status: "open",
+            created_at: 1,
+            updated_at: 1,
+            reply_count: 0,
+          }],
+        }),
+        "forum/get": () => ({
+          post: {
+            id: "post-1",
+            title: "Forum Detail 1",
+            body: "FORUM-DETAIL-BODY",
+            author_kind: "user",
+            author_session_id: null,
+            author_name: "feishu:ou_owner",
+            workspace: "/tmp/ws",
+            category: "general",
+            tags: [],
+            pinned: false,
+            status: "open",
+            created_at: 1,
+            updated_at: 1,
+            reply_count: 0,
+          },
+          replies: [],
+        }),
+      });
+      await ctx.session.handleText({ messageId: "om_bind", chatId: "oc", text: "bind" });
+      const stripRev = (v: Record<string, unknown>) => {
+        const { revision: _r, ...rest } = v;
+        return rest as unknown as CardAction;
+      };
+      const btnVal = (card: unknown, match: (v: Record<string, unknown>) => boolean) => {
+        const findAll = (n: unknown): Array<Record<string, unknown>> => {
+          if (Array.isArray(n)) return n.flatMap(findAll);
+          if (!n || typeof n !== "object") return [];
+          const o = n as Record<string, unknown>;
+          if (o.tag === "button" && Array.isArray(o.behaviors)) {
+            const v = (o.behaviors[0] as { value?: Record<string, unknown> })?.value;
+            return v ? [v] : [];
+          }
+          return Object.values(o).flatMap(findAll);
+        };
+        return stripRev(findAll(card).find(match)!);
+      };
+
+      // 1. web_crawl_refresh
+      await ctx.session.handleText({ messageId: "m_crawl", chatId: "oc", text: "/crawl https://example.com" });
+      const crawlUpdatesBefore = ctx.feishu.updates.length;
+      const refreshRes = await ctx.session.handleCardAction({
+        messageId: "om_crawl",
+        chatId: "oc",
+        action: btnVal(ctx.feishu.updates.at(-1)?.card, (v) => v.action === "web_crawl_refresh"),
+      });
+      expect(refreshRes.toast.type).toBe("success");
+      expect(JSON.stringify(refreshRes.card?.data)).toContain("Crawled A");
+      expect(ctx.feishu.updates.length).toBe(crawlUpdatesBefore);
+
+      // 2. web_archive_more
+      await ctx.session.handleText({ messageId: "m_fetch", chatId: "oc", text: "/fetch https://example.com/doc" });
+      const fetchUpdatesBefore = ctx.feishu.updates.length;
+      const archiveRes = await ctx.session.handleCardAction({
+        messageId: "om_fetch",
+        chatId: "oc",
+        action: btnVal(ctx.feishu.updates.at(-1)?.card, (v) => v.action === "web_archive_more"),
+      });
+      expect(archiveRes.toast.type).toBe("info");
+      expect(JSON.stringify(archiveRes.card?.data)).toContain("WEB-ARCHIVE-BODY");
+      expect(ctx.feishu.updates.length).toBe(fetchUpdatesBefore);
+
+      // 3. web_scrape_url
+      await ctx.session.handleText({ messageId: "m_search", chatId: "oc", text: "/search q" });
+      const searchUpdatesBefore = ctx.feishu.updates.length;
+      const scrapeRes = await ctx.session.handleCardAction({
+        messageId: "om_search",
+        chatId: "oc",
+        action: btnVal(ctx.feishu.updates.at(-1)?.card, (v) => v.action === "web_scrape_url"),
+      });
+      expect(scrapeRes.toast.type).toBe("success");
+      expect(JSON.stringify(scrapeRes.card?.data)).toContain("Scraped Hit 1");
+      expect(ctx.feishu.updates.length).toBe(searchUpdatesBefore);
+
+      // 4. handoff_artifact
+      await ctx.session.handleText({ messageId: "m_handoff", chatId: "oc", text: "/handoff" });
+      const handoffUpdatesBefore = ctx.feishu.updates.length;
+      const artRes = await ctx.session.handleCardAction({
+        messageId: "om_handoff",
+        chatId: "oc",
+        action: btnVal(ctx.feishu.updates.at(-1)?.card, (v) => v.action === "handoff_artifact"),
+      });
+      expect(artRes.toast.type).toBe("info");
+      expect(JSON.stringify(artRes.card?.data)).toContain("HANDOFF-ARTIFACT-BODY");
+      expect(ctx.feishu.updates.length).toBe(handoffUpdatesBefore);
+
+      // 5. forum_list & 6. forum_show
+      await ctx.session.handleText({ messageId: "m_forum", chatId: "oc", text: "/forum" });
+      const forumUpdatesBefore = ctx.feishu.updates.length;
+      const listAction = btnVal(ctx.feishu.updates.at(-1)?.card, (v) => v.action === "forum_show");
+      const showRes = await ctx.session.handleCardAction({
+        messageId: "om_forum",
+        chatId: "oc",
+        action: listAction,
+      });
+      expect(showRes.toast.type).toBe("info");
+      expect(JSON.stringify(showRes.card?.data)).toContain("FORUM-DETAIL-BODY");
+      expect(ctx.feishu.updates.length).toBe(forumUpdatesBefore);
+
+      const backToList = btnVal(showRes.card?.data, (v) => v.action === "forum_list");
+      const listRes = await ctx.session.handleCardAction({
+        messageId: "om_forum",
+        chatId: "oc",
+        action: backToList,
+      });
+      expect(listRes.toast.type).toBe("info");
+      expect(JSON.stringify(listRes.card?.data)).toContain("Forum Post 1");
+      expect(ctx.feishu.updates.length).toBe(forumUpdatesBefore);
+    });
+
+    test("P1-F4: reply_page passes raw Markdown to cards.reply without Feishu-only sanitization", async () => {
+      let receivedBody = "";
+      let receivedReasoning: string | undefined;
+      const baseCards = createCardBuilders();
+      const rpc = fakeRpc({
+        "session/historyPage": () => ({
+          has_more: false,
+          events: [
+            { seq: 1, kind: "model_output", payload: [{ reasoning_content: ["<script>alert(1)</script>"] }] },
+            { seq: 2, kind: "turn_finished", turn_id: "t1", payload: { text: "Check <img src=x> and [secret](file:///etc/passwd)" } },
+          ],
+        }),
+      });
+      const session = await createSession({
+        ownerOpenId: "ou_owner",
+        store: memoryStore(),
+        rpc: rpc.client,
+        feishu: recordingFeishu().port,
+        cards: {
+          ...baseCards,
+          reply(text, status, running, reasoning, meta) {
+            receivedBody = text;
+            receivedReasoning = reasoning;
+            return baseCards.reply(text, status, running, reasoning, meta);
+          },
+        },
+        version: "0",
+      });
+      await session.startup();
+      await session.handleCardAction({
+        messageId: "m",
+        chatId: "oc",
+        action: { action: "reply_page", sessionId: "sess-1", turnId: "t1", page: 0 },
+      });
+      expect(receivedBody).toBe("Check <img src=x> and [secret](file:///etc/passwd)");
+      expect(receivedReasoning).toBe("<script>alert(1)</script>");
+      await session.close();
+    });
+
+    test("P1-C2: cite_source and cite_file emit distinct client_msg_id on the same card", async () => {
+      const { session, rpc, feishu } = await setup({
+        "session/webSearches": () => ({
+          items: [{
+            seq: 1,
+            at: "2026-12-20T00:00:00Z",
+            ok: true,
+            event: {
+              call_id: "ws-1",
+              backend: "praxis:serper",
+              query: "q",
+              provider_executed: false,
+              results: [
+                { backend: "praxis:serper", query: "q", title: "S1", url: "https://example.com/1", snippet: "1" },
+                { backend: "praxis:serper", query: "q", title: "S2", url: "https://example.com/2", snippet: "2" },
+              ],
+            },
+          }],
+          has_more: false,
+        }),
+        "workspace/fileRead": () => ({
+          path: "a.ts",
+          revision: "rev-1",
+          bytes_base64: Buffer.from("line1\nline2\n").toString("base64"),
+        }),
+      });
+      await session.handleCardAction({
+        messageId: "m0",
+        chatId: "oc",
+        action: { action: "select_session", sessionId: "sess-1", workspace: "/tmp/ws" },
+      });
+      await session.handleText({ messageId: "ms", chatId: "oc", text: "/sources" });
+      const sourceButtons = actions(feishu.cards.at(-1)).filter((a) => a.action === "cite_source");
+      expect(sourceButtons.length).toBe(2);
+      await session.handleCardAction({ messageId: "card_src", chatId: "oc", action: sourceButtons[0]! });
+      await session.handleCardAction({ messageId: "card_src", chatId: "oc", action: sourceButtons[1]! });
+      const srcTurn = rpc.calls.filter((c) => c.method === "turn/start").at(-1);
+      const srcQueue = rpc.calls.filter((c) => c.method === "inbox/queue").at(-1);
+      const srcId0 = (srcTurn?.params as { client_msg_id: string }).client_msg_id;
+      const srcId1 = (srcQueue?.params as { client_msg_id: string }).client_msg_id;
+      expect(srcId0).not.toBe(srcId1);
+      expect(srcId0).toContain("cite_source");
+      expect(srcId1).toContain("cite_source");
+
+      await session.handleText({ messageId: "mf", chatId: "oc", text: "/file a.ts" });
+      const fileCite = actions(feishu.cards.at(-1)).find((a) => a.action === "cite_file")! as Extract<CardAction, { action: "cite_file" }>;
+      await session.handleCardAction({ messageId: "card_file", chatId: "oc", action: { ...fileCite, startLine: 1, endLine: 1 } });
+      await session.handleCardAction({ messageId: "card_file", chatId: "oc", action: { ...fileCite, startLine: 2, endLine: 2 } });
+      const fileQueue = rpc.calls.filter((c) => c.method === "inbox/queue").slice(-2);
+      const fId0 = (fileQueue[0]?.params as { client_msg_id: string }).client_msg_id;
+      const fId1 = (fileQueue[1]?.params as { client_msg_id: string }).client_msg_id;
+      expect(fId0).not.toBe(fId1);
+      expect(fId0).toContain("cite_file");
+      expect(fId1).toContain("cite_file");
+    });
+
+    test("P1-C3: multi-chat bySession keeps Topic A routing when Topic B switches away", async () => {
+      const { session, rpc, feishu, store } = await setup({
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build" }),
+      });
+      await session.handleCardAction({
+        messageId: "m_a",
+        chatId: "topic_a",
+        action: { action: "select_session", sessionId: "sess-shared", workspace: "/tmp/ws" },
+      });
+      await session.handleCardAction({
+        messageId: "m_b",
+        chatId: "topic_b",
+        action: { action: "select_session", sessionId: "sess-shared", workspace: "/tmp/ws" },
+      });
+      // Topic B switches to a different session; Topic A stays bound to sess-shared.
+      await session.handleCardAction({
+        messageId: "m_b2",
+        chatId: "topic_b",
+        action: { action: "select_session", sessionId: "sess-other", workspace: "/tmp/ws" },
+      });
+      rpc.emit({
+        type: "event",
+        session_id: "sess-shared",
+        workspace: "/tmp/ws",
+        project: "/tmp/ws",
+        seq: 1,
+        cursor: 1,
+        turn_id: "turn-a",
+        kind: "turn_started",
+        payload: { kind: "message" },
+      });
+      await waitFor(() => store.state.cursor >= 1 && feishu.cards.length >= 1);
+      expect(feishu.cards.some((c) => JSON.stringify(c).includes("turn-a"))).toBe(true);
+      await session.close();
+    });
+
+    test("P1-C4: session.close() bounds hanging unsubscribe and closes rpc", async () => {
+      const hangingRpc: RpcClient = {
+        async call<T>(method: string): Promise<T> {
+          if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+          return {} as T;
+        },
+        async subscribe() {
+          return {
+            id: "sub-hang",
+            unsubscribe: () => new Promise<void>(() => {}),
+          };
+        },
+        close() {
+          closed = true;
+        },
+      };
+      let closed = false;
+      const session = await createSession({
+        ownerOpenId: "ou_owner",
+        store: memoryStore(),
+        rpc: hangingRpc,
+        feishu: recordingFeishu().port,
+        cards: createCardBuilders(),
+        version: "0",
+      });
+      await session.startup();
+      const t0 = Date.now();
+      await session.close();
+      expect(Date.now() - t0).toBeLessThan(1200);
+      expect(closed).toBe(true);
+    });
+
+    test("P1-C5: logError redacts socks5 credentials, untrimmed token, proxy env, and key-value secrets", () => {
+      const prevTok = process.env.PRAXIS_TELEGRAM_BOT_TOKEN;
+      const prevProxy = process.env.HTTPS_PROXY;
+      const errSpy = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        process.env.PRAXIS_TELEGRAM_BOT_TOKEN = "  12345:SECRET_TOKEN  ";
+        process.env.HTTPS_PROXY = "http://alice:proxyPass99@proxy.internal:8080";
+        logError(
+          "redaction.test",
+          new Error(
+            "failed socks5h://bob:socksPass@127.0.0.1:1080/x and 12345:SECRET_TOKEN with api_key=abc123 bot_token=\"tok9\" secret: s3cr3t proxy=http://alice:proxyPass99@proxy.internal:8080",
+          ),
+        );
+        const out = String(errSpy.mock.calls.at(-1)?.[0] ?? "");
+        expect(out).not.toContain("SECRET_TOKEN");
+        expect(out).not.toContain("socksPass");
+        expect(out).not.toContain("proxyPass99");
+        expect(out).not.toContain("abc123");
+        expect(out).not.toContain("tok9");
+        expect(out).not.toContain("s3cr3t");
+        expect(out).toContain("socks5h://127.0.0.1:1080");
+      } finally {
+        errSpy.mockRestore();
+        if (prevTok === undefined) delete process.env.PRAXIS_TELEGRAM_BOT_TOKEN;
+        else process.env.PRAXIS_TELEGRAM_BOT_TOKEN = prevTok;
+        if (prevProxy === undefined) delete process.env.HTTPS_PROXY;
+        else process.env.HTTPS_PROXY = prevProxy;
+      }
+    });
+
+    test("P1-C6 & P1-C10: readConfig trims env and startBridge runs startup before channel.start and cleans up on failure", async () => {
+      expect(() =>
+        readConfig({
+          PRAXIS_FEISHU_APP_ID: "   ",
+          PRAXIS_FEISHU_APP_SECRET: "sec",
+          PRAXIS_FEISHU_OWNER_OPEN_ID: "ou",
+        }),
+      ).toThrow(/PRAXIS_FEISHU_APP_ID/);
+
+      const cfg = readConfig({
+        PRAXIS_FEISHU_APP_ID: "  app-1  ",
+        PRAXIS_FEISHU_APP_SECRET: " sec-1 ",
+        PRAXIS_FEISHU_OWNER_OPEN_ID: " ou_1 ",
+      });
+      expect(cfg.feishuAppId).toBe("app-1");
+      expect(cfg.feishuAppSecret).toBe("sec-1");
+      expect(cfg.ownerOpenId).toBe("ou_1");
+
+      const events: string[] = [];
+      let rpcClosed = false;
+      let channelStopped = false;
+      const rpc: RpcClient = {
+        async call<T>(method: string): Promise<T> {
+          events.push(`rpc:${method}`);
+          if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+          return {} as T;
+        },
+        async subscribe(method) {
+          events.push(`sub:${method}`);
+          return { id: "1", async unsubscribe() { events.push("unsub"); } };
+        },
+        close() {
+          rpcClosed = true;
+          events.push("rpc:close");
+        },
+      };
+      const channel: FeishuChannel = {
+        port: { async sendText() {}, async sendCard() { return "om"; }, async updateCard() {} },
+        async start(session) {
+          events.push("channel:start");
+          // Incoming message during start must succeed because session.startup() already ran.
+          await session.handleText({ messageId: "m1", chatId: "oc", text: "/help" });
+          throw new Error("ws connect boom");
+        },
+        async stop() {
+          channelStopped = true;
+          events.push("channel:stop");
+        },
+      };
+      await expect(
+        startBridge(cfg, {
+          rpc,
+          channel,
+          store: { async load() { return emptyState(); }, async save() {} },
+        }),
+      ).rejects.toThrow(/ws connect boom/);
+      expect(events.indexOf("sub:events/watch")).toBeLessThan(events.indexOf("channel:start"));
+      expect(channelStopped).toBe(true);
+      expect(rpcClosed).toBe(true);
+    });
+
+    test("reconcileActiveSessions isolates a failing session so remaining sessions still reconcile and startup succeeds", async () => {
+      const store = memoryStore();
+      store.state.sessions = {
+        chat_bad: { workspace: "/tmp/ws", session_id: "sess-bad" },
+        chat_good: { workspace: "/tmp/ws", session_id: "sess-good" },
+      };
+      const subscribed: string[] = [];
+      const rpc: RpcClient = {
+        async call<T>(method: string): Promise<T> {
+          if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+          if (method === "sessions/list") {
+            return {
+              sessions: [
+                { session_id: "sess-bad", workspace: "/tmp/ws", state: "running", turn_id: "turn-bad" },
+                { session_id: "sess-good", workspace: "/tmp/ws", state: "running", turn_id: "turn-good" },
+              ],
+            } as T;
+          }
+          return {} as T;
+        },
+        async subscribe(method, params) {
+          const sid = (params as { session_id?: string } | undefined)?.session_id;
+          if (method === "session/subscribe" && sid === "sess-bad") {
+            throw new Error("missing session sess-bad");
+          }
+          if (method === "session/subscribe" && sid) subscribed.push(sid);
+          return { id: sid ?? "watch", async unsubscribe() {} };
+        },
+        close() {},
+      };
+      const errSpy = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const session = await createSession({
+          ownerOpenId: "ou_owner",
+          store,
+          rpc,
+          feishu: recordingFeishu().port,
+          cards: createCardBuilders(),
+          version: "0",
+        });
+        await expect(session.startup()).resolves.toBeUndefined();
+        expect(subscribed).toEqual(["sess-good"]);
+        expect(errSpy.mock.calls.some((call) => String(call[0]).includes("session.reconcile.session_failed"))).toBe(true);
+        await session.close();
+      } finally {
+        errSpy.mockRestore();
+      }
+    });
+
+    test("attemptReconnect does not allow concurrent reconnects while reconcileActiveSessions is in flight", async () => {
+      const store = memoryStore();
+      store.state.sessions = { oc: { workspace: "/tmp/ws", session_id: "sess-1" } };
+      const first = fakeRpc();
+      let resolveList!: (val: unknown) => void;
+      let listCalls = 0;
+      let reconnectCalls = 0;
+      let notifyListStarted!: () => void;
+      const firstListStarted = new Promise<void>((resolve) => {
+        notifyListStarted = resolve;
+      });
+
+      const makeReconnectClient = (): RpcClient => {
+        const disconnectListeners: Array<(err: Error) => void> = [];
+        return {
+          async call<T>(method: string): Promise<T> {
+            if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+            if (method === "sessions/list") {
+              listCalls += 1;
+              if (listCalls === 1) {
+                notifyListStarted();
+                return (await new Promise<unknown>((resolve) => {
+                  resolveList = resolve;
+                })) as T;
+              }
+              return { sessions: [] } as T;
+            }
+            return {} as T;
+          },
+          async subscribe() {
+            return { id: "w", async unsubscribe() {} };
+          },
+          onDisconnect(listener) {
+            disconnectListeners.push(listener);
+            if (listCalls === 0) {
+              // Trigger disconnect once reconcile starts awaiting sessions/list.
+              void firstListStarted.then(() => listener(new Error("dropped during reconcile")));
+            }
+          },
+          close() {},
+        };
+      };
+
+      const session = await createSession({
+        ownerOpenId: "ou_owner",
+        store,
+        rpc: first.client,
+        reconnect: async () => {
+          reconnectCalls += 1;
+          return makeReconnectClient();
+        },
+        reconnectDelayMs: 5,
+        feishu: recordingFeishu().port,
+        cards: createCardBuilders(),
+        version: "0",
+      });
+      await session.startup();
+
+      first.disconnect();
+      await firstListStarted;
+      // Wait longer than reconnectDelayMs while reconcileActiveSessions is still blocked.
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(reconnectCalls).toBe(1);
+
+      resolveList({ sessions: [] });
+      await waitFor(() => reconnectCalls === 2);
+      await session.close();
+    });
+
+    test("logError does not redact spaces when env secret or sensitive string is whitespace or 1 char", () => {
+      const prevSecret = process.env.PRAXIS_FEISHU_APP_SECRET;
+      const errSpy = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        process.env.PRAXIS_FEISHU_APP_SECRET = "   ";
+        logError("whitespace.secret.test", new Error("hello world message"), {}, [" ", "x"]);
+        const out = String(errSpy.mock.calls.at(-1)?.[0] ?? "");
+        expect(out).toContain("hello world message");
+        expect(out).not.toContain("[redacted]");
+      } finally {
+        errSpy.mockRestore();
+        if (prevSecret === undefined) delete process.env.PRAXIS_FEISHU_APP_SECRET;
+        else process.env.PRAXIS_FEISHU_APP_SECRET = prevSecret;
+      }
     });
   });
 });
