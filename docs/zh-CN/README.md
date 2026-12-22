@@ -2,33 +2,29 @@
 
 多通道 Praxis Daemon 桥接客户端（包含飞书 `praxis-feishu` 与 Telegram `praxis-telegram`）。支持在飞书 / Lark 私聊或 Telegram 私聊（及可选超级群 Forum Topics 分话题会话模式）中操作同一个 Praxis Daemon。进程通过 JSON-RPC 2.0 与 Daemon 通信，不轮询、不在本地排队，也不自行判断回合结束。
 
-需要 Node.js 22 或更高版本。许可证是 [MIT](../../LICENSE)。英文说明在仓库根目录的 [README.md](../../README.md)。
+独立 Bun AOT 二进制发布（运行无需 Node.js；开发构建需 Bun）。许可证是 [MIT](../../LICENSE)。英文说明在仓库根目录的 [README.md](../../README.md)。
 
 ## 安装
 
-### 方式一：独立 Bun AOT 二进制（无需安装 Node.js）
-
-从 [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases) 下载对应平台的 `praxis-bridge-<版本>-<平台>.tar.gz`（支持 `linux-x86_64`、`linux-aarch64`、`macos-aarch64`、`macos-x86_64`；Windows 为 `.zip`）与 `SHA256SUMS`。每个归档只包含一份 `praxis-bridge` 单文件二进制以及 `praxis-feishu` / `praxis-telegram` 包装脚本：
+### 方式一：Homebrew（macOS & Linux，无需安装 Node.js）
 
 ```bash
+brew tap nerdneilsfield/apps
+brew install --cask nerdneilsfield/apps/praxis-bridge
+```
+
+一次性安装 `praxis-bridge`、`praxis-feishu` 与 `praxis-telegram`。
+
+### 方式二：从 GitHub Releases 直接下载归档包
+
+从 [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases) 下载对应平台的 `praxis-bridge-<版本>-<平台>.tar.gz`（支持 `linux-x86_64`、`linux-aarch64`、`macos-aarch64`、`macos-x86_64`）与 `SHA256SUMS`，校验校验和后解压 `praxis-bridge` 单文件二进制以及 `praxis-feishu` / `praxis-telegram` 包装脚本：
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing   # macOS 也可用: shasum -a 256 -c SHA256SUMS --ignore-missing
 tar -xzf praxis-bridge-<版本>-<平台>.tar.gz --strip-components=1 -C "$HOME/.local/bin" \
-  "praxis-bridge-<版本>-<平台>/praxis-bridge" \
-  "praxis-bridge-<版本>-<平台>/praxis-feishu" \
-  "praxis-bridge-<版本>-<平台>/praxis-telegram"
-```
-
-### 方式二：npm 归档包（需 Node.js 22+）
-
-当前发布：
-
-```bash
-npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/download/praxis-feishu.tgz
-```
-
-指定版本时，标签和文件名用同一个版本号：
-
-```bash
-npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<版本>/praxis-feishu-<版本>.tgz
+  "praxis-bridge-<版本>/praxis-bridge" \
+  "praxis-bridge-<版本>/praxis-feishu" \
+  "praxis-bridge-<版本>/praxis-telegram"
 ```
 
 需要 Praxis 0.7.1+ 以获得完整的远程控制与多会话支持（`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
@@ -195,7 +191,7 @@ Telegram 原生体验特性：
 `server/rpc-types.ts` 由 Daemon 的 JSON Schema 生成。升级 Praxis 后，用新的二进制重新生成：
 
 ```bash
-PRAXIS=/path/to/praxis npm run generate:types
+PRAXIS=/path/to/praxis bun run generate:types
 ```
 
 脚本执行 `praxis daemon schema`（未设置 `PRAXIS` 时用 `PATH` 上的 `praxis`）。不要手改生成的文件。

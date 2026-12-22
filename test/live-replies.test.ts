@@ -1,15 +1,20 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { createCardBuilders } from "../server/cards.js";
 import type { FeishuPort } from "../server/contracts.js";
 import { createTurnCards } from "../server/live-replies.js";
 
 afterEach(() => {
-  vi.useRealTimers();
+  jest.useRealTimers();
 });
+
+async function advanceTimers(ms: number): Promise<void> {
+  jest.advanceTimersByTime(ms);
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+}
 
 describe("turn cards", () => {
   test("throttles deltas to one update a second and finalizes immediately", async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const sent: string[] = [];
     const updated: string[] = [];
     const texts: string[] = [];
@@ -30,9 +35,9 @@ describe("turn cards", () => {
     expect(sent).toEqual(["card"]);
     turns.onDelta("s", "t", "one");
     turns.onDelta("s", "t", " two");
-    await vi.advanceTimersByTimeAsync(999);
+    await advanceTimers(999);
     expect(updated).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
+    await advanceTimers(1);
     expect(updated).toHaveLength(1);
     expect(updated[0]).toContain("one two");
     await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "c", text: "final answer", ok: true });
@@ -42,7 +47,7 @@ describe("turn cards", () => {
   });
 
   test("follows the live tail, ticks while waiting and stops after completion", async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const writes: string[] = [];
     const sent: string[] = [];
     const turns = createTurnCards({ cards: createCardBuilders(), feishu: {
@@ -54,10 +59,10 @@ describe("turn cards", () => {
     await turns.onStarted(target);
     const text = "开头" + "x".repeat(3600) + "结尾";
     turns.onDelta("s","t",text);
-    await vi.advanceTimersByTimeAsync(1000);
+    await advanceTimers(1000);
     expect(writes.at(-1)).toContain("结尾");
     expect(writes.at(-1)).not.toContain("开头");
-    await vi.advanceTimersByTimeAsync(30001);
+    await advanceTimers(30001);
     expect(writes.at(-1)).toContain("30s");
     await turns.onFinished({...target,ok:true,text});
     expect(writes.at(-1)).toContain("(1/2)");
@@ -66,12 +71,12 @@ describe("turn cards", () => {
     expect(sent.at(-1)).toContain("续 (2/2)");
     expect(sent.at(-1)).toContain("结尾");
     const count = writes.length;
-    await vi.advanceTimersByTimeAsync(60000);
+    await advanceTimers(60000);
     expect(writes.length).toBe(count);
   });
 
   test("manual mode: deltas do not write; 刷新 repaints, finish writes the final card", async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const writes: string[] = [];
     const feishu: FeishuPort = {
       async sendText() {},
@@ -89,7 +94,7 @@ describe("turn cards", () => {
     expect(writes).toHaveLength(2);
     expect(writes[1]).toContain("手动刷新");
     turns.onDelta("s", "t", "partial");
-    await vi.advanceTimersByTimeAsync(5_000);
+    await advanceTimers(5_000);
     expect(writes).toHaveLength(2);
     expect(await turns.refresh("s", "t")).toBe(true);
     expect(writes).toHaveLength(3);
@@ -102,7 +107,7 @@ describe("turn cards", () => {
   });
 
   test("accumulates reasoning_delta into the card and preserves it on finish", async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const updated: string[] = [];
     const feishu: FeishuPort = {
       async sendText() {},
@@ -117,7 +122,7 @@ describe("turn cards", () => {
     await turns.onStarted({ sessionId: "s", turnId: "t", chatId: "c" });
     turns.onReasoningDelta("s", "t", "think ");
     turns.onReasoningDelta("s", "t", "more");
-    await vi.advanceTimersByTimeAsync(1000);
+    await advanceTimers(1000);
     expect(updated).toHaveLength(1);
     expect(updated[0]).toContain("collapsible_panel");
     expect(updated[0]).toContain("思考 · 10 字");
@@ -131,7 +136,7 @@ describe("turn cards", () => {
   });
 
   test("isolates identical turnId across sessions and renders activity metadata", async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const updates: Array<{ id: string; card: string }> = [];
     let nextId = 0;
     const feishu: FeishuPort = {
@@ -151,7 +156,7 @@ describe("turn cards", () => {
     turns.onDelta("sess-a", "t1", "from-a");
     turns.onDelta("sess-b", "t1", "from-b");
     turns.onActivity("sess-b", "t1", "正在运行 shell: npm test");
-    await vi.advanceTimersByTimeAsync(1000);
+    await advanceTimers(1000);
 
     const aUpdates = updates.filter((u) => u.id === "om_1");
     const bUpdates = updates.filter((u) => u.id === "om_2");
@@ -170,7 +175,7 @@ describe("turn cards", () => {
   });
 
   test("honors custom writeIntervalMs, sendChatAction typing heartbeat, and onTurnLifecycle hooks", async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const updated: string[] = [];
     const actions: string[] = [];
     const lifecycle: Array<{ phase: string; messageId?: string | null; text?: string }> = [];
@@ -188,18 +193,18 @@ describe("turn cards", () => {
     expect(lifecycle).toEqual([{ phase: "started", messageId: "tg_1", text: undefined }]);
 
     turns.onDelta("s", "t", "hello");
-    await vi.advanceTimersByTimeAsync(1499);
+    await advanceTimers(1499);
     expect(updated).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(1);
+    await advanceTimers(1);
     expect(updated).toHaveLength(1);
 
-    await vi.advanceTimersByTimeAsync(4000);
+    await advanceTimers(4000);
     expect(actions.length).toBeGreaterThanOrEqual(2);
 
     await turns.onFinished({ sessionId: "s", turnId: "t", chatId: "10001", text: "done text", ok: true });
     expect(lifecycle.at(-1)).toEqual({ phase: "done", messageId: "tg_1", text: "done text" });
     const countAfterFinish = actions.length;
-    await vi.advanceTimersByTimeAsync(10_000);
+    await advanceTimers(10_000);
     expect(actions.length).toBe(countAfterFinish);
     turns.close();
   });

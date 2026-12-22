@@ -1,12 +1,15 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 
-const mocks = vi.hoisted(() => {
-  return { createLarkChannel: vi.fn() };
-});
+const mocks = { createLarkChannel: mock() };
 
-vi.mock("@larksuite/channel", () => ({
+mock.module("@larksuite/channel", () => ({
   createLarkChannel: mocks.createLarkChannel,
 }));
+
+async function advanceTimers(ms: number): Promise<void> {
+  jest.advanceTimersByTime(ms);
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+}
 
 import { createFeishuChannel } from "../server/channel.js";
 import type { CardResponse, SessionController } from "../server/contracts.js";
@@ -50,7 +53,7 @@ function makeFakeSdk(): FakeSdk {
     options: undefined,
     on: (name, handler) => {
       fake.handlers[name] = handler;
-      const unsub = vi.fn();
+      const unsub = mock();
       fake.unsubs.push(unsub);
       return unsub;
     },
@@ -78,10 +81,10 @@ function makeFakeSdk(): FakeSdk {
 
 function makeSession(over: Partial<SessionController> = {}): SessionController {
   return {
-    handleText: vi.fn().mockResolvedValue(undefined),
-    handleCardAction: vi.fn().mockResolvedValue({ toast: { type: "success", content: "ok" } }),
-    startup: vi.fn().mockResolvedValue(undefined),
-    close: vi.fn().mockResolvedValue(undefined),
+    handleText: mock().mockResolvedValue(undefined),
+    handleCardAction: mock().mockResolvedValue({ toast: { type: "success", content: "ok" } }),
+    startup: mock().mockResolvedValue(undefined),
+    close: mock().mockResolvedValue(undefined),
     ...over,
   };
 }
@@ -187,7 +190,7 @@ describe("port 发送", () => {
 
 describe("message 监听", () => {
   test("SDK 拒绝和原始事件有诊断记录，消息正文不进日志", async () => {
-    const info = vi.spyOn(console, "log").mockImplementation(() => {});
+    const info = spyOn(console, "log").mockImplementation(() => {});
     try {
       const { feishu, fake } = setup();
       const session = makeSession();
@@ -208,8 +211,8 @@ describe("message 监听", () => {
   });
 
   test("发送错误保留诊断字段并脱敏凭证、正文和请求对象", async () => {
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    const info = vi.spyOn(console, "log").mockImplementation(() => {});
+    const errorLog = spyOn(console, "error").mockImplementation(() => {});
+    const info = spyOn(console, "log").mockImplementation(() => {});
     const body = "PRIVATE_MESSAGE";
     const err = Object.assign(new Error(`cannot send ${body}: secret Bearer token123`), {
       code: "permission_denied",
@@ -222,7 +225,7 @@ describe("message 监听", () => {
     });
     try {
       const { feishu, fake } = setup();
-      fake.send = vi.fn().mockRejectedValue(err);
+      fake.send = mock().mockRejectedValue(err);
       await expect(feishu.port.sendText("oc_dm", body)).rejects.toBe(err);
       const output = errorLog.mock.calls.flat().join("\n");
       expect(output).toContain('"event":"feishu.send.failed"');
@@ -386,8 +389,7 @@ describe("cardAction 监听", () => {
   test("合法点击返回 session 的 toast", async () => {
     const { feishu, fake } = setup();
     const session = makeSession({
-      handleCardAction: vi
-        .fn()
+      handleCardAction: mock()
         .mockResolvedValue({ toast: { type: "success", content: "已允许" } }),
     });
     await feishu.start(session);
@@ -459,59 +461,59 @@ describe("cardAction 监听", () => {
   });
 
   test("超时先返回 loading，完成后只更新一次原卡", async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     try {
       const { feishu, fake } = setup();
       let resolveLater!: (v: CardResponse) => void;
       const pending = new Promise<CardResponse>((r) => {
         resolveLater = r;
       });
-      const session = makeSession({ handleCardAction: vi.fn().mockReturnValue(pending) });
+      const session = makeSession({ handleCardAction: mock().mockReturnValue(pending) });
       await feishu.start(session);
       const promise = fake.handlers["cardAction"]?.(cardEvt({ action: "open_workspace" })) as Promise<unknown>;
       const settled: Array<unknown> = [];
       void promise.then((v) => settled.push(v));
-      await vi.advanceTimersByTimeAsync(2600);
+      await advanceTimers(2600);
       expect(settled).toHaveLength(1);
       expect(settled[0]).toEqual({ toast: { type: "loading", content: "正在处理…" } });
       expect(fake.updated).toEqual([]);
       const data = { schema: "2.0" };
       resolveLater({ card: { type: "raw", data }, toast: { type: "success", content: "done" } });
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceTimers(0);
       expect(fake.updated).toEqual([{ messageId: "om_card", card: data }]);
       await feishu.stop();
     } finally {
-      vi.useRealTimers();
+      jest.useRealTimers();
     }
   });
 
   test.each([0, 1000, 2600])("返回帮助后，慢查询不会覆盖新的页面（%i ms）", async (delay) => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     try {
       const { feishu, fake } = setup();
       let finish!: (response: CardResponse) => void;
       const slow = new Promise<CardResponse>((resolve) => { finish = resolve; });
       const home = { toast: { type: "info", content: "帮助" } };
-      await feishu.start(makeSession({ handleCardAction: vi.fn().mockReturnValueOnce(slow).mockResolvedValue(home) }));
+      await feishu.start(makeSession({ handleCardAction: mock().mockReturnValueOnce(slow).mockResolvedValue(home) }));
       const click = fake.handlers["cardAction"]!;
       const first = click(cardEvt({ action: "open_workspace" }));
-      await vi.advanceTimersByTimeAsync(delay);
+      await advanceTimers(delay);
       expect(await click(cardEvt({ action: "open_help", page: "home" }))).toEqual(home);
-      if (delay > 0) await vi.advanceTimersByTimeAsync(2600);
+      if (delay > 0) await advanceTimers(2600);
       finish({ card: { type: "raw", data: { schema: "2.0" } }, toast: { type: "success", content: "工作区" } });
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceTimers(0);
       expect(await first).not.toHaveProperty("card");
       expect(fake.updated).toEqual([]);
       await feishu.stop();
     } finally {
-      vi.useRealTimers();
+      jest.useRealTimers();
     }
   });
 
   test("session 抛错时返回失败 toast 而不是把 rejection 抛给 SDK", async () => {
     const { feishu, fake } = setup();
     const session = makeSession({
-      handleCardAction: vi.fn().mockRejectedValue(new Error("boom")),
+      handleCardAction: mock().mockRejectedValue(new Error("boom")),
     });
     await feishu.start(session);
     const res = (await fake.handlers["cardAction"]?.(cardEvt(VALID_DECIDE))) as {

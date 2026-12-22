@@ -13,17 +13,17 @@ User-facing setup is `README.md` and `docs/zh-CN/README.md`. The wire format is 
 ## Commands
 
 ```bash
-npm install
-npm run typecheck
-npm test
-npm run build
-npm run build:aot            # compile single Bun AOT binary dist-aot/praxis-bridge
-npm run package:aot          # package Bun AOT archive (pass `all` for all 5 platforms)
-npm run dev
-PRAXIS=/path/to/praxis npm run generate:types   # rewrite server/rpc-types.ts from `praxis daemon schema`
+bun install
+bun run typecheck
+bun test
+bun run build              # compile single Bun AOT binary dist-aot/praxis-bridge
+bun run package            # package Bun AOT archive (pass `all` for all 4 Unix targets)
+bun run dev
+bun run dev:telegram
+PRAXIS=/path/to/praxis bun run generate:types   # rewrite server/rpc-types.ts from `praxis daemon schema`
 ```
 
-There is no linter. `npm test` skips `test/daemon-bridge.test.ts` when `PRAXIS_BIN` (default `/tmp/praxis-feishu-daemon/target/debug/praxis`) is missing. That test starts a real daemon.
+There is no linter. `bun test` skips `test/daemon-bridge.test.ts` when `PRAXIS_BIN` (default `/tmp/praxis-feishu-daemon/target/debug/praxis`) is missing. That test starts a real daemon.
 
 ## Architecture
 

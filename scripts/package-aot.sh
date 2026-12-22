@@ -4,14 +4,14 @@ set -eu
 # Cross-compile praxis-bridge (Feishu + Telegram) into standalone Bun AOT executables.
 # Usage:
 #   ./scripts/package-aot.sh                 # package current host target
-#   ./scripts/package-aot.sh --bin-only      # compile local dist/aot/praxis-bridge only
+#   ./scripts/package-aot.sh --bin-only      # compile local dist-aot/praxis-bridge only
 #   ./scripts/package-aot.sh <bun-target>    # package one target (e.g. bun-linux-x64)
-#   ./scripts/package-aot.sh all             # package all 5 release targets
+#   ./scripts/package-aot.sh all             # package all 4 Unix release targets
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="$(node -p "require('./package.json').version")"
+VERSION="$(bun -e "console.log(require('./package.json').version)")"
 OUT_ROOT="$ROOT/dist-aot"
 mkdir -p "$OUT_ROOT"
 
@@ -54,60 +54,45 @@ EOF
   chmod 755 "$dest"
 }
 
-write_win_wrapper() {
-  dest="$1"
-  subcmd="$2"
-  printf '@"%%~dp0praxis-bridge.exe" %s %%*\r\n' "$subcmd" > "$dest"
-}
-
 package_one() {
   target="$1"
   case "$target" in
-    bun-linux-x64)     os=linux;   arch=x86_64;  ext="" ;;
-    bun-linux-arm64)   os=linux;   arch=aarch64; ext="" ;;
-    bun-darwin-x64)    os=macos;   arch=x86_64;  ext="" ;;
-    bun-darwin-arm64)  os=macos;   arch=aarch64; ext="" ;;
-    bun-windows-x64)   os=windows; arch=x86_64;  ext=".exe" ;;
+    bun-linux-x64)     os=linux; arch=x86_64 ;;
+    bun-linux-arm64)   os=linux; arch=aarch64 ;;
+    bun-darwin-x64)    os=macos; arch=x86_64 ;;
+    bun-darwin-arm64)  os=macos; arch=aarch64 ;;
     *)
       echo "unsupported target: $target" >&2
       exit 1
       ;;
   esac
 
-  bundle="praxis-bridge-${VERSION}-${os}-${arch}"
-  stage_dir="$OUT_ROOT/stage/$bundle"
-  rm -rf "$stage_dir"
+  inner_dir="praxis-bridge-${VERSION}"
+  stage_root="$OUT_ROOT/stage/${os}-${arch}"
+  stage_dir="$stage_root/$inner_dir"
+  rm -rf "$stage_root"
   mkdir -p "$stage_dir"
 
   bun build --compile --minify \
     --target="$target" \
     --define "__CLI_VERSION__=\"$VERSION\"" \
     bridge-cli.ts \
-    --outfile "$stage_dir/praxis-bridge${ext}"
+    --outfile "$stage_dir/praxis-bridge"
 
+  chmod 755 "$stage_dir/praxis-bridge"
+  write_unix_wrapper "$stage_dir/praxis-feishu" "feishu"
+  write_unix_wrapper "$stage_dir/praxis-telegram" "telegram"
   cp LICENSE README.md "$stage_dir/"
 
-  if [ "$os" = "windows" ]; then
-    write_win_wrapper "$stage_dir/praxis-feishu.cmd" "feishu"
-    write_win_wrapper "$stage_dir/praxis-telegram.cmd" "telegram"
-    archive="$OUT_ROOT/${bundle}.zip"
-    rm -f "$archive"
-    (cd "$OUT_ROOT/stage" && zip -qr "$archive" "$bundle")
-    printf '%s\n' "$archive"
-  else
-    chmod 755 "$stage_dir/praxis-bridge"
-    write_unix_wrapper "$stage_dir/praxis-feishu" "feishu"
-    write_unix_wrapper "$stage_dir/praxis-telegram" "telegram"
-    archive="$OUT_ROOT/${bundle}.tar.gz"
-    rm -f "$archive"
-    tar -C "$OUT_ROOT/stage" -czf "$archive" "$bundle"
-    printf '%s\n' "$archive"
-  fi
+  archive="$OUT_ROOT/praxis-bridge-${VERSION}-${os}-${arch}.tar.gz"
+  rm -f "$archive"
+  tar -C "$stage_root" -czf "$archive" "$inner_dir"
+  printf '%s\n' "$archive"
 }
 
 mode="${1:-$(host_target)}"
 if [ "$mode" = "all" ]; then
-  for t in bun-linux-x64 bun-linux-arm64 bun-darwin-arm64 bun-darwin-x64 bun-windows-x64; do
+  for t in bun-linux-x64 bun-linux-arm64 bun-darwin-arm64 bun-darwin-x64; do
     package_one "$t"
   done
 else

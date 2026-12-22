@@ -89,9 +89,7 @@ process.stdout.on("error", (err: NodeJS.ErrnoException) => {
   if (err.code === "EPIPE") process.exit(0);
 });
 
-const entryBase = basename(process.argv[1] ?? "");
-const isTestEnv = Boolean(process.env.VITEST);
-if (!isTestEnv && (entryBase.includes("bridge-cli") || entryBase.includes("praxis-bridge") || entryBase.includes("praxis-feishu") || entryBase.includes("praxis-telegram") || (process.argv[1] ?? "").startsWith("/$bunfs/"))) {
+if (import.meta.main) {
   runBridgeCli().then((code) => {
     process.exitCode = code;
   });

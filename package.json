@@ -4,16 +4,6 @@
   "description": "Drive a Praxis daemon from a private Feishu/Lark chat.",
   "type": "module",
   "license": "MIT",
-  "engines": {
-    "node": ">=22"
-  },
-  "bin": {
-    "praxis-feishu": "dist/cli.js",
-    "praxis-telegram": "dist/telegram-cli.js"
-  },
-  "files": [
-    "dist"
-  ],
   "keywords": [
     "feishu",
     "lark",
@@ -25,17 +15,13 @@
     "cli"
   ],
   "scripts": {
-    "build": "tsup",
-    "build:aot": "./scripts/package-aot.sh --bin-only",
-    "package:aot": "./scripts/package-aot.sh",
-    "dev": "tsx cli.ts",
-    "dev:telegram": "tsx telegram-cli.ts",
-    "start": "node dist/cli.js",
-    "start:telegram": "node dist/telegram-cli.js",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "generate:types": "tsx scripts/generate-rpc-types.ts",
-    "prepack": "npm run build"
+    "build": "./scripts/package-aot.sh --bin-only",
+    "package": "./scripts/package-aot.sh",
+    "dev": "bun bridge-cli.ts feishu",
+    "dev:telegram": "bun bridge-cli.ts telegram",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test",
+    "generate:types": "bun scripts/generate-rpc-types.ts"
   },
   "dependencies": {
     "@grammyjs/auto-retry": "^2.0.2",
@@ -46,11 +32,9 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@types/bun": "latest",
     "@types/node": "^22.0.0",
     "json-schema-to-typescript": "^16.0.0",
-    "tsup": "^9.0.0",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.3",
-    "vitest": "^3.2.0"
+    "typescript": "^5.9.3"
   }
 }

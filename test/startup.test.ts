@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { cliUsage, parseCliArgs, readConfig, runCli, startBridge } from "../index.server.js";
 import type { FeishuChannel, Store } from "../server/contracts.js";
 import { emptyState } from "../server/contracts.js";
@@ -14,15 +14,30 @@ const baseEnv = {
   PRAXIS_FEISHU_STATE_DIR: "/tmp/praxis-state",
 };
 
+const savedEnv = new Map<string, string | undefined>();
+
+function setEnv(key: string, value: string): void {
+  if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
+  process.env[key] = value;
+}
+
+function restoreEnv(): void {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  savedEnv.clear();
+}
+
 afterEach(() => {
-  vi.unstubAllEnvs();
+  restoreEnv();
 });
 
 function stubEnv(extra: Record<string, string> = {}): void {
   for (const key of Object.keys(process.env)) {
-    if (key.startsWith("PRAXIS_FEISHU_")) vi.stubEnv(key, "");
+    if (key.startsWith("PRAXIS_FEISHU_")) setEnv(key, "");
   }
-  for (const [key, value] of Object.entries({ ...baseEnv, ...extra })) vi.stubEnv(key, value);
+  for (const [key, value] of Object.entries({ ...baseEnv, ...extra })) setEnv(key, value);
 }
 
 describe("readConfig", () => {
@@ -55,7 +70,7 @@ describe("cli", () => {
   });
 
   test("runCli --help exits 0", async () => {
-    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const write = spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
       expect(await runCli(["--help"])).toBe(0);
     } finally {

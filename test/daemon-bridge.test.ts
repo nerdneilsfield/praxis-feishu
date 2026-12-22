@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "bun:test";
 import { daemonSocketPath, startBridge } from "../index.server.js";
 import { startTelegramBridge } from "../telegram.server.js";
 import type { BridgeConfig, CardAction, ChannelAdapter, FeishuChannel, FeishuPort, SessionController, TelegramBridgeConfig } from "../server/contracts.js";
@@ -100,7 +100,7 @@ async function waitFor(label: string, pred: () => boolean | Promise<boolean>): P
   }
 }
 
-describe.skipIf(!existsSync(PRAXIS))("daemon bridge", () => {
+describe.if(existsSync(PRAXIS))("daemon bridge", () => {
   const stops: Array<() => Promise<void>> = [];
 
   afterEach(async () => {

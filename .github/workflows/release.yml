@@ -1,5 +1,5 @@
-# Release praxis-feishu (Node .tgz + Bun AOT standalone praxis-bridge binaries)
-# as GitHub Release assets when a v* tag is pushed.
+# Release Bun AOT standalone praxis-bridge binaries (Linux & macOS) as GitHub
+# Release assets when a v* tag is pushed, and update nerdneilsfield/homebrew-apps.
 #
 # To release: set "version" in package.json, commit, then push a tag "v<version>".
 # The tag must match the package version, or this workflow fails. A prerelease
@@ -19,42 +19,60 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
         with:
-          node-version: 22
-          package-manager-cache: false
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
-      # No lockfile is committed on purpose (see .gitignore), so this is install, not ci.
-      - run: npm install
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
       - name: Tag must match package.json version
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          pkg="$(node -p "require('./package.json').version")"
+          pkg="$(bun -e "console.log(require('./package.json').version)")"
           if [ "$tag" != "$pkg" ]; then
             echo "tag v$tag does not match package.json version $pkg" >&2
             exit 1
           fi
-      - name: Pack the npm tarball
-        run: npm pack
-      - name: Cross-compile Bun AOT standalone binaries (all platforms)
+      - name: Cross-compile Bun AOT standalone binaries (Linux & macOS)
         run: ./scripts/package-aot.sh all
       - name: Create the release and upload the assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tarball="praxis-feishu-$(node -p "require('./package.json').version").tgz"
-          # A fixed name next to the versioned one, so the latest release's
-          # praxis-feishu.tgz always serves the newest stable release.
-          cp "$tarball" praxis-feishu.tgz
-          aot_assets=(dist-aot/praxis-bridge-*.tar.gz dist-aot/praxis-bridge-*.zip)
-          test ${#aot_assets[@]} -gt 0
+          aot_assets=(dist-aot/praxis-bridge-*.tar.gz)
+          test ${#aot_assets[@]} -eq 4
           (
-            sha256sum "$tarball" praxis-feishu.tgz
-            cd dist-aot && sha256sum praxis-bridge-*.tar.gz praxis-bridge-*.zip
+            cd dist-aot && sha256sum praxis-bridge-*.tar.gz
           ) > SHA256SUMS
-          prerelease="$(node -p "require('./package.json').version.includes('-') ? '--prerelease' : ''")"
-          gh release create "$GITHUB_REF_NAME" "$tarball" praxis-feishu.tgz "${aot_assets[@]}" SHA256SUMS \
+          prerelease="$(bun -e "console.log(require('./package.json').version.includes('-') ? '--prerelease' : '')")"
+          gh release create "$GITHUB_REF_NAME" "${aot_assets[@]}" SHA256SUMS \
             --title "$GITHUB_REF_NAME" --generate-notes $prerelease
+
+  homebrew:
+    needs: release
+    if: "!contains(github.ref_name, '-')"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Update the cask in nerdneilsfield/homebrew-apps
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          gh auth setup-git
+          gh repo clone nerdneilsfield/homebrew-apps tap -- --depth 1
+          mkdir -p tap/Casks
+          ./scripts/homebrew-cask.sh "$version" SHA256SUMS > tap/Casks/praxis-bridge.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/praxis-bridge.rb
+          if git diff --cached --quiet; then
+            echo "cask already at $version"
+          else
+            git commit -m "Brew cask update for praxis-bridge version v$version"
+            git push
+          fi

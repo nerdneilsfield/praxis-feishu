@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 import { FEISHU_MAX_TABLES_PER_CARD, replyPages } from "../server/cards.js";
 import { sanitizeMarkdownForFeishuCard, splitMarkdownGreedy, tailMarkdownSafe, utf8Bytes } from "../server/markdown-split.js";
 

@@ -1,5 +1,5 @@
 import { Bot, type BotConfig, type Context } from "grammy";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createCardBuilders } from "../server/cards.js";
 import type { SessionController, TelegramBridgeConfig } from "../server/contracts.js";
 import { logError } from "../server/log.js";
@@ -71,10 +71,10 @@ function makeBotWithSpy(overrides?: {
 
 function makeSession(over: Partial<SessionController> = {}): SessionController {
   return {
-    handleText: vi.fn().mockResolvedValue(undefined),
-    handleCardAction: vi.fn().mockResolvedValue({ toast: { type: "success", content: "ok" } }),
-    startup: vi.fn().mockResolvedValue(undefined),
-    close: vi.fn().mockResolvedValue(undefined),
+    handleText: mock().mockResolvedValue(undefined),
+    handleCardAction: mock().mockResolvedValue({ toast: { type: "success", content: "ok" } }),
+    startup: mock().mockResolvedValue(undefined),
+    close: mock().mockResolvedValue(undefined),
     ...over,
   };
 }
@@ -150,8 +150,23 @@ function baseConfig(over: Partial<TelegramBridgeConfig> = {}): TelegramBridgeCon
   };
 }
 
+const savedEnv = new Map<string, string | undefined>();
+
+function stubEnv(key: string, value: string): void {
+  if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
+  process.env[key] = value;
+}
+
+function restoreEnv(): void {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  savedEnv.clear();
+}
+
 afterEach(() => {
-  vi.unstubAllEnvs();
+  restoreEnv();
 });
 
 describe("telegram config & security validation", () => {
@@ -169,19 +184,19 @@ describe("telegram config & security validation", () => {
       "ALL_PROXY",
       "all_proxy",
     ]) {
-      vi.stubEnv(k, "");
+      stubEnv(k, "");
     }
     expect(() => readTelegramConfig(process.env)).toThrow(/PRAXIS_TELEGRAM_BOT_TOKEN/);
-    vi.stubEnv("PRAXIS_TELEGRAM_BOT_TOKEN", BOT_TOKEN);
-    vi.stubEnv("PRAXIS_TELEGRAM_OWNER_ID", "ou_invalid");
+    stubEnv("PRAXIS_TELEGRAM_BOT_TOKEN", BOT_TOKEN);
+    stubEnv("PRAXIS_TELEGRAM_OWNER_ID", "ou_invalid");
     expect(() => readTelegramConfig(process.env)).toThrow(/numeric/);
-    vi.stubEnv("PRAXIS_TELEGRAM_OWNER_ID", OWNER_ID);
-    vi.stubEnv("PRAXIS_TELEGRAM_TOPICS_CHAT_ID", "bad");
+    stubEnv("PRAXIS_TELEGRAM_OWNER_ID", OWNER_ID);
+    stubEnv("PRAXIS_TELEGRAM_TOPICS_CHAT_ID", "bad");
     expect(() => readTelegramConfig(process.env)).toThrow(/topicsChatId|PRAXIS_TELEGRAM_TOPICS_CHAT_ID/);
 
-    vi.stubEnv("PRAXIS_TELEGRAM_TOPICS_CHAT_ID", TOPICS_CHAT_ID);
-    vi.stubEnv("PRAXIS_TELEGRAM_API_BASE", "https://tg-proxy.example.com///");
-    vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
+    stubEnv("PRAXIS_TELEGRAM_TOPICS_CHAT_ID", TOPICS_CHAT_ID);
+    stubEnv("PRAXIS_TELEGRAM_API_BASE", "https://tg-proxy.example.com///");
+    stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
     const cfg = readTelegramConfig(process.env);
     expect(cfg.apiBase).toBe("https://tg-proxy.example.com");
     expect(cfg.proxyUrl).toBe("http://127.0.0.1:7890");
@@ -466,15 +481,15 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
   });
 
   test("registers bot commands on start() and redacts bot token + /bot<token>/ in error logs", async () => {
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const errorLog = spyOn(console, "error").mockImplementation(() => {});
     const { bot, calls } = makeBotWithSpy();
-    bot.start = vi.fn().mockResolvedValue(undefined);
+    bot.start = mock().mockResolvedValue(undefined);
     const channel = createTelegramChannel(baseConfig(), { bot, startPolling: true });
     await channel.start(makeSession());
     expect(calls.some((c) => c.method === "setMyCommands")).toBe(true);
     await channel.stop();
 
-    vi.stubEnv("PRAXIS_TELEGRAM_BOT_TOKEN", BOT_TOKEN);
+    stubEnv("PRAXIS_TELEGRAM_BOT_TOKEN", BOT_TOKEN);
     logError("telegram.test.error", new Error(`failed calling https://api.telegram.org/bot${BOT_TOKEN}/sendMessage with ${BOT_TOKEN}`));
     const logged = errorLog.mock.calls.flat().join("\n");
     expect(logged).not.toContain(BOT_TOKEN);

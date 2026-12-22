@@ -3,7 +3,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "bun:test";
 import { openPraxisLink } from "../server/herdr.js";
 import { attachRpc, initializeRpc, RpcCallError } from "../server/rpc.js";
 

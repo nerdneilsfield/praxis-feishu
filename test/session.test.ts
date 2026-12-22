@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 import { createCardBuilders } from "../server/cards.js";
 import type { CardAction, FeishuPort, Store } from "../server/contracts.js";
 import { emptyState } from "../server/contracts.js";

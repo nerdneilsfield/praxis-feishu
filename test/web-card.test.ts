@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, mock, test } from "bun:test";
 
-const sdkMocks = vi.hoisted(() => ({ createLarkChannel: vi.fn() }));
-vi.mock("@larksuite/channel", () => ({
+const sdkMocks = { createLarkChannel: mock() };
+mock.module("@larksuite/channel", () => ({
   createLarkChannel: sdkMocks.createLarkChannel,
 }));
 
@@ -739,10 +739,10 @@ describe("web commands and cards", () => {
       handlers: Record<string, (...args: Array<any>) => Promise<any>>;
     };
     const session: SessionController = {
-      handleText: vi.fn().mockResolvedValue(undefined),
-      handleCardAction: vi.fn().mockResolvedValue({ toast: { type: "success", content: "ok" } }),
-      startup: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
+      handleText: mock().mockResolvedValue(undefined),
+      handleCardAction: mock().mockResolvedValue({ toast: { type: "success", content: "ok" } }),
+      startup: mock().mockResolvedValue(undefined),
+      close: mock().mockResolvedValue(undefined),
     };
     await channel.start(session);
 

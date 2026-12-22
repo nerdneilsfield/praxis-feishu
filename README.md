@@ -2,35 +2,31 @@
 
 A multi-channel bridge (`praxis-feishu` and `praxis-telegram`) driving a Praxis daemon from a private Feishu/Lark chat or Telegram chat (with optional supergroup Forum Topics mode). Each process speaks JSON-RPC 2.0 to the daemon and does not poll, queue messages locally, or decide when a turn ended.
 
-Node.js 22 or later. License: [MIT](LICENSE).
+Standalone Bun AOT binaries (zero Node.js runtime required; Bun for development). License: [MIT](LICENSE).
 
 中文说明见 [docs/zh-CN/README.md](docs/zh-CN/README.md).
 
 ## Install
 
-### Option A: Standalone Bun AOT binary (no Node.js required)
-
-Download `praxis-bridge-<version>-<target>.tar.gz` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64`) or `praxis-bridge-<version>-windows-x86_64.zip` and `SHA256SUMS` from [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases). Each archive contains a single `praxis-bridge` executable plus `praxis-feishu` and `praxis-telegram` wrapper scripts:
+### Option A: Homebrew (macOS & Linux, zero Node.js required)
 
 ```bash
+brew tap nerdneilsfield/apps
+brew install --cask nerdneilsfield/apps/praxis-bridge
+```
+
+Installs `praxis-bridge`, `praxis-feishu`, and `praxis-telegram` together.
+
+### Option B: Direct GitHub Release archive
+
+Download `praxis-bridge-<version>-<target>.tar.gz` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases), verify the checksum, and extract `praxis-bridge` plus the `praxis-feishu` and `praxis-telegram` wrapper scripts:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing   # or: shasum -a 256 -c SHA256SUMS --ignore-missing
 tar -xzf praxis-bridge-<version>-<target>.tar.gz --strip-components=1 -C "$HOME/.local/bin" \
-  "praxis-bridge-<version>-<target>/praxis-bridge" \
-  "praxis-bridge-<version>-<target>/praxis-feishu" \
-  "praxis-bridge-<version>-<target>/praxis-telegram"
-```
-
-### Option B: npm tarball (Node.js 22+)
-
-The current release:
-
-```bash
-npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/latest/download/praxis-feishu.tgz
-```
-
-One version, with the same number in the tag and the file name:
-
-```bash
-npm install -g https://github.com/nerdneilsfield/praxis-feishu/releases/download/v<version>/praxis-feishu-<version>.tgz
+  "praxis-bridge-<version>/praxis-bridge" \
+  "praxis-bridge-<version>/praxis-feishu" \
+  "praxis-bridge-<version>/praxis-telegram"
 ```
 
 Requires Praxis 0.7.1+ for full remote controls (`/new --worktree`, `/agent` ACP profiles, `/btw`, `/verify`, `/advisor`, `/attention`, `/trace`, `/refine global`, `/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `agents/profiles`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/btw`, `session/handoff`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
@@ -200,7 +196,7 @@ The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, se
 `server/rpc-types.ts` is generated from the daemon's JSON Schema. After upgrading Praxis, regenerate it with the new binary:
 
 ```bash
-PRAXIS=/path/to/praxis npm run generate:types
+PRAXIS=/path/to/praxis bun run generate:types
 ```
 
 The script runs `praxis daemon schema` (the `praxis` on `PATH` when `PRAXIS` is unset). Do not edit the generated file by hand.

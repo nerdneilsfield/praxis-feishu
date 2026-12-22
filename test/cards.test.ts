@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "bun:test";
 import { createCardBuilders } from "../server/cards.js";
 import type { DaemonStatusResult } from "../server/rpc-types.js";
 
