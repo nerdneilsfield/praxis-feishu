@@ -1516,6 +1516,68 @@ mime: string
 data: string
 }
 /**
+ * Parameters for `session/uploadWrite`: stream a chunk of an uploaded file into the
+ * daemon host's temporary upload directory for a session.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionUploadWriteParams".
+ */
+export interface SessionUploadWriteParams {
+session_id: string
+/**
+ * Stable upload identifier (`[A-Za-z0-9_-]{1,64}`) grouping chunks into one temp folder.
+ */
+upload_id: string
+/**
+ * Original file name (sanitized to a safe single filename component on the daemon).
+ */
+name: string
+/**
+ * Byte offset for this chunk (`0` creates/truncates; `> 0` appends at exact offset).
+ */
+offset?: number
+/**
+ * Base64-encoded chunk bytes (up to 1 MiB decoded per call).
+ */
+data: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/uploadWrite`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionUploadWriteResult".
+ */
+export interface SessionUploadWriteResult {
+path: string
+name: string
+size: number
+}
+/**
+ * Parameters for `session/uploadStatus`: query an in-progress upload file's current size.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionUploadStatusParams".
+ */
+export interface SessionUploadStatusParams {
+session_id: string
+upload_id: string
+name: string
+origin?: (Origin | null)
+}
+/**
+ * Result for `session/uploadStatus`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionUploadStatusResult".
+ */
+export interface SessionUploadStatusResult {
+exists: boolean
+path: string
+name: string
+size: number
+}
+/**
  * Parameters for `session/export`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1869,6 +1931,32 @@ bytes_base64?: (string | null)
 unchanged?: boolean
 }
 /**
+ * Parameters for `workspace/fileReadChunk`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceFileReadChunkParams".
+ */
+export interface WorkspaceFileReadChunkParams {
+workspace: string
+path: string
+offset?: number
+limit?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `workspace/fileReadChunk`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceFileReadChunkResult".
+ */
+export interface WorkspaceFileReadChunkResult {
+path: string
+data: string
+size: number
+next_offset: number
+eof: boolean
+}
+/**
  * Parameters for `workspace/fileWrite`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -2054,6 +2142,30 @@ limit?: (number | null)
  * Window reset timestamp in Unix epoch milliseconds.
  */
 resets_at?: (number | null)
+}
+/**
+ * Parameters for `auth/use`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AuthUseParams".
+ */
+export interface AuthUseParams {
+provider: string
+account?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `auth/logout`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AuthLogoutParams".
+ */
+export interface AuthLogoutParams {
+provider: string
+account?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
 }
 /**
  * Parameters for `session/resolve`.
@@ -3565,6 +3677,310 @@ export interface ForumDeletePostResult {
 deleted: boolean
 }
 /**
+ * Parameters for `ports/forward`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsForwardParams".
+ */
+export interface PortsForwardParams {
+port: number
+label?: (string | null)
+session_id?: (string | null)
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Metadata for a daemon-forwarded local loopback port.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForwardedPortInfo".
+ */
+export interface ForwardedPortInfo {
+id: string
+port: number
+label?: (string | null)
+proxy_path: string
+session_id?: (string | null)
+workspace?: (string | null)
+created_at: number
+}
+/**
+ * Parameters for `ports/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsListParams".
+ */
+export interface PortsListParams {
+session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `ports/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsListResult".
+ */
+export interface PortsListResult {
+ports: ForwardedPortInfo[]
+}
+/**
+ * Parameters for `ports/get` and `ports/close`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsIdParams".
+ */
+export interface PortsIdParams {
+id: string
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `ports/tunnelWrite`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsTunnelWriteParams".
+ */
+export interface PortsTunnelWriteParams {
+conn_id: string
+data_base64: string
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `ports/tunnelClose`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsTunnelCloseParams".
+ */
+export interface PortsTunnelCloseParams {
+conn_id: string
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `memory/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryListParams".
+ */
+export interface MemoryListParams {
+scope?: (string | null)
+workspace?: (string | null)
+kind?: (string | null)
+tag?: (string | null)
+pinned?: (boolean | null)
+auto_inject?: (boolean | null)
+query?: (string | null)
+limit?: (number | null)
+offset?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `memory/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryListResult".
+ */
+export interface MemoryListResult {
+memories: MemoryInfo[]
+settings: MemorySettingsInfo
+}
+/**
+ * Persistent memory record returned by `memory/*` RPC methods.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryInfo".
+ */
+export interface MemoryInfo {
+id: string
+scope: string
+workspace?: (string | null)
+kind: string
+title: string
+content: string
+tags?: string[]
+importance: number
+pinned: boolean
+auto_inject: boolean
+source_session_id?: (string | null)
+file_path: string
+is_overview: boolean
+created_at: number
+updated_at: number
+last_accessed_at?: (number | null)
+access_count: number
+}
+/**
+ * Memory recall settings returned by `memory/settings`, `memory/setSettings`, and `memory/list`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemorySettingsInfo".
+ */
+export interface MemorySettingsInfo {
+mode: string
+max_items: number
+max_chars: number
+}
+/**
+ * Parameters for `memory/get` and `memory/delete`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryIdParams".
+ */
+export interface MemoryIdParams {
+id: string
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `memory/delete`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryDeleteResult".
+ */
+export interface MemoryDeleteResult {
+deleted: boolean
+}
+/**
+ * Parameters for `memory/create`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryCreateParams".
+ */
+export interface MemoryCreateParams {
+scope: string
+workspace?: (string | null)
+kind: string
+title: string
+content: string
+tags?: (string[] | null)
+importance?: (number | null)
+pinned?: (boolean | null)
+auto_inject?: (boolean | null)
+source_session_id?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `memory/update`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryUpdateParams".
+ */
+export interface MemoryUpdateParams {
+id: string
+scope?: (string | null)
+workspace?: (string | null)
+kind?: (string | null)
+title?: (string | null)
+content?: (string | null)
+tags?: (string[] | null)
+importance?: (number | null)
+pinned?: (boolean | null)
+auto_inject?: (boolean | null)
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `memory/search`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemorySearchParams".
+ */
+export interface MemorySearchParams {
+query: string
+scope?: (string | null)
+workspace?: (string | null)
+kind?: (string | null)
+limit?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `memory/search`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemorySearchResult".
+ */
+export interface MemorySearchResult {
+hits: MemoryHitInfo[]
+}
+/**
+ * Ranked memory hit returned by `memory/search`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryHitInfo".
+ */
+export interface MemoryHitInfo {
+memory: MemoryInfo
+reason: string
+score: number
+}
+/**
+ * Parameters for `memory/settings`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemorySettingsParams".
+ */
+export interface MemorySettingsParams {
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `memory/setSettings`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemorySetSettingsParams".
+ */
+export interface MemorySetSettingsParams {
+mode: string
+max_items?: (number | null)
+max_chars?: (number | null)
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Parameters for `memory/digest`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryDigestParams".
+ */
+export interface MemoryDigestParams {
+session_id: string
+scope?: (string | null)
+save?: (boolean | null)
+workspace?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `memory/digest`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "MemoryDigestResult".
+ */
+export interface MemoryDigestResult {
+memories: MemoryInfo[]
+saved: boolean
+}
+/**
+ * Parameters for `notify/send`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "NotifySendParams".
+ */
+export interface NotifySendParams {
+url: string
+title?: (string | null)
+text: string
+kind?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `notify/send`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "NotifySendResult".
+ */
+export interface NotifySendResult {
+ok: boolean
+status: number
+body: string
+}
+/**
  * Parameters for `session/subscribe`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -3711,6 +4127,28 @@ data_base64: string
 replay: boolean
 exited: boolean
 exit_code?: (number | null)
+}
+/**
+ * Parameters for `ports/tunnel`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsTunnelParams".
+ */
+export interface PortsTunnelParams {
+id: string
+origin?: (Origin | null)
+}
+/**
+ * Notification payload sent under `ports/tunnelData`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "PortsTunnelNotification".
+ */
+export interface PortsTunnelNotification {
+conn_id: string
+data_base64: string
+closed: boolean
+error?: (string | null)
 }
 /**
  * Structured error `data` payload for `-32000` business errors.
