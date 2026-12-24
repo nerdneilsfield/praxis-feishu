@@ -3494,7 +3494,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           const previous = state.sessions[incoming.chatId];
           const [show, sessions] = await Promise.all([
             sessionShow(action.sessionId, action.workspace),
-            listSessions(action.workspace).catch(() => [] as SessionSummary[]),
+            listSessions(action.workspace, true).catch(() => [] as SessionSummary[]),
           ]);
           if (previous !== state.sessions[incoming.chatId]) return failure("会话已切换，请重新选择。");
           const summary = sessions.find((s) => s.session_id === action.sessionId);

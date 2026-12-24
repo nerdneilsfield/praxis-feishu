@@ -296,6 +296,14 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     expect(JSON.stringify(sent.at(-1)?.card)).not.toContain(bot.workspace);
     await send("om_workspace", "/workspace");
     expect(JSON.stringify(sent.at(-1)?.card)).not.toContain(bot.workspace);
+
+    await send("om_archive_bot", "/archive");
+    await send("om_archived_bots", "/bots archived");
+    const archived = callbackValues(sent.at(-1)?.card).find(v => v.action === "select_session" && v.sessionId === bot.session_id);
+    expect(archived).toBeDefined();
+    expect((await click(archived as CardAction)).toast.type).toBe("success");
+    await send("om_new_archived", "/new");
+    expect(sent.at(-1)?.text).toContain("/workspace");
   }, 60_000);
 
   test("reconnect preserves the original job, form, reply and artifact targets", async () => {
