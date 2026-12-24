@@ -277,6 +277,25 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     const branch = await click(callbackValues(preview.card?.data).find(v => v.action === "confirm_fork") as CardAction);
     expect(branch.toast.type, branch.toast.content).toBe("success");
     expect(JSON.stringify(branch.card)).toContain('"default_value":"hello"');
+
+    // The bridge cannot grant trust. Only the explicitly admitted bot should appear.
+    const bot = await observer.call<{ session_id: string; workspace: string }>("bot/create", { name: "dispatcher" });
+    const send = (messageId: string, text: string) => session.handleText({ messageId, chatId: "oc_dm", text });
+    await send("om_hidden", "/bots");
+    expect(JSON.stringify(sent.at(-1)?.card)).not.toContain(bot.session_id);
+    await observer.call("workspace/trust", { workspace: bot.workspace, set: true });
+    await send("om_bots", "/bots");
+    const targets = callbackValues(sent.at(-1)?.card).filter(v => v.action === "select_session");
+    expect(targets.map(v => v.sessionId)).toEqual([bot.session_id]);
+    expect((await click(targets[0] as CardAction)).toast.type).toBe("success");
+    await send("om_bot_task", "check progress");
+    await waitFor("bot turn", () => stub.bodies.some(body => body.includes("Praxis Bot dispatcher") && body.includes("check progress")));
+    await send("om_new", "/new");
+    expect(sent.at(-1)?.text).toContain("/workspace");
+    await send("om_chats", "/sessions");
+    expect(JSON.stringify(sent.at(-1)?.card)).not.toContain(bot.workspace);
+    await send("om_workspace", "/workspace");
+    expect(JSON.stringify(sent.at(-1)?.card)).not.toContain(bot.workspace);
   }, 60_000);
 
   test("reconnect preserves the original job, form, reply and artifact targets", async () => {

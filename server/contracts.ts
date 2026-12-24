@@ -18,6 +18,7 @@ export interface SessionController {
 }
 
 export interface ChatBinding {
+  is_bot?: boolean;
   workspace: string;
   session_id: string | null;
 }
@@ -133,11 +134,13 @@ export interface CardBuilders {
     watchedIds?: string[];
     workspaceFilter?: string | null;
     includeArchived?: boolean;
+    bots?: boolean;
     page: number;
     pages: number;
     prompt?: string;
   }): FeishuCard;
   sessionSwitched(input: {
+    bot?: boolean;
     sessionId: string;
     workspace: string;
     name?: string | null;
@@ -335,10 +338,10 @@ export type CardAction =
   | { action: "select_workspace"; workspace: string }
   | { action: "select_agent_profile"; profile: string; workspace: string }
   | { action: "select_session"; sessionId: string; workspace: string }
-  | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string; includeArchived?: boolean }
+  | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string; includeArchived?: boolean; bots?: boolean }
   | { action: "new_session"; workspace: string }
-  | { action: "sessions_page"; page: number; workspace?: string; includeArchived?: boolean }
-  | { action: "open_sessions"; workspace?: string; includeArchived?: boolean }
+  | { action: "sessions_page"; page: number; workspace?: string; includeArchived?: boolean; bots?: boolean }
+  | { action: "open_sessions"; workspace?: string; includeArchived?: boolean; bots?: boolean }
   | { action: "open_overview" }
   | { action: "open_status"; sessionId?: string }
   | { action: "open_history"; sessionId?: string; beforeSeq?: number }

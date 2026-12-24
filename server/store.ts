@@ -5,6 +5,7 @@ import { emptyState, StoreCorruptError } from "./contracts.js";
 import type { PersistedState, Store } from "./contracts.js";
 
 const bindingSchema = z.object({
+  is_bot: z.boolean().optional(),
   workspace: z.string().min(1),
   session_id: z.string().min(1).nullable(),
 });

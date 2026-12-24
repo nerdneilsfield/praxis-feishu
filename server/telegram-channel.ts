@@ -41,6 +41,7 @@ export const TELEGRAM_BOT_COMMANDS: readonly BotCommand[] = [
   { command: "help", description: "打开帮助菜单" },
   { command: "overview", description: "查看 Daemon 总览" },
   { command: "status", description: "查看当前会话或 Daemon 状态" },
+  { command: "bots", description: "列出并切换 Praxis Bot" },
   { command: "sessions", description: "列出并切换会话" },
   { command: "new", description: "在当前工作区新建会话" },
   { command: "workspace", description: "选择或切换工作区" },

@@ -338,13 +338,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const clearBinding = (chatId: string, workspace: string): Promise<void> => setBinding(chatId, workspace, null);
 
-  const setBinding = (chatId: string, workspace: string, sessionId: string | null): Promise<void> => {
+  const setBinding = (chatId: string, workspace: string, sessionId: string | null, bot = false): Promise<void> => {
     const prev = state.sessions[chatId];
     // 切换输入目标后，已打开的运行卡继续接收这一轮的事件，定稿时再解绑。
     if (prev?.session_id && prev.session_id !== sessionId && !busy.has(prev.session_id)) {
       removeSessionChat(prev.session_id, chatId);
     }
-    state.sessions[chatId] = { workspace, session_id: sessionId };
+    const isBot = bot || (sessionId && prev?.session_id === sessionId && prev.is_bot);
+    if (sessionId === null && prev?.is_bot && prev.workspace === workspace) delete state.sessions[chatId];
+    else state.sessions[chatId] = { workspace, session_id: sessionId, ...(isBot ? { is_bot: true } : {}) };
     if (sessionId) addSessionChat(sessionId, chatId);
     if (prev?.session_id && prev.session_id !== sessionId && chatsForSession(prev.session_id).length === 0) {
       unfollow(prev.session_id);
@@ -450,19 +452,21 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     workspaceFilter: string | null,
     page: number,
     prompt?: string,
-    includeArchived = false,
+    { includeArchived = false, bots = false }: { includeArchived?: boolean; bots?: boolean } = {},
   ) => {
     const binding = state.sessions[chatId] ?? null;
     const [sessions, workspaces] = await Promise.all([
       listSessions(workspaceFilter, includeArchived),
-      listWorkspaces(),
+      bots ? [] : listWorkspaces(),
     ]);
-    const paged = pageOf(sessions, SESSION_PAGE_SIZE, page);
+    const visible = sessions.filter((s) => (s.bot_instructions != null) === bots);
+    const paged = pageOf(visible, SESSION_PAGE_SIZE, page);
     return deps.cards.sessionPicker({
       sessions: paged.items,
       workspaces,
       currentSessionId: binding?.session_id ?? null,
-      currentWorkspace: binding?.workspace ?? null,
+      currentWorkspace: binding?.is_bot ? null : binding?.workspace ?? null,
+      bots,
       watchedIds: state.watched[chatId] ?? [],
       workspaceFilter,
       includeArchived,
@@ -579,12 +583,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const handoffCardGen = new Map<string, number>();
 
   type ArchiveRefEntry = Readonly<{
+    bot?: boolean;
     chatId: string;
     workspace: string;
     sessionId: string;
   }>;
   const archiveRefs = new Map<string, ArchiveRefEntry>();
-  const lastArchivedByChat = new Map<string, { workspace: string; sessionId: string }>();
+  const lastArchivedByChat = new Map<string, ArchiveRefEntry>();
 
   const rememberArchiveRef = (entry: ArchiveRefEntry): string => {
     let key = randomBytes(6).toString("base64url");
@@ -612,18 +617,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const resolveUnarchiveTarget = async (
     chatId: string,
     rawId: string | null,
-  ): Promise<{ sessionId: string; workspace: string | null; name?: string | null } | { error: string }> => {
+  ): Promise<{ sessionId: string; workspace: string | null; name?: string | null; bot?: boolean } | { error: string }> => {
     if (!rawId) {
       const last = lastArchivedByChat.get(chatId);
       if (!last) {
         return { error: "用法：/unarchive <session_id>（当前没有可恢复的最近归档会话）。" };
       }
-      return { sessionId: last.sessionId, workspace: last.workspace, name: sessionNames.get(last.sessionId) ?? null };
+      return { ...last, name: sessionNames.get(last.sessionId) ?? null };
     }
     const sessions = await listSessions(null, true).catch(() => [] as SessionSummary[]);
     const exact = sessions.find((s) => s.session_id === rawId);
     if (exact) {
-      return { sessionId: exact.session_id, workspace: exact.workspace, name: exact.name ?? null };
+      return { sessionId: exact.session_id, workspace: exact.workspace, bot: exact.bot_instructions != null, name: exact.name ?? null };
     }
     const prefixMatches = sessions.filter((s) => s.session_id.startsWith(rawId));
     if (prefixMatches.length > 1) {
@@ -631,7 +636,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
     if (prefixMatches.length === 1) {
       const match = prefixMatches[0]!;
-      return { sessionId: match.session_id, workspace: match.workspace, name: match.name ?? null };
+      return { sessionId: match.session_id, workspace: match.workspace, bot: match.bot_instructions != null, name: match.name ?? null };
     }
     const last = lastArchivedByChat.get(chatId);
     return {
@@ -1524,8 +1529,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       await tell(chatId, "还没有可用的工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。");
       return null;
     }
-    if (sessions.length > 0) {
-      const paged = pageOf(sessions, SESSION_PAGE_SIZE, 0);
+    const chats = sessions.filter(s => s.bot_instructions == null);
+    if (chats.length > 0) {
+      const paged = pageOf(chats, SESSION_PAGE_SIZE, 0);
       await deps.feishu.sendCard(
         chatId,
         deps.cards.sessionPicker({
@@ -1876,8 +1882,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   };
 
   const resolveOrPromptWorkspace = async (chatId: string, prompt: string): Promise<string | null> => {
-    const existing = state.sessions[chatId]?.workspace ?? null;
-    if (existing) return existing;
+    const existing = state.sessions[chatId];
+    if (existing?.is_bot) {
+      await tell(chatId, "请先用 /workspace 选择项目，再新建会话或启动外部 Agent。");
+      return null;
+    }
+    if (existing) return existing.workspace;
     const workspaces = await listWorkspaces();
     if (workspaces.length === 0) {
       await tell(chatId, "还没有可用的工作区。请先在电脑上运行 `praxis trust allow`。");
@@ -2014,7 +2024,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           }
           filter = matched;
         }
-        await deps.feishu.sendCard(incoming.chatId, await sessionPickerCard(incoming.chatId, filter, 0, undefined, command.includeArchived));
+        await deps.feishu.sendCard(incoming.chatId, await sessionPickerCard(incoming.chatId, filter, 0, undefined, command));
         return;
       }
       if (command.kind === "archive") {
@@ -2033,10 +2043,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             origin,
           } satisfies SessionArchiveParams);
           const archivedName = sessionNames.get(sessionId) ?? null;
-          lastArchivedByChat.set(incoming.chatId, { workspace: binding.workspace, sessionId });
-          const ref = rememberArchiveRef({ chatId: incoming.chatId, workspace: binding.workspace, sessionId });
+          const entry = { chatId: incoming.chatId, workspace: binding.workspace, sessionId, bot: binding.is_bot };
+          lastArchivedByChat.set(incoming.chatId, entry);
+          const ref = rememberArchiveRef(entry);
           await clearBinding(incoming.chatId, binding.workspace);
           await deps.feishu.sendCard(incoming.chatId, sessionArchivedCard({
+            bot: binding.is_bot,
             ref,
             sessionId,
             workspace: binding.workspace,
@@ -2074,7 +2086,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           }
           const rebound = !sessionId && Boolean(resolved.workspace);
           if (rebound && resolved.workspace) {
-            await setBinding(incoming.chatId, resolved.workspace, resolved.sessionId);
+            await setBinding(incoming.chatId, resolved.workspace, resolved.sessionId, resolved.bot);
           }
           await deps.feishu.sendCard(incoming.chatId, sessionUnarchivedCard({
             sessionId: resolved.sessionId,
@@ -3485,8 +3497,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             listSessions(action.workspace).catch(() => [] as SessionSummary[]),
           ]);
           if (previous !== state.sessions[incoming.chatId]) return failure("会话已切换，请重新选择。");
-          await setBinding(incoming.chatId, action.workspace, action.sessionId);
           const summary = sessions.find((s) => s.session_id === action.sessionId);
+          const bot = summary?.bot_instructions != null;
+          await setBinding(incoming.chatId, action.workspace, action.sessionId, bot);
           const runningTurn = busy.get(action.sessionId)
             ?? (summary?.state === "running" ? summary.turn_id ?? null : null)
             ?? (show?.last_turn?.state === "running" ? show.last_turn.turn_id : null);
@@ -3499,6 +3512,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return render(deps.cards.sessionSwitched({
             sessionId: action.sessionId,
             workspace: action.workspace,
+            bot,
             name: show?.name ?? summary?.name ?? null,
             title: summary?.title,
             busy: Boolean(runningTurn),
@@ -3549,7 +3563,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             const latestBinding = state.sessions[incoming.chatId];
             const rebound = !latestBinding?.session_id && (!latestBinding || latestBinding.workspace === entry.workspace);
             if (rebound) {
-              await setBinding(incoming.chatId, entry.workspace, entry.sessionId);
+              await setBinding(incoming.chatId, entry.workspace, entry.sessionId, entry.bot);
             }
             return render(
               sessionUnarchivedCard({
@@ -3755,7 +3769,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           }
           const refreshed = action.page === undefined
             ? await sessionStatusCard(incoming.chatId)
-            : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false);
+            : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action);
           return render(refreshed, next ? "已关注该会话" : "已取消关注");
         });
       }
@@ -3774,10 +3788,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         });
       }
       if (action.action === "sessions_page") {
-        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action.includeArchived ?? false), `第 ${action.page + 1} 页`, "info");
+        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action), `第 ${action.page + 1} 页`, "info");
       }
       if (action.action === "open_sessions") {
-        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, 0, undefined, action.includeArchived ?? false), "已打开会话列表");
+        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, 0, undefined, action), action.bots ? "已打开 Bots" : "已打开会话列表");
       }
       if (action.action === "open_overview") {
         return render(await overviewCard(incoming.chatId), "已刷新总览");
@@ -4051,7 +4065,7 @@ type Command =
   | { kind: "overview" }
   | { kind: "status" }
   | { kind: "workspace" }
-  | { kind: "sessions"; filter: string; includeArchived: boolean }
+  | { kind: "sessions"; filter: string; includeArchived: boolean; bots?: boolean }
   | { kind: "archive" }
   | { kind: "unarchive"; sessionId: string | null }
   | {
@@ -4157,6 +4171,9 @@ export function parseCommand(raw: string): Command {
   if (text === "/overview") return { kind: "overview" };
   if (text === "/status") return { kind: "status" };
   if (text === "/workspace") return { kind: "workspace" };
+  if (/^\/bots(?:\s+(?:--)?archived)?$/.test(text)) {
+    return { kind: "sessions", bots: true, filter: "", includeArchived: text !== "/bots" };
+  }
   if (text === "/sessions" || /^\/sessions\s+/.test(text)) {
     return parseSessionsArgs(text.slice("/sessions".length).trim());
   }

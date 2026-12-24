@@ -17,6 +17,10 @@ export type BridgeState = ("running" | "exited" | "failed")
 export type TurnOp = ({
 message: string
 } | {
+continue: {
+failed_seq?: (number | null)
+}
+} | {
 compact: {
 
 }
@@ -79,6 +83,7 @@ time_ms?: (number | null)
 cost_usd?: (number | null)
 goal?: (string | null)
 unlimited?: boolean
+overnight?: boolean
 }
 } | {
 stop_auto: {
@@ -130,6 +135,7 @@ id?: (number | null)
 text?: string
 status?: (string | null)
 phase?: (string | null)
+notes?: (string | null)
 })
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -222,6 +228,11 @@ message?: (string | null)
  */
 export type WorkspacePrActionKind = ("create" | "failed_logs" | "merge")
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ReuseCompact".
+ */
+export type ReuseCompact = ("auto" | "always" | "never")
+/**
  * How a scheduled prompt repeats.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -272,6 +283,8 @@ busy: boolean
 turn_id?: (string | null)
 model?: (string | null)
 effort?: (string | null)
+committed_text?: (number | null)
+committed_reasoning?: (number | null)
 })
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1151,6 +1164,32 @@ workspace?: (string | null)
 branch?: (string | null)
 }
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "BotCreateParams".
+ */
+export interface BotCreateParams {
+name: string
+instructions?: string
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "BotUpdateParams".
+ */
+export interface BotUpdateParams {
+session_id: string
+name: string
+instructions: string
+}
+/**
+ * Empty acknowledgment result.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "EmptyResult".
+ */
+export interface EmptyResult {
+
+}
+/**
  * Result for `session/revert`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1166,6 +1205,7 @@ text: string
  * via the `definition` "SessionForkParams".
  */
 export interface SessionForkParams {
+expected_seq?: (number | null)
 turn_id?: (string | null)
 boundary?: (ForkBoundary | null)
 session_id: string
@@ -1212,6 +1252,8 @@ boundary?: (ForkBoundary | null)
 through_seq: number
 draft?: (ForkDraft | null)
 session_id: string
+workspace?: string
+project?: string
 }
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1231,15 +1273,6 @@ images?: ImageRef[]
 export interface SessionEnqueueParams {
 session_id: string
 op: TurnOp
-}
-/**
- * Empty acknowledgment result.
- *
- * This interface was referenced by `RpcDocument`'s JSON-Schema
- * via the `definition` "EmptyResult".
- */
-export interface EmptyResult {
-
 }
 /**
  * Parameters for `session/btw`.
@@ -1310,6 +1343,12 @@ sessions: SessionSummary[]
  * via the `definition` "SessionSummary".
  */
 export interface SessionSummary {
+/**
+ * Present for global bots, including bots with no custom instructions.
+ */
+bot_instructions?: (string | null)
+can_redo?: boolean
+interrupted_seq?: (number | null)
 /**
  * This session alone, excluding descendants. Unknown if any request is unpriced.
  */
@@ -1532,6 +1571,10 @@ score?: (number | null)
  * via the `definition` "SessionHistoryPageParams".
  */
 export interface SessionHistoryPageParams {
+/**
+ * Include turn and tool starts and file changes for timeline navigation.
+ */
+timeline?: boolean
 session_id: string
 /**
  * Exclusive sequence bound. Omit to start at the latest event.
@@ -1808,6 +1851,85 @@ excluded: ExportExcludedCounts
 unknown_fields_ignored?: string[]
 }
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalImportParams".
+ */
+export interface ExternalImportParams {
+config?: (string | null)
+source: string
+id: string
+workspace?: (string | null)
+resume: boolean
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalImportResult".
+ */
+export interface ExternalImportResult {
+session_id: string
+workspace: string
+reused: boolean
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalReadParams".
+ */
+export interface ExternalReadParams {
+source: string
+id: string
+before?: (number | null)
+limit?: (number | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalReadResult".
+ */
+export interface ExternalReadResult {
+session: ExternalSession
+messages: ExternalMessage[]
+before: number
+total: number
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalSession".
+ */
+export interface ExternalSession {
+source: string
+id: string
+title: string
+workspace: string
+updated_at: number
+child: boolean
+available: boolean
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalMessage".
+ */
+export interface ExternalMessage {
+role: string
+text: string
+at: string
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalListParams".
+ */
+export interface ExternalListParams {
+source: string
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ExternalListResult".
+ */
+export interface ExternalListResult {
+sessions: ExternalSession[]
+}
+/**
  * Parameters for `models/list`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -1860,6 +1982,30 @@ trust: TrustStatusKind
  * The project root the decision is recorded for.
  */
 root: string
+}
+/**
+ * Parameters for `workspace/create`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceCreateParams".
+ */
+export interface WorkspaceCreateParams {
+path: string
+git_init?: (boolean | null)
+trust?: (boolean | null)
+origin?: (Origin | null)
+}
+/**
+ * Result for `workspace/create`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceCreateResult".
+ */
+export interface WorkspaceCreateResult {
+workspace: string
+created: boolean
+git_initialized: boolean
+trusted: boolean
 }
 /**
  * Parameters for `workspace/diff`.
@@ -1938,6 +2084,7 @@ behind: number
 head?: (string | null)
 subject?: (string | null)
 staged: GitStatusEntry[]
+staged_outside_workspace?: string[]
 unstaged: GitStatusEntry[]
 untracked: string[]
 branches: string[]
@@ -2245,6 +2392,24 @@ source: string
 content: string
 }
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "McpToolsParams".
+ */
+export interface McpToolsParams {
+workspace: string
+server: string
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "McpTool".
+ */
+export interface McpTool {
+name: string
+description?: (string | null)
+inputSchema: unknown
+}
+/**
  * Parameters for `doctor/run`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -2515,6 +2680,10 @@ group?: (string | null)
  * Optional named ACP agent profile from user configuration (`[agents.profiles.<name>]`).
  */
 profile?: (string | null)
+/**
+ * Optional initial operating mode (`"build"` or `"plan"`).
+ */
+mode?: (string | null)
 }
 /**
  * Result for `agent/spawn`.
@@ -2572,6 +2741,20 @@ target: string
  */
 export interface AgentStatusResult {
 agent: unknown
+}
+/**
+ * Start an idle child by reference. Omitting the prompt requests compaction only.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "AgentReuseParams".
+ */
+export interface AgentReuseParams {
+session_id: string
+target: string
+prompt?: (string | null)
+compact?: ("auto" | "always" | "never")
+instructions?: (string | null)
+notify?: (boolean | null)
 }
 /**
  * Parameters for `agent/send` and `session/send`.
@@ -3735,6 +3918,8 @@ updated_at: number
 reply_count: number
 last_reply_at?: (number | null)
 last_reply_by?: (string | null)
+matched_reply_id?: (string | null)
+matched_reply_excerpt?: (string | null)
 }
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -3870,6 +4055,29 @@ origin?: (Origin | null)
  */
 export interface ForumDeletePostResult {
 deleted: boolean
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumFavoriteParams".
+ */
+export interface ForumFavoriteParams {
+workspace: string
+session_id?: (string | null)
+seq?: (number | null)
+question?: (string | null)
+answer: string
+title?: (string | null)
+tags?: (string[] | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ForumFavoriteResult".
+ */
+export interface ForumFavoriteResult {
+post_id: string
+reply_id: string
+created_post: boolean
 }
 /**
  * Parameters for `ports/forward`.
