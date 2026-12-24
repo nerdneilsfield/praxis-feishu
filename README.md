@@ -134,13 +134,17 @@ Telegram-native UX features:
 
 ## Use Praxis Bots from Feishu or Telegram
 
-A Praxis Bot is a persistent session on the daemon that can coordinate work across projects. The Feishu or Telegram bot delivers messages to the Praxis Bot you select for that chat.
+A Praxis Bot keeps its instructions and conversation on the daemon. You choose its scope when you create it. The Feishu or Telegram bot delivers messages to the Praxis Bot you select for that chat.
 
-Use builds of Praxis and the bridge that include Bots (0.7.5). On the daemon host, run `praxis bots`, enter `n`, give the Bot a name and instructions, then enter `.` on a line of its own. You can also create or edit a Bot under **Bots** in Web or Desktop.
+Use matching Praxis and bridge builds with Bot scopes (0.7.5). On the daemon host, run `praxis bots`. Enter `w` for the current registered workspace or `n` for a global Bot. Enter a name and instructions, then type `.` on a line of its own. In Web or Desktop, open **Bots** and choose the scope when creating the Bot. Existing Bots remain global.
 
-**Check who has access first.** Directory trust applies to all authorized remote channels. A Bot can read session history and delegate work across projects on the same daemon. Grant access only if those users may manage the affected projects. Listing Bots requires `read`, sending tasks also requires `message`, and archiving or restoring requires `control`.
+**Workspace Bots** run in the selected directory. They can edit files there and coordinate chats in that exact workspace. They use the project's existing trust settings. In Feishu or Telegram, send `/workspace`, select the directory, then send `/bots`. The picker shows Bots in that workspace and authorized global Bots. While a workspace Bot is selected, `/new` creates a regular chat in its directory. Revoking project trust affects the project's chats and Bots together.
 
-1. Run `praxis sessions --all --json` on that host. Find the Bot by name and copy its full `workspace` path. The directory name and session ID are generated separately.
+### Authorize a global Bot
+
+**Check who has access first.** Directory trust applies to all authorized remote channels. A global Bot can read session history and delegate work across projects on the same daemon. Grant access only if those users may manage the affected projects. Listing Bots requires `read`, sending tasks also requires `message`, and archiving or restoring requires `control`.
+
+1. Run `praxis sessions --all --json` on that host. Find the Bot by name, verify that `bot_scope` is `global`, and copy its full `workspace` path. The directory name and session ID are generated separately.
 2. Replace the example path below. Use the same configuration and state directory as the daemon.
 
    ```bash
@@ -150,7 +154,7 @@ Use builds of Praxis and the bridge that include Bots (0.7.5). On the daemon hos
    ```
 
 3. Once the status reads `trusted`, send `/bots` and select **切换到** next to the Bot. Your next message goes to that Bot. Use **关注** to keep receiving updates after switching sessions.
-4. Use `/sessions` to return to a project chat. Before creating a new chat or launching an external agent, select a project with `/workspace`. The workspace picker excludes Bot directories.
+4. Use `/sessions` to return to a project chat. Before creating a new chat or launching an external agent, select a project with `/workspace`. The workspace picker excludes private global Bot directories.
 
 If the list is empty, try `/bots archived` and check the host, directory trust and channel's `read` permission. To revoke access, run `praxis --workspace "$BOT_DIR" trust deny` on the host. Archiving a Bot leaves directory trust in place.
 
@@ -165,7 +169,7 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | Command | What it does |
 | --- | --- |
 | `/overview` | Shows the daemon overview card (process health, active/waiting/idle sessions with quick switch buttons). |
-| `/bots [archived]` | Switch to or watch a trusted Praxis Bot. `archived` includes archived Bots. |
+| `/bots [archived]` | Switch to or watch an authorized global Bot or a Bot in the selected workspace. `archived` includes archived Bots. |
 | `/archive` / `/unarchive [id]` | Archive the current session or Bot, or restore it by ID. Without an ID, restore the last one archived in this chat. |
 | `/sessions [filter]` | Lists project chats across all trusted workspaces (or filtered by workspace name/path), with current/watched badges, switch/watch toggles, and pagination. |
 | `/new [--worktree\|-w]` | Creates and binds a new session in the current workspace (or asks to pick a workspace). Pass `--worktree` or `-w` to isolate it in a dedicated git worktree. |

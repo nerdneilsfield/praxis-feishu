@@ -132,13 +132,17 @@ Telegram 原生体验特性：
 
 ## 从飞书或 Telegram 使用 Praxis Bots
 
-Praxis Bot 是 Daemon 上能跨项目协调任务的持久会话。飞书和 Telegram 机器人负责收发消息。两端使用同一套命令，每个聊天可绑定一个 Bot。
+Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 机器人负责收发消息。两端使用同一套命令，每个聊天可绑定一个 Bot。
 
-使用包含 Bots 功能的 Praxis 和 Bridge 0.7.5 构建。在 Daemon 主机上运行 `praxis bots`，输入 `n` 创建 Bot。填好名称和长期职责后，单独输入一行 `.` 结束。也可在 Web 或 Desktop 的 **Bots** 中创建和编辑。
+使用支持两种 Bot 范围的 Praxis 和 Bridge 0.7.5 构建。在 Daemon 主机上运行 `praxis bots`，输入 `w` 在当前已登记的工作区创建 Bot，或输入 `n` 创建全局 Bot。填好名称和长期职责后，单独输入一行 `.` 结束。在 Web 或 Desktop 的 **Bots** 中也可在创建时选择范围。升级前的 Bot 保持全局范围。
 
-**先确认授权范围。** 信任设置适用于所有获准的远程渠道。Bot 能查看同一 Daemon 上其他项目的会话历史并向其派活。只在这些渠道的用户都可以管理相关项目时授权。列出 Bot 需要 `read`，发送任务还需要 `message`，归档和恢复需要 `control`。
+**工作区 Bot** 在选定目录中处理文件，只协调该目录的 Chat，沿用项目的信任设置。在飞书或 Telegram 中发送 `/workspace` 选择目录，再发送 `/bots`，即可看到当前工作区的 Bot 和已授权的全局 Bot。绑定工作区 Bot 时，`/new` 会在同一目录创建普通 Chat。撤销项目信任会同时影响项目下的普通 Chat 和工作区 Bot。
 
-1. 在同一主机上运行 `praxis sessions --all --json`，按名称找到 Bot。复制 `workspace` 的完整路径，路径末尾的目录名与会话 ID 分别生成。
+### 单独授权全局 Bot
+
+**先确认授权范围。** 信任设置适用于所有获准的远程渠道。全局 Bot 能查看同一 Daemon 上其他项目的会话历史并向其派活。只在这些渠道的用户都可以管理相关项目时授权。列出 Bot 需要 `read`，发送任务还需要 `message`，归档和恢复需要 `control`。
+
+1. 在同一主机上运行 `praxis sessions --all --json`，按名称找到 Bot，确认 `bot_scope` 为 `global`。复制 `workspace` 的完整路径，路径末尾的目录名与会话 ID 分别生成。
 2. 将下方示例替换为复制的路径，沿用 Daemon 的配置和状态目录。
 
    ```bash
@@ -148,7 +152,7 @@ Praxis Bot 是 Daemon 上能跨项目协调任务的持久会话。飞书和 Tel
    ```
 
 3. 输出为 `trusted` 后，发送 `/bots` 并点 **切换到**。下一条消息会发给该 Bot。点 **关注** 可在切换到别的会话后继续收到进度。
-4. 用 `/sessions` 返回普通会话。需要新建会话或启动外部 Agent 时，先用 `/workspace` 选择项目。Bot 目录不会出现在工作区选择卡里。
+4. 用 `/sessions` 返回普通会话。需要新建会话或启动外部 Agent 时，先用 `/workspace` 选择项目。全局 Bot 的私有目录不会出现在工作区选择卡里。
 
 列表为空时，用 `/bots archived` 检查归档条目，并核对主机、目录信任状态和渠道的 `read` 权限。要撤销访问，在主机上运行 `praxis --workspace "$BOT_DIR" trust deny`。归档不会撤销信任。
 
@@ -163,7 +167,7 @@ Praxis Bot 是 Daemon 上能跨项目协调任务的持久会话。飞书和 Tel
 | 命令 | 作用 |
 | --- | --- |
 | `/overview` | 显示 Daemon 总览卡（进程健康状况，运行中 / 等待审批 / 空闲会话及快速切换按钮）。 |
-| `/bots [archived]` | 选择或关注主机已信任的 Praxis Bot。加 `archived` 同时显示已归档的 Bot。 |
+| `/bots [archived]` | 选择或关注已授权的全局 Bot 或当前工作区的 Bot。加 `archived` 同时显示已归档的 Bot。 |
 | `/archive` / `/unarchive [id]` | 归档当前会话或 Bot，或按 ID 恢复。省略 ID 时恢复本聊天最近一次归档的条目。 |
 | `/sessions [筛选]` | 分页列出全部已信任工作区的普通会话（可按工作区名或路径过滤），显示当前/关注标记与切换、关注按钮。 |
 | `/new [--worktree\|-w]` | 在当前工作区新建并绑定一个会话（未绑定工作区时弹出选择卡）；带 `--worktree` 或 `-w` 时创建隔离 git worktree。 |
