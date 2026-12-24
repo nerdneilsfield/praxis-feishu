@@ -31,7 +31,7 @@ tar -xzf praxis-bridge-<版本>-<平台>.tar.gz --strip-components=1 -C "$HOME/.
   "praxis-bridge-<版本>/praxis-telegram"
 ```
 
-需要 Praxis 0.7.2+ 以获得完整的远程控制与多会话支持（`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
+需要 Praxis 0.7.5+ 以获得完整的远程控制与多会话支持（`/bots`、`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
 
 ## Daemon 配置
 
@@ -130,18 +130,42 @@ Telegram 原生体验特性：
 - **长回复自动附件**：当完成回复正文超过 3500 字时，自动附带发送 `reply-<turn>.md` 文档方便移动端阅读与复制。
 - **Topics 分话题模式（`1 Topic = 1 Session`）**：配置 `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` 后，群内每个 Topic（`chatId#threadId`）独立绑定各自的工作区与 Praxis 会话。
 
+## 从飞书或 Telegram 使用 Praxis Bots
+
+Praxis Bot 是 Daemon 上能跨项目协调任务的持久会话。飞书和 Telegram 机器人负责收发消息。两端使用同一套命令，每个聊天可绑定一个 Bot。
+
+使用包含 Bots 功能的 Praxis 和 Bridge 0.7.5 构建。在 Daemon 主机上运行 `praxis bots`，输入 `n` 创建 Bot。填好名称和长期职责后，单独输入一行 `.` 结束。也可在 Web 或 Desktop 的 **Bots** 中创建和编辑。
+
+**先确认授权范围。** 信任设置适用于所有获准的远程渠道。Bot 能查看同一 Daemon 上其他项目的会话历史并向其派活。只在这些渠道的用户都可以管理相关项目时授权。列出 Bot 需要 `read`，发送任务还需要 `message`，归档和恢复需要 `control`。
+
+1. 在同一主机上运行 `praxis sessions --all --json`，按名称找到 Bot。复制 `workspace` 的完整路径，路径末尾的目录名与会话 ID 分别生成。
+2. 将下方示例替换为复制的路径，沿用 Daemon 的配置和状态目录。
+
+   ```bash
+   BOT_DIR='/absolute/path/to/state/bots/directory-id'
+   praxis --workspace "$BOT_DIR" trust allow
+   praxis --workspace "$BOT_DIR" trust status
+   ```
+
+3. 输出为 `trusted` 后，发送 `/bots` 并点 **切换到**。下一条消息会发给该 Bot。点 **关注** 可在切换到别的会话后继续收到进度。
+4. 用 `/sessions` 返回普通会话。需要新建会话或启动外部 Agent 时，先用 `/workspace` 选择项目。Bot 目录不会出现在工作区选择卡里。
+
+列表为空时，用 `/bots archived` 检查归档条目，并核对主机、目录信任状态和渠道的 `read` 权限。要撤销访问，在主机上运行 `praxis --workspace "$BOT_DIR" trust deny`。归档不会撤销信任。
+
 ## 聊天
 
 空闲时，普通文字或图片开始一个回合；已有回合时调用 `inbox/queue`。图片消息或带图的富文本消息会从飞书下载图片资源，随消息以 `images` 发送；没有其他文字的纯图片消息会附带 `请看这张图片。`，因为 Praxis 拒绝空消息。
 
-未绑定会话的聊天收到普通文字时：若已有会话则弹出选择卡；否则只有一个已信任工作区会直接绑定并继续，有多个时回复工作区选择卡并提示“选好后再发一次”（该消息不发给 Daemon），没有时提示先在电脑上运行 `praxis trust allow`。
+未绑定会话的聊天收到普通文字时：若已有普通会话则弹出选择卡；否则只有一个已信任工作区会直接绑定并继续，有多个时回复工作区选择卡并提示“选好后再发一次”（该消息不发给 Daemon），没有时提示先在电脑上运行 `praxis trust allow`。
 
 未识别的 `/` 命令会直接提示报错而不会发送给模型；需要发送以 `/` 开头的原文时请用 `//` 开头（例如 `//path`）。
 
 | 命令 | 作用 |
 | --- | --- |
 | `/overview` | 显示 Daemon 总览卡（进程健康状况，运行中 / 等待审批 / 空闲会话及快速切换按钮）。 |
-| `/sessions [筛选]` | 分页列出全部已信任工作区的会话（可按工作区名或路径过滤），显示当前/关注标记与切换、关注按钮。 |
+| `/bots [archived]` | 选择或关注主机已信任的 Praxis Bot。加 `archived` 同时显示已归档的 Bot。 |
+| `/archive` / `/unarchive [id]` | 归档当前会话或 Bot，或按 ID 恢复。省略 ID 时恢复本聊天最近一次归档的条目。 |
+| `/sessions [筛选]` | 分页列出全部已信任工作区的普通会话（可按工作区名或路径过滤），显示当前/关注标记与切换、关注按钮。 |
 | `/new [--worktree\|-w]` | 在当前工作区新建并绑定一个会话（未绑定工作区时弹出选择卡）；带 `--worktree` 或 `-w` 时创建隔离 git worktree。 |
 | `/agent [profile]` | 列出配置的外部 ACP Agent Profile（OpenCode / Pi / Codex / Claude / Cursor / Kilo）并提供一键启动卡片，或直接按指定 profile 创建并绑定会话（需 `control` 权限）。 |
 | `/advisor [问题]` | 为当前会话生成 `prompt` 交接摘要，创建同工作区新会话并切为只读 `plan` 模式（`SetMode(plan)` + `SetPermissions(read-only)`），绑定并关注后带着交接摘要与可选问题启动分析回合。 |

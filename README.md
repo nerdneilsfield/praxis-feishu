@@ -33,7 +33,7 @@ tar -xzf praxis-bridge-<version>-<target>.tar.gz --strip-components=1 -C "$HOME/
   "praxis-bridge-<version>/praxis-telegram"
 ```
 
-Requires Praxis 0.7.2+ for full remote controls (`/new --worktree`, `/agent` ACP profiles, `/btw`, `/verify`, `/advisor`, `/attention`, `/trace`, `/refine global`, `/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `agents/profiles`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/btw`, `session/handoff`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
+Requires Praxis 0.7.5+ for full remote controls (`/bots`, `/new --worktree`, `/agent` ACP profiles, `/btw`, `/verify`, `/advisor`, `/attention`, `/trace`, `/refine global`, `/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `agents/profiles`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/btw`, `session/handoff`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
 
 ## Daemon configuration
 
@@ -132,18 +132,42 @@ Telegram-native UX features:
 - **Long Reply Attachments**: automatically sends `reply-<turn>.md` as a document when a completed turn exceeds 3500 characters.
 - **Topics Mode (`1 Topic = 1 Session`)**: when `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` is set, each Forum Topic (`chatId#threadId`) binds independently to its own Praxis session.
 
+## Use Praxis Bots from Feishu or Telegram
+
+A Praxis Bot is a persistent session on the daemon that can coordinate work across projects. The Feishu or Telegram bot delivers messages to the Praxis Bot you select for that chat.
+
+Use builds of Praxis and the bridge that include Bots (0.7.5). On the daemon host, run `praxis bots`, enter `n`, give the Bot a name and instructions, then enter `.` on a line of its own. You can also create or edit a Bot under **Bots** in Web or Desktop.
+
+**Check who has access first.** Directory trust applies to all authorized remote channels. A Bot can read session history and delegate work across projects on the same daemon. Grant access only if those users may manage the affected projects. Listing Bots requires `read`, sending tasks also requires `message`, and archiving or restoring requires `control`.
+
+1. Run `praxis sessions --all --json` on that host. Find the Bot by name and copy its full `workspace` path. The directory name and session ID are generated separately.
+2. Replace the example path below. Use the same configuration and state directory as the daemon.
+
+   ```bash
+   BOT_DIR='/absolute/path/to/state/bots/directory-id'
+   praxis --workspace "$BOT_DIR" trust allow
+   praxis --workspace "$BOT_DIR" trust status
+   ```
+
+3. Once the status reads `trusted`, send `/bots` and select **切换到** next to the Bot. Your next message goes to that Bot. Use **关注** to keep receiving updates after switching sessions.
+4. Use `/sessions` to return to a project chat. Before creating a new chat or launching an external agent, select a project with `/workspace`. The workspace picker excludes Bot directories.
+
+If the list is empty, try `/bots archived` and check the host, directory trust and channel's `read` permission. To revoke access, run `praxis --workspace "$BOT_DIR" trust deny` on the host. Archiving a Bot leaves directory trust in place.
+
 ## Chat
 
 Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message.
 
-When an unbound chat sends plain text, existing sessions open a picker card if any exist; otherwise one trusted workspace is bound directly, multiple trusted workspaces return the picker card without sending the message to the daemon, and zero trusted workspaces reply that `praxis trust allow` is needed first.
+When an unbound chat sends plain text, a picker opens if any project chats exist; otherwise one trusted workspace is bound directly, multiple trusted workspaces return the picker card without sending the message to the daemon, and zero trusted workspaces reply that `praxis trust allow` is needed first.
 
 Unrecognized slash commands (single `/`) are rejected with a hint rather than sent to the model; start a message with `//` to send literal text beginning with `/`.
 
 | Command | What it does |
 | --- | --- |
 | `/overview` | Shows the daemon overview card (process health, active/waiting/idle sessions with quick switch buttons). |
-| `/sessions [filter]` | Lists sessions across all trusted workspaces (or filtered by workspace name/path), with current/watched badges, switch/watch toggles, and pagination. |
+| `/bots [archived]` | Switch to or watch a trusted Praxis Bot. `archived` includes archived Bots. |
+| `/archive` / `/unarchive [id]` | Archive the current session or Bot, or restore it by ID. Without an ID, restore the last one archived in this chat. |
+| `/sessions [filter]` | Lists project chats across all trusted workspaces (or filtered by workspace name/path), with current/watched badges, switch/watch toggles, and pagination. |
 | `/new [--worktree\|-w]` | Creates and binds a new session in the current workspace (or asks to pick a workspace). Pass `--worktree` or `-w` to isolate it in a dedicated git worktree. |
 | `/agent [profile]` | Lists configured external ACP agent profiles (OpenCode, Pi, Codex, Claude, Cursor, Kilo) via `agents/profiles` as one-click buttons, or launches and binds the specified profile directly (`control` required). |
 | `/advisor [question]` | Generates a `prompt` handoff from the current session, creates a new watched session in read-only `plan` mode (`SetMode(plan)` + `SetPermissions(read-only)`), and starts an advisor turn with the handoff plus optional question. |
