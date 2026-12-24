@@ -304,6 +304,22 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     expect((await click(archived as CardAction)).toast.type).toBe("success");
     await send("om_new_archived", "/new");
     expect(sent.at(-1)?.text).toContain("/workspace");
+
+    const local = await observer.call<{ session_id: string }>("bot/create", { name: "local-helper", workspace });
+    await send("om_global_only", "/bots");
+    expect(JSON.stringify(sent.at(-1)?.card)).not.toContain(local.session_id);
+    await click({ action: "select_workspace", workspace });
+    await send("om_local_bots", "/bots");
+    const localCard = sent.at(-1)?.card;
+    expect(JSON.stringify(localCard)).toContain("当前工作区");
+    const selectLocal = callbackValues(localCard).find(v => v.action === "select_session" && v.sessionId === local.session_id);
+    expect((await click(selectLocal as CardAction)).toast.type).toBe("success");
+    await send("om_local_archive", "/archive");
+    await send("om_local_archived", "/bots archived");
+    expect(JSON.stringify(sent.at(-1)?.card)).toContain(local.session_id);
+    await send("om_local_restore", "/unarchive");
+    await send("om_local_new", "/new");
+    expect(JSON.stringify(sent.at(-1)?.card)).toContain(workspace);
   }, 60_000);
 
   test("reconnect preserves the original job, form, reply and artifact targets", async () => {

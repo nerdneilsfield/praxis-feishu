@@ -1,6 +1,6 @@
 // 飞书 bridge 和 Praxis Daemon 之间的边界。
 // 回合是否在进行由 events/watch 决定，这里不保存本地消息队列。
-import type { Approval, DaemonStatusResult, ImageInput, Mode, SandboxMode, SessionSummary } from "./rpc-types.js";
+import type { Approval, BotScope, DaemonStatusResult, ImageInput, Mode, SandboxMode, SessionSummary } from "./rpc-types.js";
 
 export interface FeishuChannel {
   port: FeishuPort;
@@ -19,6 +19,7 @@ export interface SessionController {
 
 export interface ChatBinding {
   is_bot?: boolean;
+  bot_scope?: BotScope;
   workspace: string;
   session_id: string | null;
 }

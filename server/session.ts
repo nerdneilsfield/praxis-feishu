@@ -131,6 +131,7 @@ import type {
   SessionRevertResult,
   SessionsListParams,
   SessionsListResult,
+  BotScope,
   SessionSummary,
   TurnCancelParams,
   TurnStartParams,
@@ -338,15 +339,18 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const clearBinding = (chatId: string, workspace: string): Promise<void> => setBinding(chatId, workspace, null);
 
-  const setBinding = (chatId: string, workspace: string, sessionId: string | null, bot = false): Promise<void> => {
+  const botScope = (s?: SessionSummary): BotScope | undefined =>
+    s?.bot_instructions != null ? s.bot_scope ?? "global" : undefined;
+
+  const setBinding = (chatId: string, workspace: string, sessionId: string | null, scope?: BotScope): Promise<void> => {
     const prev = state.sessions[chatId];
     // 切换输入目标后，已打开的运行卡继续接收这一轮的事件，定稿时再解绑。
     if (prev?.session_id && prev.session_id !== sessionId && !busy.has(prev.session_id)) {
       removeSessionChat(prev.session_id, chatId);
     }
-    const isBot = bot || (sessionId && prev?.session_id === sessionId && prev.is_bot);
-    if (sessionId === null && prev?.is_bot && prev.workspace === workspace) delete state.sessions[chatId];
-    else state.sessions[chatId] = { workspace, session_id: sessionId, ...(isBot ? { is_bot: true } : {}) };
+    const nextScope = scope ?? (sessionId && prev?.session_id === sessionId && prev.is_bot ? prev.bot_scope ?? "global" : undefined);
+    if (sessionId === null && prev?.is_bot && prev.bot_scope !== "workspace" && prev.workspace === workspace) delete state.sessions[chatId];
+    else state.sessions[chatId] = { workspace, session_id: sessionId, ...(nextScope ? { is_bot: true, bot_scope: nextScope } : {}) };
     if (sessionId) addSessionChat(sessionId, chatId);
     if (prev?.session_id && prev.session_id !== sessionId && chatsForSession(prev.session_id).length === 0) {
       unfollow(prev.session_id);
@@ -456,16 +460,21 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   ) => {
     const binding = state.sessions[chatId] ?? null;
     const [sessions, workspaces] = await Promise.all([
-      listSessions(workspaceFilter, includeArchived),
+      listSessions(bots ? null : workspaceFilter, includeArchived),
       bots ? [] : listWorkspaces(),
     ]);
-    const visible = sessions.filter((s) => (s.bot_instructions != null) === bots);
+    const currentWorkspace = binding?.is_bot && binding.bot_scope !== "workspace" ? null : binding?.workspace ?? null;
+    const visible = sessions.filter((s) => {
+      const scope = botScope(s);
+      if (!bots) return !scope;
+      return scope === "global" || (scope === "workspace" && s.workspace === currentWorkspace);
+    });
     const paged = pageOf(visible, SESSION_PAGE_SIZE, page);
     return deps.cards.sessionPicker({
       sessions: paged.items,
       workspaces,
       currentSessionId: binding?.session_id ?? null,
-      currentWorkspace: binding?.is_bot ? null : binding?.workspace ?? null,
+      currentWorkspace,
       bots,
       watchedIds: state.watched[chatId] ?? [],
       workspaceFilter,
@@ -583,7 +592,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const handoffCardGen = new Map<string, number>();
 
   type ArchiveRefEntry = Readonly<{
-    bot?: boolean;
+    scope?: BotScope;
     chatId: string;
     workspace: string;
     sessionId: string;
@@ -617,7 +626,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const resolveUnarchiveTarget = async (
     chatId: string,
     rawId: string | null,
-  ): Promise<{ sessionId: string; workspace: string | null; name?: string | null; bot?: boolean } | { error: string }> => {
+  ): Promise<{ sessionId: string; workspace: string | null; name?: string | null; scope?: BotScope } | { error: string }> => {
     if (!rawId) {
       const last = lastArchivedByChat.get(chatId);
       if (!last) {
@@ -628,7 +637,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const sessions = await listSessions(null, true).catch(() => [] as SessionSummary[]);
     const exact = sessions.find((s) => s.session_id === rawId);
     if (exact) {
-      return { sessionId: exact.session_id, workspace: exact.workspace, bot: exact.bot_instructions != null, name: exact.name ?? null };
+      return { sessionId: exact.session_id, workspace: exact.workspace, scope: botScope(exact), name: exact.name ?? null };
     }
     const prefixMatches = sessions.filter((s) => s.session_id.startsWith(rawId));
     if (prefixMatches.length > 1) {
@@ -636,7 +645,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     }
     if (prefixMatches.length === 1) {
       const match = prefixMatches[0]!;
-      return { sessionId: match.session_id, workspace: match.workspace, bot: match.bot_instructions != null, name: match.name ?? null };
+      return { sessionId: match.session_id, workspace: match.workspace, scope: botScope(match), name: match.name ?? null };
     }
     const last = lastArchivedByChat.get(chatId);
     return {
@@ -1883,7 +1892,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const resolveOrPromptWorkspace = async (chatId: string, prompt: string): Promise<string | null> => {
     const existing = state.sessions[chatId];
-    if (existing?.is_bot) {
+    if (existing?.is_bot && existing.bot_scope !== "workspace") {
       await tell(chatId, "请先用 /workspace 选择项目，再新建会话或启动外部 Agent。");
       return null;
     }
@@ -2043,7 +2052,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             origin,
           } satisfies SessionArchiveParams);
           const archivedName = sessionNames.get(sessionId) ?? null;
-          const entry = { chatId: incoming.chatId, workspace: binding.workspace, sessionId, bot: binding.is_bot };
+          const entry: ArchiveRefEntry = {
+            chatId: incoming.chatId, workspace: binding.workspace, sessionId,
+            scope: binding.bot_scope ?? (binding.is_bot ? "global" : undefined),
+          };
           lastArchivedByChat.set(incoming.chatId, entry);
           const ref = rememberArchiveRef(entry);
           await clearBinding(incoming.chatId, binding.workspace);
@@ -2086,7 +2098,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           }
           const rebound = !sessionId && Boolean(resolved.workspace);
           if (rebound && resolved.workspace) {
-            await setBinding(incoming.chatId, resolved.workspace, resolved.sessionId, resolved.bot);
+            await setBinding(incoming.chatId, resolved.workspace, resolved.sessionId, resolved.scope);
           }
           await deps.feishu.sendCard(incoming.chatId, sessionUnarchivedCard({
             sessionId: resolved.sessionId,
@@ -3494,12 +3506,15 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           const previous = state.sessions[incoming.chatId];
           const [show, sessions] = await Promise.all([
             sessionShow(action.sessionId, action.workspace),
-            listSessions(action.workspace, true).catch(() => [] as SessionSummary[]),
+            listSessions(action.workspace, true),
           ]);
           if (previous !== state.sessions[incoming.chatId]) return failure("会话已切换，请重新选择。");
           const summary = sessions.find((s) => s.session_id === action.sessionId);
-          const bot = summary?.bot_instructions != null;
-          await setBinding(incoming.chatId, action.workspace, action.sessionId, bot);
+          const scope = botScope(summary);
+          if (scope === "workspace" && previous?.workspace !== summary?.workspace) {
+            return failure("工作区已切换，请用 /workspace 重新选择。");
+          }
+          await setBinding(incoming.chatId, action.workspace, action.sessionId, scope);
           const runningTurn = busy.get(action.sessionId)
             ?? (summary?.state === "running" ? summary.turn_id ?? null : null)
             ?? (show?.last_turn?.state === "running" ? show.last_turn.turn_id : null);
@@ -3512,7 +3527,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return render(deps.cards.sessionSwitched({
             sessionId: action.sessionId,
             workspace: action.workspace,
-            bot,
+            bot: Boolean(scope),
             name: show?.name ?? summary?.name ?? null,
             title: summary?.title,
             busy: Boolean(runningTurn),
@@ -3563,7 +3578,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             const latestBinding = state.sessions[incoming.chatId];
             const rebound = !latestBinding?.session_id && (!latestBinding || latestBinding.workspace === entry.workspace);
             if (rebound) {
-              await setBinding(incoming.chatId, entry.workspace, entry.sessionId, entry.bot);
+              await setBinding(incoming.chatId, entry.workspace, entry.sessionId, entry.scope);
             }
             return render(
               sessionUnarchivedCard({

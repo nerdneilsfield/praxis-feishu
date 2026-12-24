@@ -938,14 +938,16 @@ export function createCardBuilders(): CardBuilders {
       elements.push(md(`筛选：**${filterLabel}**${archiveFlag} · 第 ${input.page + 1}/${input.pages} 页`));
       if (input.sessions.length === 0) {
         elements.push(md(input.bots
-          ? "没有可见的 Bot。请在主机上运行 `praxis bots` 创建，再单独信任该 Bot 的目录。"
+          ? "没有可见的 Bot。用 `/workspace` 选择工作区，或在主机上创建全局 Bot 并信任它的目录。"
           : "（当前没有符合条件的会话，可直接新建一个会话）"));
       } else {
         for (const session of input.sessions) {
           const isCurrent = session.session_id === input.currentSessionId;
           const isWatched = input.watchedIds?.includes(session.session_id) ?? false;
           const isArchived = session.archived_at != null;
-          const ws = input.bots ? "" : `${workspaceName(session.workspace)} · `;
+          const ws = input.bots
+            ? session.bot_scope === "workspace" ? `当前工作区 · ${workspaceName(session.workspace)} · ` : "全局 · "
+            : `${workspaceName(session.workspace)} · `;
           const title = sessionLabel(session);
           const badge = sessionBadge(session);
           const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : "", isArchived ? "**[已归档]**" : ""].filter(Boolean).join(" ");

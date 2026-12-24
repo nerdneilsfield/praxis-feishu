@@ -6,6 +6,7 @@ import type { PersistedState, Store } from "./contracts.js";
 
 const bindingSchema = z.object({
   is_bot: z.boolean().optional(),
+  bot_scope: z.enum(["global", "workspace"]).optional(),
   workspace: z.string().min(1),
   session_id: z.string().min(1).nullable(),
 });
