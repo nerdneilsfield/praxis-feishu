@@ -33,7 +33,7 @@ tar -xzf praxis-bridge-<version>-<target>.tar.gz --strip-components=1 -C "$HOME/
   "praxis-bridge-<version>/praxis-telegram"
 ```
 
-Requires Praxis 0.7.5+ for full remote controls (`/bots`, `/new --worktree`, `/agent` ACP profiles, `/btw`, `/verify`, `/advisor`, `/attention`, `/trace`, `/refine global`, `/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `agents/profiles`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/btw`, `session/handoff`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
+Requires Praxis 0.7.6+ for full remote controls (`/bots`, `/new --worktree`, `/agent` ACP profiles, `/btw`, `/verify`, `/advisor`, `/attention`, `/trace`, `/refine global`, `/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `agents/profiles`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/btw`, `session/handoff`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
 
 ## Daemon configuration
 
@@ -136,7 +136,7 @@ Telegram-native UX features:
 
 A Praxis Bot keeps its instructions and conversation on the daemon. You choose its scope when you create it. The Feishu or Telegram bot delivers messages to the Praxis Bot you select for that chat.
 
-Use matching Praxis and bridge builds with Bot scopes (0.7.5). On the daemon host, run `praxis bots`. Enter `w` for the current registered workspace or `n` for a global Bot. Enter a name and instructions, then type `.` on a line of its own. In Web or Desktop, open **Bots** and choose the scope when creating the Bot. Existing Bots remain global.
+Use matching Praxis and bridge builds with Bot scopes (0.7.6). On the daemon host, run `praxis bots`. Enter `w` for the current registered workspace or `n` for a global Bot. Enter a name and instructions, then type `.` on a line of its own. In Web or Desktop, open **Bots** and choose the scope when creating the Bot. Existing Bots remain global.
 
 **Workspace Bots** run in the selected directory. They can edit files there and coordinate chats in that exact workspace. They use the project's existing trust settings. In Feishu or Telegram, send `/workspace`, select the directory, then send `/bots`. The picker shows Bots in that workspace and authorized global Bots. While a workspace Bot is selected, `/new` creates a regular chat in its directory. Revoking project trust affects the project's chats and Bots together.
 

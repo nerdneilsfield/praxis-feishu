@@ -31,7 +31,7 @@ tar -xzf praxis-bridge-<版本>-<平台>.tar.gz --strip-components=1 -C "$HOME/.
   "praxis-bridge-<版本>/praxis-telegram"
 ```
 
-需要 Praxis 0.7.5+ 以获得完整的远程控制与多会话支持（`/bots`、`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
+需要 Praxis 0.7.6+ 以获得完整的远程控制与多会话支持（`/bots`、`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
 
 ## Daemon 配置
 
@@ -134,7 +134,7 @@ Telegram 原生体验特性：
 
 Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 机器人负责收发消息。两端使用同一套命令，每个聊天可绑定一个 Bot。
 
-使用支持两种 Bot 范围的 Praxis 和 Bridge 0.7.5 构建。在 Daemon 主机上运行 `praxis bots`，输入 `w` 在当前已登记的工作区创建 Bot，或输入 `n` 创建全局 Bot。填好名称和长期职责后，单独输入一行 `.` 结束。在 Web 或 Desktop 的 **Bots** 中也可在创建时选择范围。升级前的 Bot 保持全局范围。
+使用支持两种 Bot 范围的 Praxis 和 Bridge 0.7.6 构建。在 Daemon 主机上运行 `praxis bots`，输入 `w` 在当前已登记的工作区创建 Bot，或输入 `n` 创建全局 Bot。填好名称和长期职责后，单独输入一行 `.` 结束。在 Web 或 Desktop 的 **Bots** 中也可在创建时选择范围。升级前的 Bot 保持全局范围。
 
 **工作区 Bot** 在选定目录中处理文件，只协调该目录的 Chat，沿用项目的信任设置。在飞书或 Telegram 中发送 `/workspace` 选择目录，再发送 `/bots`，即可看到当前工作区的 Bot 和已授权的全局 Bot。绑定工作区 Bot 时，`/new` 会在同一目录创建普通 Chat。撤销项目信任会同时影响项目下的普通 Chat 和工作区 Bot。
 
