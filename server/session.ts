@@ -427,7 +427,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     if (kind === "permissions") {
       return deps.cards.permissions({
         sessionId,
-        permissions: show.permissions ?? { mode: "workspace-write", approval: "on-request" },
+        permissions: show.permissions ?? { mode: "workspace-write", approval: "auto", network: true, gpu: true },
       });
     }
     if (kind === "mode") {
@@ -3886,9 +3886,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           report = await applyControlOp(sessionId, {
             set_permissions: {
               sandbox: "workspace-write",
-              approval: "never",
-              network: action.field === "network" ? action.value : (permissions?.network ?? false),
-              gpu: action.field === "gpu" ? action.value : (permissions?.gpu ?? false),
+              approval: "auto",
+              network: action.field === "network" ? action.value : (permissions?.network ?? true),
+              gpu: action.field === "gpu" ? action.value : (permissions?.gpu ?? true),
               writable_roots: permissions?.writable_roots ?? null,
             },
           });
@@ -3910,6 +3910,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         session_id: action.sessionId,
         decision_id: action.decisionId,
         accepted: action.accepted,
+        ...(action.remember && { remember: true }),
         origin,
       };
       if (kind === "question" && action.accepted) {
@@ -4564,21 +4565,21 @@ function parseWebCrawlArgs(raw: string): Extract<Command, { kind: "web_crawl" }>
 }
 
 function parsePermissionsControl(raw: string): ControlOp {
-  const USAGE = "用法：/permissions [read-only|default|auto|full-access] [--network|--no-network] [--gpu|--no-gpu] [--writable <path>]...";
+  const USAGE = "用法：/permissions [read-only|low|auto|full-access] [--network|--no-network] [--gpu|--no-gpu] [--writable <path>]...";
   const tokens = splitWords(raw.trim());
   if (tokens.length === 0) throw new Error(USAGE);
   const preset = tokens[0]!;
   let sandbox: "read-only" | "workspace-write" | "off";
-  let approval: "on-request" | "never";
+  let approval: "on-request" | "auto";
   if (preset === "read-only" || preset === "只读") {
     sandbox = "read-only";
     approval = "on-request";
-  } else if (preset === "default" || preset === "默认") {
+  } else if (preset === "low" || preset === "低权限模式") {
     sandbox = "workspace-write";
     approval = "on-request";
   } else if (preset === "auto" || preset === "自动") {
     sandbox = "workspace-write";
-    approval = "never";
+    approval = "auto";
   } else if (preset === "full-access" || preset === "完全访问") {
     sandbox = "off";
     approval = "on-request";

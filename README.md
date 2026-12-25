@@ -181,7 +181,7 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/model [text]` | Lists the models from `models/list` (10 per page, bound to the current session). Sets an exact key/id directly or filters case-insensitively. |
 | `/mode [build\|plan]` | Shows buttons or sets the session mode. |
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | Shows buttons or sets the reasoning effort. |
-| `/permissions [preset] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <dir>]` | Opens the interactive permissions card (presets plus network/GPU toggles, bound to the current session) or applies options directly. |
+| `/permissions [preset] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <dir>]` | Opens the interactive permissions card (presets plus network/GPU toggles, bound to the current session) or applies options directly. Choose `auto` (the new default), `low`, `read-only` or `full-access`. In low permissions mode, allow an escalation once or remember the exact command in this session. |
 | `/behavior [queue\|steer\|redirect]` | Chooses how plain messages are delivered while the bound session is busy. |
 | `/outline` | Browse completed replies newest first. Select a reply to read it and return to the same page. |
 | `/sources` | Pages persisted web search results and citations from `session/webSearches`. Filters to `http://`/`https://` URLs and attaches immutable random citation refs bound to the original session and workspace (stale or cross-session clicks are rejected). |

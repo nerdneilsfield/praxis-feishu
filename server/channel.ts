@@ -102,6 +102,7 @@ const cardActionSchema = z.discriminatedUnion("action", [
     sessionId: z.string().min(1),
     decisionId: z.string().min(1),
     accepted: z.boolean(),
+    remember: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("cancel"),

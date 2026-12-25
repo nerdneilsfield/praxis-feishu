@@ -18,11 +18,11 @@ export function workspaceName(workspace: string): string {
   return path.basename(workspace) || workspace;
 }
 
-export function permissionsPreset(p: SessionPermissions): "read-only" | "default" | "auto" | "full-access" | null {
+export function permissionsPreset(p: SessionPermissions): "read-only" | "low" | "auto" | "full-access" | null {
   if (p.mode === "off") return "full-access";
   if (p.mode === "read-only") return "read-only";
   if (p.mode === "workspace-write") {
-    return p.approval === "never" ? "auto" : "default";
+    return p.approval === "auto" ? "auto" : p.approval === "on-request" ? "low" : null;
   }
   return null;
 }
@@ -30,7 +30,7 @@ export function permissionsPreset(p: SessionPermissions): "read-only" | "default
 export function formatPermissionsLabel(p: SessionPermissions): string {
   const preset = permissionsPreset(p);
   const base = preset === "read-only" ? "只读 (read-only)"
-    : preset === "default" ? "默认 (default)"
+    : preset === "low" ? "低权限模式 (low)"
     : preset === "auto" ? "自动 (auto)"
     : preset === "full-access" ? "完全访问 (full-access)"
     : `${p.mode} · ${p.approval}`;
@@ -168,7 +168,8 @@ function escalateCard(input: {
     md(excerpt(input.summary || "模型请求在 sandbox 外运行一段程序", 500)),
   ];
   if (input.diff) elements.push(md(`\`\`\`\n${excerpt(input.diff, 1200)}\n\`\`\``));
-  elements.push(button("允许运行", decideValue(input, true), "primary"));
+  elements.push(button("允许一次", decideValue(input, true), "primary"));
+  elements.push(button("本会话记住", { ...decideValue(input, true), remember: true }));
   elements.push(button("拒绝", decideValue(input, false), "danger"));
   return card("praxis · 在 sandbox 外运行", "orange", elements);
 }
@@ -1254,7 +1255,7 @@ export function createCardBuilders(): CardBuilders {
       }
       const presets: Array<{ label: string; value: string }> = [
         { label: "只读 (read-only)", value: "read-only" },
-        { label: "默认 (default)", value: "default" },
+        { label: "低权限模式 (low)", value: "low" },
         { label: "自动 (auto)", value: "auto" },
         { label: "完全访问 (full-access)", value: "full-access" },
       ];

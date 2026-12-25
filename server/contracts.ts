@@ -330,7 +330,7 @@ export type CardAction =
   | { action: "open_help"; page: HelpPage }
   | { action: "open_workspace" }
   | { action: "open_control"; kind: ControlKind; sessionId?: string }
-  | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean }
+  | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean; remember?: boolean }
   | { action: "cancel"; sessionId: string; turnId: string }
   | { action: "reply_page"; sessionId: string; turnId: string; page: number; outlineBefore?: number }
   | { action: "open_outline"; sessionId?: string; beforeSeq?: number }

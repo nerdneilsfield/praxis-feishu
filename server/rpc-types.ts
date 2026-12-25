@@ -148,12 +148,12 @@ export type Mode = ("build" | "plan")
  */
 export type SandboxMode = ("off" | "workspace-write" | "read-only")
 /**
- * Whether the model may ask to run one program outside the sandbox.
+ * How to handle a request to run outside the sandbox.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "Approval".
  */
-export type Approval = ("on-request" | "never")
+export type Approval = ("on-request" | "auto" | "never")
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ForkBoundary".
@@ -1088,6 +1088,10 @@ export interface DecisionAnswerParams {
 session_id: string
 decision_id: string
 accepted: boolean
+/**
+ * Remember an accepted escalation for this command and interpreter in this session.
+ */
+remember?: boolean
 /**
  * The answers to a `question` decision, one per question in order.
  */

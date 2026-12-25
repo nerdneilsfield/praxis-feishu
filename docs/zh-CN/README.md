@@ -179,7 +179,7 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 | `/model [文字]` | 用 `models/list` 发模型卡（每页 10 个，按钮绑定原会话，防切换后误改）。精确匹配 key/id 直接切换，其余按子串筛选。 |
 | `/mode [build\|plan]` | 显示按钮或直接设置当前会话模式。 |
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | 同 `/mode`，用于推理 effort。 |
-| `/permissions [预设] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <目录>]` | 打开权限设置卡（含四个预设及网络 / GPU 开关，按钮绑定原会话）或直接通过参数设置。 |
+| `/permissions [预设] [--network\|--no-network] [--gpu\|--no-gpu] [--writable <目录>]` | 打开权限设置卡（含四个预设及网络 / GPU 开关，按钮绑定原会话）或直接通过参数设置。 可选 `auto`（新版默认）、`low`（低权限模式）、`read-only`、`full-access`。低权限模式下，可允许一次或在本会话记住同一条命令。 |
 | `/behavior [queue\|steer\|redirect]` | 设置会话运行中收到普通消息的默认处理方式（排队、补充或改向）。 |
 | `/outline` | 在帮助或历史卡片点“回复目录”，按时间倒序选取已完成的回复。长答复可翻页，点“返回回复目录”回到原页。 |
 | `/handoff [--file 路径]... [--through-seq N] [--before N] [--after N] [--format prompt\|bundle] [说明]` / `/handoff show <ID>` | 通过 `session/handoff`（需 `read`+`message`）或 `session/handoffRead`（需 `read`）生成或查看跨 Agent 交接总结与可选文件快照；支持卡片分页、一键发送可复制纯文本、按段通过 `artifacts/read` 读取附件；绑定原会话与工作区并拒绝陈旧卡片，绝不自动发送给未知 Agent。 |

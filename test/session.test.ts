@@ -446,18 +446,20 @@ describe("session", () => {
     expect(opened).toContain("在 sandbox 外运行");
     expect(opened).toContain("need the network");
     expect(opened).toContain("print('outside')");
-    expect(opened).toContain("允许运行");
+    expect(opened).toContain("允许一次");
+    expect(opened).toContain("本会话记住");
     expect(opened).toContain("拒绝");
     const response = await session.handleCardAction({
       messageId: "om_card",
       chatId: "oc",
-      action: { action: "decide", sessionId: "sess-1", decisionId: "dec-e", accepted: true },
+      action: { action: "decide", sessionId: "sess-1", decisionId: "dec-e", accepted: true, remember: true },
     });
     expect(response.toast.content).toBe("已允许运行");
     expect(rpc.calls.find((call) => call.method === "decision/answer")?.params).toEqual({
       session_id: "sess-1",
       decision_id: "dec-e",
       accepted: true,
+      remember: true,
       origin,
     });
     expect(JSON.stringify(feishu.updates.at(-1)?.card)).toContain("已允许运行");
@@ -1403,7 +1405,7 @@ describe("session", () => {
         }),
         "session/show": () => ({
           model: "gpt-6", effort: "high", mode: "build", name: "alpha",
-          permissions: { mode: "workspace-write", approval: "never", network: true, gpu: true, writable_roots: ["/data"] },
+          permissions: { mode: "workspace-write", approval: "auto", network: true, gpu: true, writable_roots: ["/data"] },
           goal: { text: "ship it", done: false },
           pending: 2, last_seq: 15,
         }),
@@ -1526,7 +1528,7 @@ describe("session", () => {
       });
       const lastApplied = ctx.rpc.calls.filter((c) => c.method === "control/apply").at(-1)?.params as { control: unknown };
       expect(lastApplied.control).toEqual({
-        set_permissions: { sandbox: "workspace-write", approval: "never", network: false, gpu: true, writable_roots: [] },
+        set_permissions: { sandbox: "workspace-write", approval: "auto", network: false, gpu: true, writable_roots: [] },
       });
 
       await ctx.session.handleText({
@@ -1536,7 +1538,7 @@ describe("session", () => {
       });
       const cmdApplied = ctx.rpc.calls.filter((c) => c.method === "control/apply").at(-1)?.params as { control: unknown };
       expect(cmdApplied.control).toEqual({
-        set_permissions: { sandbox: "workspace-write", approval: "never", network: true, gpu: true, writable_roots: ["/data/set"] },
+        set_permissions: { sandbox: "workspace-write", approval: "auto", network: true, gpu: true, writable_roots: ["/data/set"] },
       });
 
       await ctx.session.handleText({ messageId: "om_g", chatId: "oc", text: "/goal finish ci" });
@@ -1674,7 +1676,7 @@ describe("session", () => {
 
     test("blocks stale permission/model card actions after switching sessions (#1)", async () => {
       const ctx = await setup({
-        "session/show": () => ({ model: "m1", effort: "high", mode: "build", permissions: { mode: "workspace-write", approval: "never" } }),
+        "session/show": () => ({ model: "m1", effort: "high", mode: "build", permissions: { mode: "workspace-write", approval: "auto" } }),
         "models/list": () => ({ current: "m1", models: [{ key: "m1", id: "m1" }, { key: "m2", id: "m2" }] }),
       });
       await ctx.session.handleCardAction({
