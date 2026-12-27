@@ -235,3 +235,16 @@ PRAXIS=/path/to/praxis bun run generate:types
 ```
 
 脚本执行 `praxis daemon schema`（未设置 `PRAXIS` 时用 `PATH` 上的 `praxis`）。不要手改生成的文件。
+
+### 模块覆盖与验证边界
+
+使用本地 Daemon 执行 `PRAXIS_BIN=/absolute/path/to/praxis bun test`。请核对 `test/daemon-bridge.test.ts` 中的六项集成测试都已运行。找不到可执行文件时，Bun 会跳过这组测试。
+
+| 模块 | 核对内容 | `test/` 下的测试文件 |
+| --- | --- | --- |
+| 连接与恢复 | RPC 握手、断线重连、会话绑定和订阅游标恢复 | `rpc.test.ts`、`startup.test.ts`、`store.test.ts` |
+| 会话与审批 | 工作区选择、忙时排队、权限和审批目标 | `session.test.ts`、`daemon-bridge.test.ts` |
+| 飞书与 Telegram | 身份校验、回调路由、消息渲染和实时更新 | `channel.test.ts`、`telegram-channel.test.ts`、`telegram-render.test.ts`、`live-replies.test.ts` |
+| 操作与附件 | 交接目标、文件、网页检索结果和论坛操作 | `handoff-card.test.ts`、`file-card.test.ts`、`web-card.test.ts`、`forum-card.test.ts` |
+
+集成测试启动使用隔离状态目录的本地真实 Daemon，模拟平台和模型响应。测试未覆盖真实飞书或 Telegram 账号收发、跨物理主机 SSH 和已发布安装包。`bun run build` 在本机编译两个渠道共用的 `dist-aot/praxis-bridge`。

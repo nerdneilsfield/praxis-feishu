@@ -240,3 +240,16 @@ PRAXIS=/path/to/praxis bun run generate:types
 ```
 
 The script runs `praxis daemon schema` (the `praxis` on `PATH` when `PRAXIS` is unset). Do not edit the generated file by hand.
+
+### What the bridge tests cover
+
+Run `PRAXIS_BIN=/absolute/path/to/praxis bun test` with a local daemon binary. Check that the six tests in `test/daemon-bridge.test.ts` ran. Bun skips that suite when the binary is missing.
+
+| Area | Checks | Tests under `test/` |
+| --- | --- | --- |
+| Connection and recovery | RPC negotiation, reconnects, restored bindings and watch cursors | `rpc.test.ts`, `startup.test.ts`, `store.test.ts` |
+| Sessions and decisions | Workspace selection, queued messages, permissions and approval targets | `session.test.ts`, `daemon-bridge.test.ts` |
+| Feishu and Telegram | Owner checks, callback routing, message rendering and live updates | `channel.test.ts`, `telegram-channel.test.ts`, `telegram-render.test.ts`, `live-replies.test.ts` |
+| Actions and attachments | Handoff targets, files, web results and forum actions | `handoff-card.test.ts`, `file-card.test.ts`, `web-card.test.ts`, `forum-card.test.ts` |
+
+The integration suite starts a real local daemon with isolated state and simulated channels and model responses. It does not verify delivery through live Feishu or Telegram accounts, SSH between physical hosts or published release artifacts. `bun run build` compiles the shared local executable at `dist-aot/praxis-bridge`.
