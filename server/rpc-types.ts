@@ -9,6 +9,59 @@
  */
 export type BridgeState = ("running" | "exited" | "failed")
 /**
+ * Device management on the authenticated owner's current connection.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "RelayManageParams".
+ */
+export type RelayManageParams = ({
+op: "list"
+} | {
+op: "pair"
+site: string
+app?: (string | null)
+} | {
+op: "poll"
+invitation: string
+} | {
+op: "confirm"
+invitation: string
+device: string
+} | {
+op: "cancel"
+invitation: string
+} | {
+op: "revoke"
+device: string
+})
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "RelayManageResult".
+ */
+export type RelayManageResult = ({
+state: "sites"
+sites: RelaySite[]
+errors: string[]
+} | {
+state: "invitation"
+invitation: string
+url: string
+qr?: (string | null)
+ttl_secs: number
+} | {
+state: "waiting"
+} | {
+state: "confirm"
+device: string
+} | {
+state: "paired"
+device: string
+} | {
+state: "cancelled"
+} | {
+state: "revoked"
+})
+/**
  * An operation that opens a turn. The writer gives it a turn id.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -22,7 +75,7 @@ failed_seq?: (number | null)
 }
 } | {
 compact: {
-
+instructions?: (string | null)
 }
 } | {
 refine: {
@@ -245,6 +298,14 @@ export type ReuseCompact = ("auto" | "always" | "never")
  */
 export type ScheduleKind = ("at" | "every" | "cron")
 /**
+ * Why a schedule exists. Only user plans are listed and edited through the
+ * normal plan surface; quota recovery wakes belong to the quota use case.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SchedulePurpose".
+ */
+export type SchedulePurpose = ("user" | "quota_park")
+/**
  * Output format for `session/handoff`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -393,6 +454,10 @@ export interface RpcDocument {
  * via the `definition` "InitializeParams".
  */
 export interface InitializeParams {
+/**
+ * Originating local interpreter or ACP session, independent of the RPC target.
+ */
+agent_session?: (string | null)
 client: ClientInfo
 build?: (string | null)
 surface?: (ClientSurfaceInfo | null)
@@ -654,9 +719,9 @@ ports_active: number
 acp_sessions_active: number
 watchers_active: number
 worktrees_count: number
-max_running_agents: number
-max_wake_depth: number
-max_unattended_wakes: number
+max_running_agents?: (number | null)
+max_wake_depth?: (number | null)
+max_unattended_wakes?: (number | null)
 }
 /**
  * Log configuration, disk footprint, and event counts reported by `daemon/status`.
@@ -721,9 +786,20 @@ ports_active: number
 acp_sessions_active: number
 watchers_active: number
 worktrees_count: number
-max_running_agents: number
-max_wake_depth: number
-max_unattended_wakes: number
+max_running_agents?: (number | null)
+max_wake_depth?: (number | null)
+max_unattended_wakes?: (number | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "RelaySite".
+ */
+export interface RelaySite {
+site: string
+name: string
+relay: string
+app?: (string | null)
+devices: string[]
 }
 /**
  * Empty result object for `daemon/stop`.
@@ -903,6 +979,7 @@ export interface InboxEntry {
 seq: number
 order_seq?: number
 sender_managed?: boolean
+retained?: boolean
 kind: string
 text: string
 target_turn?: (string | null)
@@ -1077,6 +1154,27 @@ origin?: (Origin | null)
  */
 export interface ControlApplyResult {
 report: string
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DecisionGetParams".
+ */
+export interface DecisionGetParams {
+session_id: string
+decision_id: string
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DecisionGetResult".
+ */
+export interface DecisionGetResult {
+/**
+ * The committed decision_resolved payload, or null if unconfirmed.
+ */
+resolution?: {
+[k: string]: unknown
+}
 }
 /**
  * Parameters for `decision/answer`.
@@ -1439,6 +1537,17 @@ origin?: (Origin | null)
 from_turn: string
 to_turn?: (string | null)
 path?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionReviewParams".
+ */
+export interface SessionReviewParams {
+session_id: string
+turn_id: string
+version: number
+note: string
+origin?: (Origin | null)
 }
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -2694,6 +2803,10 @@ group?: (string | null)
  * Optional named ACP agent profile from user configuration (`[agents.profiles.<name>]`).
  */
 profile?: (string | null)
+acp_connect_ms?: (number | null)
+acp_idle_ms?: (number | null)
+acp_commands_ms?: (number | null)
+acp_compact_ms?: (number | null)
 /**
  * Optional initial operating mode (`"build"` or `"plan"`).
  */
@@ -3087,9 +3200,15 @@ spec: string
  */
 caller?: (string | null)
 origin?: (Origin | null)
+/**
+ * Optional idempotency key scoped by `origin`; retried adds reuse the
+ * original schedule instead of creating a duplicate.
+ */
+client_msg_id?: (string | null)
 }
 /**
- * One scheduled task returned by `schedule/add` and `schedule/list`.
+ * One scheduled task returned by `schedule/add`, `schedule/list` and
+ * `schedule/update`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ScheduleInfo".
@@ -3104,11 +3223,49 @@ spec: string
  * Next trigger time in Unix epoch milliseconds.
  */
 next_at: number
+/**
+ * Optimistic concurrency revision. Every atomic update or claim advances it.
+ */
+version: number
+/**
+ * User-managed plan or system quota-recovery wake.
+ */
+purpose?: ("user" | "quota_park")
 created_by?: (string | null)
 /**
  * Creation time in Unix epoch milliseconds.
  */
 created_at: number
+/**
+ * Set when a retried `schedule/add` or `schedule/update` matched an earlier
+ * `client_msg_id` and returned the original result.
+ */
+duplicate?: (boolean | null)
+}
+/**
+ * Parameters for `schedule/update`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleUpdateParams".
+ */
+export interface ScheduleUpdateParams {
+id: string
+/**
+ * Revision the caller last saw. A mismatch returns a `conflict` error.
+ */
+version: number
+prompt?: (string | null)
+kind?: (ScheduleKind | null)
+/**
+ * Must be supplied together with `kind` when the cadence changes.
+ */
+spec?: (string | null)
+caller?: (string | null)
+origin?: (Origin | null)
+/**
+ * Optional idempotency key scoped by `origin`.
+ */
+client_msg_id?: (string | null)
 }
 /**
  * Parameters for `schedule/list`.
@@ -3123,6 +3280,10 @@ session_id?: (string | null)
  */
 caller?: (string | null)
 origin?: (Origin | null)
+/**
+ * Include system quota-recovery wakes. Defaults to user plans only.
+ */
+include_system?: (boolean | null)
 }
 /**
  * Result for `schedule/list`.
@@ -3182,10 +3343,37 @@ cost_usd?: (number | null)
 export interface ScheduleRemoveParams {
 id: string
 /**
+ * Revision the caller last saw. A mismatch returns a `conflict` error.
+ */
+version?: (number | null)
+/**
  * Calling session id when invoked from a running turn.
  */
 caller?: (string | null)
 origin?: (Origin | null)
+}
+/**
+ * Parameters for `schedule/cancelWait`: explicitly cancel a session's
+ * quota-recovery wake without touching user-managed plans.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleCancelWaitParams".
+ */
+export interface ScheduleCancelWaitParams {
+/**
+ * Session whose quota-recovery wake should be cancelled.
+ */
+session_id: string
+caller?: (string | null)
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "ScheduleCancelWaitResult".
+ */
+export interface ScheduleCancelWaitResult {
+cancelled: boolean
+schedule_id?: (string | null)
 }
 /**
  * Parameters for `jobs/start`.
@@ -4576,3 +4764,5 @@ error?: (string | null)
 export interface RpcErrorData {
 code: RpcErrorCode
 }
+
+export const PROTOCOL_VERSION = 2 as const;

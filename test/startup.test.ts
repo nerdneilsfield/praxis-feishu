@@ -98,7 +98,7 @@ describe("startBridge", () => {
       async call<T>(method: string): Promise<T> {
         calls.push(method);
         if (method === "initialize") {
-          return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+          return { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } as T;
         }
         return {} as T;
       },
@@ -176,7 +176,7 @@ describe("startBridge", () => {
       expect(exitCodes).toEqual([]);
       expect(rpcClosed).toBe(false);
 
-      resolveInit({ protocol: 1, version: "t", build: "b", build_match: true, pid: 1 });
+      resolveInit({ protocol: 2, version: "t", build: "b", build_match: true, pid: 1 });
       const code = await cliPromise;
       expect(code).toBe(0);
       expect(channelStopped).toBe(true);

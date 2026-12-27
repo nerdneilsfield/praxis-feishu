@@ -60,7 +60,7 @@ function fakeRpc(handlers: Record<string, (params: unknown) => unknown> = {}) {
       calls.push({ method, params });
       if (handlers[method]) return handlers[method](params) as T;
       if (method === "initialize") {
-        return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+        return { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } as T;
       }
       if (method === "workspace/list") {
         return { workspaces: ["/tmp/ws"] } as T;
@@ -918,7 +918,7 @@ describe("session", () => {
       async call<T>(method: string, params?: unknown): Promise<T> {
         secondCalls.push({ method, params });
         if (method === "initialize") {
-          return { protocol: 1, version: "t", build: "b", build_match: true, pid: 2 } as T;
+          return { protocol: 2, version: "t", build: "b", build_match: true, pid: 2 } as T;
         }
         return {} as T;
       },
@@ -971,7 +971,7 @@ describe("session", () => {
       call<T>(method: string): Promise<T> {
         if (method === "initialize") {
           return new Promise<T>((resolve) => {
-            releaseInit = () => resolve({ protocol: 1, version: "t", build: "b", build_match: true, pid: 3 } as T);
+            releaseInit = () => resolve({ protocol: 2, version: "t", build: "b", build_match: true, pid: 3 } as T);
           });
         }
         return Promise.resolve({} as T);
@@ -1428,7 +1428,7 @@ describe("session", () => {
       const st = JSON.stringify(ctx.feishu.cards.at(-1));
       expect(st).toContain("praxis · 当前会话状态");
       expect(st).toContain("自动 (auto) · 网络 · GPU · +1目录");
-      expect(st).toContain("12K / 100K");
+      expect(st).toContain("当前上下文（估算）：12K / 128K");
       expect(st).toContain("ship it");
     });
 
@@ -1444,6 +1444,8 @@ describe("session", () => {
       let pending = [
         { seq: 21, kind: "queue", text: "first queued" },
         { seq: 22, kind: "queue", text: "second queued" },
+        { seq: 23, kind: "queue", text: "child report", retained: true },
+        { seq: 24, kind: "queue", text: "scheduled task", from: "schedule" },
       ];
       const dismissed: number[] = [];
       const ctx = await setup({
@@ -1473,7 +1475,11 @@ describe("session", () => {
       expect(olderPage).toContain("q-1");
 
       await ctx.session.handleText({ messageId: "om_q", chatId: "oc", text: "/queue" });
-      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("first queued");
+      const queueText = JSON.stringify(ctx.feishu.cards.at(-1));
+      expect(queueText).toContain("first queued");
+      expect(queueText).not.toContain("child report");
+      expect(queueText).toContain("scheduled task");
+      expect(queueText).not.toContain("删除 #24");
 
       const queue = await ctx.session.handleCardAction({
         messageId: "om_q_card",
@@ -1485,6 +1491,8 @@ describe("session", () => {
       expect(JSON.stringify(queue.card?.data)).toContain("second queued");
 
       await ctx.session.handleText({ messageId: "om_qc", chatId: "oc", text: "/queue clear" });
+      expect(dismissed).toEqual([21, 22]);
+      await ctx.session.handleCardAction({ messageId: "card", chatId: "oc", action: { action: "clear_queue", sessionId: "sess-1" } });
       expect(dismissed).toEqual([21, 22]);
     });
 
@@ -1645,7 +1653,6 @@ describe("session", () => {
 
     test("/auto unlimited with inline goal, /logs, /revert, and /fork", async () => {
       const ctx = await setup({
-        "daemon/logs": () => ({ path: "/tmp/praxis.log", exists: true, lines: ["line-1", "line-2"] }),
         "session/revert": () => ({ text: "reverted last turn" }),
         "session/fork": () => ({ session_id: "sess-fork" }),
       });
@@ -1657,8 +1664,8 @@ describe("session", () => {
       });
 
       await ctx.session.handleText({ messageId: "om_l", chatId: "oc", text: "/logs 20" });
-      expect(ctx.rpc.calls.at(-1)?.params).toMatchObject({ lines: 20, origin });
-      expect(ctx.feishu.texts.at(-1)).toContain("line-1\nline-2");
+      expect(ctx.rpc.calls.some(c => c.method === "daemon/logs")).toBe(false);
+      expect(ctx.feishu.texts.at(-1)).toContain("praxis logs --lines 20");
 
       await ctx.session.handleText({ messageId: "om_r", chatId: "oc", text: "/revert" });
       expect(ctx.rpc.calls.at(-1)?.method).toBe("session/revert");
@@ -1807,7 +1814,7 @@ describe("session", () => {
       });
       await ctx.session.handleText({ messageId: "om_0", chatId: "oc", text: "hi" });
       await ctx.session.handleText({ messageId: "om_st", chatId: "oc", text: "/status" });
-      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("累计用量：2 次 · 输入 1.5K · 输出 300 · 费用 $0.0123");
+      expect(JSON.stringify(ctx.feishu.cards.at(-1))).toContain("累计用量（含子代理）：2 次 · 输入 1.5K · 输出 300 · 费用 $0.0123");
 
       ctx.rpc.emit({
         type: "event",
@@ -2170,13 +2177,14 @@ describe("session", () => {
       const { session, feishu } = await setup({
         "session/usage": () => ({
           requests: [
-            { turn: "turn-1", seq: 1, purpose: "turn", input_tokens: 1000, output_tokens: 200, cached_input_tokens: 800, cost_usd: 0.01 },
-            { turn: "turn-2", seq: 3, purpose: "turn", input_tokens: 1000, output_tokens: 300, cached_input_tokens: 600, cost_usd: 0.015 },
+            { session_id: "child", turn: "turn-1", seq: 1, purpose: "turn", input_tokens: 500, output_tokens: 1, cached_input_tokens: 350, cost_usd: 0.005 },
+            { session_id: "sess-1", turn: "turn-1", seq: 1, purpose: "turn", input_tokens: 1000, output_tokens: 200, cached_input_tokens: 800, cost_usd: 0.01 },
+            { session_id: "sess-1", turn: "turn-2", seq: 3, purpose: "turn", input_tokens: 1000, output_tokens: 300, cached_input_tokens: 600, cost_usd: 0.015 },
           ],
-          input_tokens: 2000,
-          output_tokens: 500,
-          cached_input_tokens: 1400,
-          cost_usd: 0.025,
+          input_tokens: 2500,
+          output_tokens: 501,
+          cached_input_tokens: 1750,
+          cost_usd: 0.03,
         }),
         "session/historyPage": () => ({
           events: [
@@ -2190,9 +2198,10 @@ describe("session", () => {
       await session.handleText({ messageId: "om_tr", chatId: "oc", text: "/trace" });
       const cardJson = JSON.stringify(feishu.cards.at(-1));
       expect(cardJson).toContain("用量追踪");
-      expect(cardJson).toContain("**2** 次");
+      expect(cardJson).toContain("累计请求（含子代理）：**3** 次");
+      expect(cardJson).toContain("「fix bug」 · 1 次 · 输入 1K");
       expect(cardJson).toContain("70.0%");
-      expect(cardJson).toContain("$0.0250");
+      expect(cardJson).toContain("$0.0300");
       expect(cardJson).toContain("add test");
       expect(cardJson).toContain("fix bug");
 
@@ -2609,7 +2618,7 @@ describe("session", () => {
     test("P1-C4: session.close() bounds hanging unsubscribe and closes rpc", async () => {
       const hangingRpc: RpcClient = {
         async call<T>(method: string): Promise<T> {
-          if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+          if (method === "initialize") return { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } as T;
           return {} as T;
         },
         async subscribe() {
@@ -2692,7 +2701,7 @@ describe("session", () => {
       const rpc: RpcClient = {
         async call<T>(method: string): Promise<T> {
           events.push(`rpc:${method}`);
-          if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+          if (method === "initialize") return { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } as T;
           return {} as T;
         },
         async subscribe(method) {
@@ -2738,7 +2747,7 @@ describe("session", () => {
       const subscribed: string[] = [];
       const rpc: RpcClient = {
         async call<T>(method: string): Promise<T> {
-          if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+          if (method === "initialize") return { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } as T;
           if (method === "sessions/list") {
             return {
               sessions: [
@@ -2794,7 +2803,7 @@ describe("session", () => {
         const disconnectListeners: Array<(err: Error) => void> = [];
         return {
           async call<T>(method: string): Promise<T> {
-            if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+            if (method === "initialize") return { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } as T;
             if (method === "sessions/list") {
               listCalls += 1;
               if (listCalls === 1) {

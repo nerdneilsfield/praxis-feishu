@@ -33,7 +33,13 @@ tar -xzf praxis-bridge-<version>-<target>.tar.gz --strip-components=1 -C "$HOME/
   "praxis-bridge-<version>/praxis-telegram"
 ```
 
-Requires Praxis 0.7.7+ for full remote controls (`/bots`, `/new --worktree`, `/agent` ACP profiles, `/btw`, `/verify`, `/advisor`, `/attention`, `/trace`, `/refine global`, `/permissions`, `/auto`, `/logs`, `/revert`, `/fork`, `quota_parked` notifications, and automatic bridge restarts). The bridge uses `workspace/list`, `sessions/list`, `agents/profiles`, `images` in a message, `daemon/status`, `models/list`, `control/apply`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/btw`, `session/handoff`, `workspace/diff`, `daemon/logs`, `session/revert`, and `session/fork`. The state file format (version 5) is not compatible with 0.3.1 and earlier; delete the old state file (default `~/.praxis-feishu/state.json`) when upgrading from those, because it is refused and not migrated.
+## Daemon protocol and upgrades
+
+Both Feishu and Telegram require **Praxis RPC v2**. Run `praxis daemon schema` on the daemon host and check that the top-level `protocol` is `2`. Bridge 0.7.7 accepts only v1. Praxis package versions and RPC versions are independent.
+
+Back up the bridge state file before upgrading. Version 5 keeps its chat bindings and event cursor. If you use a state file from 0.3.1 or earlier, move it to a backup location and start with a fresh path. Keep the daemon's session database intact.
+
+Local and SSH connections check the protocol during initialization. If the versions differ, check the paths of the running daemon and bridge. The client closes the connection on mismatch. Both `events/watch` and `session/subscribe` use the configured channel and user identity.
 
 ## Daemon configuration
 
@@ -73,9 +79,9 @@ allow = ["read", "message", "control", "decide"]
 
 | Permission | What this bridge uses it for |
 | --- | --- |
-| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `agents/profiles`, `daemon/status`, `daemon/logs`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/handoffRead`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
-| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `session/btw`, `session/handoff` (also requires `read`), `inbox/queue`, `inbox/steer`, `inbox/redirect`, `turn/cancel`, `web/crawl` (start by `url`) |
-| `control` | `/agent <profile>` (ACP `session/create`), `/advisor` (`control/apply`), `/refine [global]`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload`, `/drop`, `/queue clear` |
+| `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `agents/profiles`, `daemon/status`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/handoffRead`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
+| `message` | a message turn, `session/create`, `session/fork`, `session/name`, `session/btw`, `session/handoff` (also requires `read`), `inbox/queue`, `inbox/steer`, `inbox/redirect`, `inbox/dismiss` (`/drop`, `/queue clear`), `turn/cancel`, `web/crawl` (start by `url`) |
+| `control` | `/agent <profile>` (ACP `session/create`), `/advisor` (`control/apply`), `/refine [global]`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload` |
 | `decide` | `decision/answer` |
 
 ## Environment
@@ -136,7 +142,7 @@ Telegram-native UX features:
 
 A Praxis Bot keeps its instructions and conversation on the daemon. You choose its scope when you create it. The Feishu or Telegram bot delivers messages to the Praxis Bot you select for that chat.
 
-Use matching Praxis and bridge builds with Bot scopes (0.7.7). On the daemon host, run `praxis bots`. Enter `w` for the current registered workspace or `n` for a global Bot. Enter a name and instructions, then type `.` on a line of its own. In Web or Desktop, open **Bots** and choose the scope when creating the Bot. Existing Bots remain global.
+On the daemon host, run `praxis bots`. Enter `w` for the current registered workspace or `n` for a global Bot. Enter a name and instructions, then type `.` on a line of its own. In Web or Desktop, open **Bots** and choose the scope when creating the Bot. Existing Bots remain global.
 
 **Workspace Bots** run in the selected directory. They can edit files there and coordinate chats in that exact workspace. They use the project's existing trust settings. In Feishu or Telegram, send `/workspace`, select the directory, then send `/bots`. The picker shows Bots in that workspace and authorized global Bots. While a workspace Bot is selected, `/new` creates a regular chat in its directory. Revoking project trust affects the project's chats and Bots together.
 
@@ -192,16 +198,16 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/map <url> [--search text] [--limit N] [--include path] [--exclude path] [--backend ...]` | Discovers same-origin URLs via `web/map` with pagination, one-click scrape, and citations. |
 | `/crawl <url\|job_id> [--limit N] [--max-depth N] [--include path] [--exclude path] [--backend crw\|firecrawl\|mcp]` | Starts a crawl job via `web/crawl` (requires `message` permission) or polls `job_id` status (allowed with `read`, also accepts `/crawl status <job_id>`). Refresh updates the card asynchronously and invalidates the old ref. |
 | `/history [more]` | Pages recent conversation and execution excerpts from `session/historyPage`. |
-| `/queue [clear]` / `/drop <#seq>` | Lists, dismisses, or clears pending inbox items for the bound session. |
+| `/queue [clear]` / `/drop <#seq>` | List queued items, clear removable items or drop one by sequence number. Retained reports stay out of the queue. Clearing skips scheduled and cross-session messages. |
 | `/goal [text\|clear]` | Inspects, sets, or clears the active session goal. |
 | `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [goal]` | Starts, updates, or stops Auto mode (supports `unlimited`, `0`/`none` to clear a limit, and inline goal text). |
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <name>` | Runs context compaction, tool output folding, workspace reload, `workspace/diff`, or session naming. |
-| `/logs [N]` | Fetches the latest `N` lines (default 40, max 200) from `daemon/logs`. |
+| `/logs [N]` | Shows how to run `praxis logs --lines N` on the host. The daemon denies remote log access. |
 | `/revert` | Reverts the last file-changing turn via `session/revert` (with approval card when confirmation is required). |
 | `/btw <question>` | Sends an ephemeral side question via `session/btw` on the bound session without queuing behind or interrupting an active turn. |
 | `/verify [focus]` | Runs a read-only verification prompt via `session/btw` to check file paths, line numbers, symbols, and factual claims from the latest assistant reply. |
 | `/attention` | Lists non-archived sessions needing owner attention (pending decisions, blocked goals, or failed state) with one-click switch and watch buttons. |
-| `/trace` | Summarizes `session/usage` and recent turn history into a card showing total requests, input/output/cached tokens, Prompt Cache hit rate, estimated cost, and per-turn breakdown. |
+| `/trace` | Totals include the session and its children. Recent turns cover only the selected session. Missing usage is shown as `—`. |
 | `/status` | Shows active session status, permissions, context budget, cumulative token/cost usage, goal/auto state, or daemon status when unbound. |
 | `/steer <text>` | Calls `inbox/steer`; does not start a turn when the daemon retains the message. |
 | `/redirect <text>` | Calls `inbox/redirect`; refused here when this chat has no open turn. |

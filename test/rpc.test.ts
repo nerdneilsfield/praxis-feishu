@@ -61,7 +61,7 @@ describe("ndjson rpc", () => {
         return JSON.stringify({
           jsonrpc: "2.0",
           id: msg.id,
-          result: { protocol: 1, version: "t", build: "b", build_match: true, pid: 3 },
+          result: { protocol: 2, version: "t", build: "b", build_match: true, pid: 3 },
         });
       }
       if (msg.method === "events/watch") {
@@ -85,7 +85,7 @@ describe("ndjson rpc", () => {
     });
     const rpc = await openPraxisLink({ socketPath: socket.path });
     const info = await initializeRpc(rpc, "0.0.0");
-    expect(info.protocol).toBe(1);
+    expect(info.protocol).toBe(2);
     await rpc.subscribe("events/watch", { after: 0 }, (note) => {
       seen.push(note);
     });
@@ -99,17 +99,17 @@ describe("ndjson rpc", () => {
     rpc.close();
   });
 
-  test("rejects a protocol other than 1", async () => {
+  test("rejects the old daemon protocol", async () => {
     const socket = await serve((line) => {
       const msg = JSON.parse(line) as { id?: number };
       return JSON.stringify({
         jsonrpc: "2.0",
         id: msg.id,
-        result: { protocol: 2, version: "t", build: "b", build_match: false, pid: 1 },
+        result: { protocol: 1, version: "t", build: "b", build_match: false, pid: 1 },
       });
     });
     const rpc = await openPraxisLink({ socketPath: socket.path });
-    await expect(initializeRpc(rpc, "0")).rejects.toThrow(/protocol 2/);
+    await expect(initializeRpc(rpc, "0")).rejects.toThrow(/protocol 1.*requires protocol 2/);
   });
 
   test("skips non-JSON banner lines before the first frame and fails on malformed JSON after", async () => {
@@ -131,7 +131,7 @@ describe("ndjson rpc", () => {
         if (stage === 0) {
           stage = 1;
           stream.push("Welcome to Ubuntu!\n");
-          stream.push(`motd prefix {"jsonrpc":"2.0","id":${msg.id},"result":{"protocol":1,"version":"t","build":"b","build_match":true,"pid":1}}\n`);
+          stream.push(`motd prefix {"jsonrpc":"2.0","id":${msg.id},"result":{"protocol":2,"version":"t","build":"b","build_match":true,"pid":1}}\n`);
         } else {
           stream.push("not-json-after-start\n");
         }
@@ -140,7 +140,7 @@ describe("ndjson rpc", () => {
     }) as typeof stream.write;
 
     const info = await initializeRpc(rpc, "0.0.0");
-    expect(info.protocol).toBe(1);
+    expect(info.protocol).toBe(2);
     const drops: Error[] = [];
     rpc.onDisconnect?.((err) => drops.push(err));
     await expect(rpc.call("daemon/status")).rejects.toThrow();
@@ -162,7 +162,7 @@ describe("ndjson rpc", () => {
         outgoing = outgoing.slice(nl + 1);
         const msg = JSON.parse(line) as { id: number; method: string };
         if (msg.method === "initialize") {
-          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } }) + "\n");
+          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } }) + "\n");
         } else if (msg.method === "session/subscribe") {
           stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: "sub-99" }) + "\n");
         } else if (msg.method === "session/unsubscribe") {
@@ -198,7 +198,7 @@ describe("ndjson rpc", () => {
         outgoing = outgoing.slice(nl + 1);
         const msg = JSON.parse(line) as { id: number; method: string };
         if (msg.method === "initialize") {
-          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } }) + "\n");
+          stream.push(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } }) + "\n");
         } else if (msg.method === "session/subscribe") {
           subscribeCount += 1;
           if (subscribeCount === 1) {
@@ -282,8 +282,8 @@ describe("ndjson rpc", () => {
 
   test("parses first frame regardless of jsonrpc key order or whitespace", async () => {
     for (const responseLine of [
-      (id: number) => `{"id":${id},"jsonrpc":"2.0","result":{"protocol":1,"version":"t","build":"b","build_match":true,"pid":1}}`,
-      (id: number) => `prefix banner { "jsonrpc": "2.0", "id": ${id}, "result": {"protocol":1,"version":"t","build":"b","build_match":true,"pid":2} }`,
+      (id: number) => `{"id":${id},"jsonrpc":"2.0","result":{"protocol":2,"version":"t","build":"b","build_match":true,"pid":1}}`,
+      (id: number) => `prefix banner { "jsonrpc": "2.0", "id": ${id}, "result": {"protocol":2,"version":"t","build":"b","build_match":true,"pid":2} }`,
     ]) {
       const stream = new PassThrough();
       stream.setEncoding("utf8");
@@ -304,7 +304,7 @@ describe("ndjson rpc", () => {
       }) as typeof stream.write;
 
       const info = await initializeRpc(rpc, "0.0.0");
-      expect(info.protocol).toBe(1);
+      expect(info.protocol).toBe(2);
       rpc.close();
     }
   });

@@ -9,7 +9,8 @@ const raw = execFileSync(bin, ["daemon", "schema"], {
   encoding: "utf8",
   maxBuffer: 32 * 1024 * 1024,
 });
-const doc = JSON.parse(raw) as { $defs?: unknown };
+const doc = JSON.parse(raw) as { protocol: number; $defs?: unknown };
+if (!Number.isInteger(doc.protocol)) throw new Error("praxis daemon schema has no protocol version");
 if (doc.$defs === undefined) {
   throw new Error("praxis daemon schema has no $defs");
 }
@@ -45,5 +46,5 @@ const ts = await compile(root, "RpcDocument", {
 });
 
 const out = new URL("../server/rpc-types.ts", import.meta.url);
-writeFileSync(out, ts.replace(/[ \t]+$/gm, ""));
+writeFileSync(out, `${ts.trimEnd()}\n\nexport const PROTOCOL_VERSION = ${doc.protocol} as const;\n`.replace(/[ \t]+$/gm, ""));
 console.log(`wrote ${out.pathname}`);

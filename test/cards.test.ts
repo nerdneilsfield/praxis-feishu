@@ -248,8 +248,9 @@ describe("cards", () => {
     expect(wsText).not.toContain("ws-30");
 
     const manyQueue = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, kind: "queue", text: `msg ${i + 1}` }));
-    const qCard = cards.queue({ sessionId: "sess-1", items: manyQueue });
+    const qCard = cards.queue({ sessionId: "sess-1", paused: true, items: manyQueue });
     const qText = json(qCard);
+    expect(qText).toContain("已暂停");
     expect(qText).toContain("还有 10 项未展示");
     expect(qText).not.toContain("msg 31");
 

@@ -70,7 +70,7 @@ function fakeRpc(handlers: Record<string, (params: unknown) => unknown>) {
     async call<T>(method: string, params?: unknown): Promise<T> {
       calls.push({ method, params });
       if (handlers[method]) return handlers[method](params) as T;
-      if (method === "initialize") return { protocol: 1, version: "t", build: "b", build_match: true, pid: 1 } as T;
+      if (method === "initialize") return { protocol: 2, version: "t", build: "b", build_match: true, pid: 1 } as T;
       if (method === "workspace/list") return { workspaces: ["/ws/a", "/ws/b"] } as T;
       if (method === "turn/start") {
         const body = params as { session_id?: string | null };

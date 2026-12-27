@@ -956,7 +956,7 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
         if (method === "initialize" && failInit) {
           throw new Error("init failed");
         }
-        return { protocol: 1, server_version: "0.0.0" } as never;
+        return { protocol: 2, server_version: "0.0.0" } as never;
       }),
       subscribe: mock(async (method: string) => {
         events.push(`rpc.subscribe:${method}`);

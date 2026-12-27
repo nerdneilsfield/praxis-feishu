@@ -194,7 +194,7 @@ describe("forum cards & parser", () => {
     const rpc: RpcClient = {
       async call<T>(method: string, params?: unknown) {
         calls.push({ method, params });
-        if (method === "initialize") return { protocol: 1 } as T;
+        if (method === "initialize") return { protocol: 2 } as T;
         if (method === "forum/list") return makeListResult(2, 8) as T;
         if (method === "forum/get") {
           const p = params as { post_id: string };

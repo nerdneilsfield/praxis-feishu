@@ -1,6 +1,6 @@
 // 飞书 bridge 和 Praxis Daemon 之间的边界。
 // 回合是否在进行由 events/watch 决定，这里不保存本地消息队列。
-import type { Approval, BotScope, DaemonStatusResult, ImageInput, Mode, SandboxMode, SessionSummary } from "./rpc-types.js";
+import type { Approval, BotScope, DaemonStatusResult, ImageInput, InboxEntry, Mode, SandboxMode, SessionSummary } from "./rpc-types.js";
 
 export interface FeishuChannel {
   port: FeishuPort;
@@ -184,7 +184,8 @@ export interface CardBuilders {
   }): FeishuCard;
   queue(input: {
     sessionId: string;
-    items: PendingInboxItem[];
+    items: InboxEntry[];
+    paused: boolean;
   }): FeishuCard;
   permissions(input: {
     sessionId: string;
@@ -221,15 +222,10 @@ export interface HistoryItem {
   text: string;
 }
 
-export interface PendingInboxItem {
-  seq: number;
-  kind: string;
-  text: string;
-  paused?: boolean;
-}
-
 export interface SessionContextInfo {
-  estimated_tokens?: number;
+  estimated_tokens?: number | null;
+  measured_input_tokens?: number | null;
+  auto_compact_at?: number;
   input_budget?: number;
   context_window?: number;
   compacted_through_seq?: number | null;
@@ -237,24 +233,26 @@ export interface SessionContextInfo {
 }
 
 export interface SessionUsageRequest {
+  session_id: string;
   turn?: string;
   turn_id?: string;
   seq?: number;
   purpose?: string;
   model?: string;
-  input_tokens?: number;
-  output_tokens?: number;
-  cached_input_tokens?: number;
-  cache_creation_tokens?: number;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cached_input_tokens?: number | null;
+  cache_creation_tokens?: number | null;
   cost_usd?: number | null;
 }
 
 export interface SessionUsageInfo {
-  requests?: number | Array<SessionUsageRequest | Record<string, unknown>>;
-  input_tokens?: number;
-  output_tokens?: number;
-  cached_input_tokens?: number;
-  cache_creation_tokens?: number;
+  requests?: number | SessionUsageRequest[];
+  unpriced_requests?: number;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  cached_input_tokens?: number | null;
+  cache_creation_tokens?: number | null;
   cost_usd?: number | null;
 }
 

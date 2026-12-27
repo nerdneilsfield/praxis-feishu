@@ -628,21 +628,14 @@ export function traceCard(input: {
   const { usage } = input;
   const reqRows = Array.isArray(usage.requests) ? usage.requests : [];
   const totalRequests = Array.isArray(usage.requests) ? reqRows.length : (usage.requests ?? 0);
-  const sumNum = (key: string): number => reqRows.reduce((acc, row) => {
-    const val = row && typeof row === "object" ? (row as Record<string, unknown>)[key] : undefined;
-    return acc + (typeof val === "number" && Number.isFinite(val) ? val : 0);
-  }, 0);
-  const inputTokens = usage.input_tokens ?? sumNum("input_tokens");
-  const outputTokens = usage.output_tokens ?? sumNum("output_tokens");
-  const cachedTokens = usage.cached_input_tokens ?? sumNum("cached_input_tokens");
-  const cacheDenom = cachedTokens > inputTokens ? inputTokens + cachedTokens : inputTokens;
-  const cacheRate = cacheDenom > 0 ? `${((cachedTokens / cacheDenom) * 100).toFixed(1)}%` : "—";
-  const costText = usage.cost_usd == null ? "—" : `$${usage.cost_usd.toFixed(4)}`;
+  const { input_tokens: inputTokens, output_tokens: outputTokens, cached_input_tokens: cachedTokens } = usage;
+  const cacheRate = inputTokens && cachedTokens != null ? `${((cachedTokens / inputTokens) * 100).toFixed(1)}%` : "—";
+  const costText = usageCost(usage);
   const titleLabel = input.name?.trim() || input.sessionId.slice(0, 8);
 
   const summaryLines = [
     `会话：**${titleLabel}** (\`${input.sessionId.slice(0, 8)}\`) · 工作区 \`${workspaceName(input.workspace)}\``,
-    `请求总数：**${totalRequests}** 次 · 预估费用：**${costText}**`,
+    `累计请求（含子代理）：**${totalRequests}** 次 · 预估费用：**${costText}**`,
     `Token：输入 **${statusTokens(inputTokens)}** · 输出 **${statusTokens(outputTokens)}** · 缓存 **${statusTokens(cachedTokens)}**`,
     `Prompt Cache 命中率：**${cacheRate}**`,
   ];
@@ -652,13 +645,13 @@ export function traceCard(input: {
     const rows = input.turns.map((t) => {
       const hasTokens = t.inputTokens !== undefined || t.outputTokens !== undefined || t.cachedTokens !== undefined;
       const tokenPart = hasTokens
-        ? `输入 ${statusTokens(t.inputTokens ?? 0)} / 缓存 ${statusTokens(t.cachedTokens ?? 0)} / 输出 ${statusTokens(t.outputTokens ?? 0)}`
+        ? `输入 ${statusTokens(t.inputTokens)} / 缓存 ${statusTokens(t.cachedTokens)} / 输出 ${statusTokens(t.outputTokens)}`
         : (t.purposes && t.purposes.length > 0 ? t.purposes.join(", ") : `${t.requests} 次请求`);
       const costPart = t.costUsd != null ? ` · $${t.costUsd.toFixed(4)}` : "";
       const namePart = t.label ? `「${excerpt(t.label.replace(/\s+/g, " "), 32)}」` : "";
       return `- \`${t.turnId.slice(0, 8)}\`${namePart} · ${t.requests} 次 · ${tokenPart}${costPart}`;
     });
-    elements.push(md(`**最近回合明细**\n${rows.join("\n")}`));
+    elements.push(md(`**本会话最近回合明细**\n${rows.join("\n")}`));
   } else {
     elements.push(md("暂无回合明细记录。"));
   }
@@ -691,7 +684,14 @@ function statusBytes(bytes: number): string {
   return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${units[unit]}`;
 }
 
-function statusTokens(tokens: number): string {
+function usageCost(usage: SessionUsageInfo): string {
+  if (usage.cost_usd == null) return "—";
+  const partial = usage.unpriced_requests ? `（另有 ${usage.unpriced_requests} 次未计价）` : "";
+  return `$${usage.cost_usd.toFixed(4)}${partial}`;
+}
+
+function statusTokens(tokens: number | null | undefined): string {
+  if (tokens == null) return "—";
   if (tokens < 1000) return String(tokens);
   const [scale, suffix] = tokens < 999_950 ? [1000, "K"] as const
     : tokens < 999_950_000 ? [1e6, "M"] as const : [1e9, "B"] as const;
@@ -1114,13 +1114,15 @@ export function createCardBuilders(): CardBuilders {
       if (show.permissions?.writable_roots && show.permissions.writable_roots.length > 0) {
         lines.push(`额外可写目录：${show.permissions.writable_roots.map((p) => `\`${p}\``).join(", ")}`);
       }
-      if (context && context.input_budget) {
-        lines.push(`上下文：~${statusTokens(context.estimated_tokens ?? 0)} / ${statusTokens(context.input_budget)} (window ${statusTokens(context.context_window ?? 0)})`);
+      if (context) {
+        const used = context.estimated_tokens ?? context.measured_input_tokens;
+        const label = used == null ? "未报告" : used === context.measured_input_tokens ? "实测" : "估算";
+        const threshold = context.auto_compact_at == null ? "" : ` · 自动压缩 ${statusTokens(context.auto_compact_at)}`;
+        lines.push(`当前上下文（${label}）：${statusTokens(used)} / ${statusTokens(context.context_window)}${threshold}`);
       }
       const reqCount = Array.isArray(usage?.requests) ? usage.requests.length : (usage?.requests ?? 0);
       if (usage && reqCount > 0) {
-        const cost = usage.cost_usd == null ? "—" : `$${usage.cost_usd.toFixed(4)}`;
-        lines.push(`累计用量：${reqCount} 次 · 输入 ${statusTokens(usage.input_tokens ?? 0)} · 输出 ${statusTokens(usage.output_tokens ?? 0)} · 费用 ${cost}`);
+        lines.push(`累计用量（含子代理）：${reqCount} 次 · 输入 ${statusTokens(usage.input_tokens)} · 输出 ${statusTokens(usage.output_tokens)} · 费用 ${usageCost(usage)}`);
       }
       if (show.goal) {
         lines.push(`目标：${show.goal.text}${show.goal.done ? " (已完成)" : ""}`);
@@ -1221,7 +1223,7 @@ export function createCardBuilders(): CardBuilders {
     queue(input) {
       const MAX_QUEUE_ENTRIES = 30;
       const elements: Array<Record<string, unknown>> = [
-        md(`会话 \`${input.sessionId.slice(0, 8)}\` · 待交付消息 ${input.items.length} 条`),
+        md(`会话 \`${input.sessionId.slice(0, 8)}\` · 待交付消息 ${input.items.length} 条${input.paused ? " · 已暂停" : ""}`),
       ];
       if (input.items.length === 0) {
         elements.push(md("（队列为空）"));
@@ -1229,14 +1231,14 @@ export function createCardBuilders(): CardBuilders {
         const shown = input.items.slice(0, MAX_QUEUE_ENTRIES);
         for (const item of shown) {
           const kindLabel = item.kind === "steer" ? "补充" : item.kind === "redirect" ? "改向" : "排队";
-          const paused = item.paused ? " · 已暂停" : "";
-          elements.push(md(`**#${item.seq}** · ${kindLabel}${paused}\n${excerpt(item.text, 400)}`));
-          elements.push(button(`删除 #${item.seq}`, { action: "dismiss_inbox", sessionId: input.sessionId, seq: item.seq }, "danger"));
+          const source = item.from == null ? "" : " · 跨会话或定时消息";
+          elements.push(md(`**#${item.seq}** · ${kindLabel}${source}\n${excerpt(item.text, 400)}`));
+          if (item.from == null) elements.push(button(`删除 #${item.seq}`, { action: "dismiss_inbox", sessionId: input.sessionId, seq: item.seq }, "danger"));
         }
         if (input.items.length > shown.length) {
           elements.push(md(`还有 ${input.items.length - shown.length} 项未展示`));
         }
-        elements.push(button("清空全部", { action: "clear_queue", sessionId: input.sessionId }, "danger"));
+        if (input.items.some(item => item.from == null)) elements.push(button("清除可删除消息", { action: "clear_queue", sessionId: input.sessionId }, "danger"));
       }
       elements.push(button("刷新队列", { action: "open_queue", sessionId: input.sessionId }));
       return menuCard("praxis · 待交付队列", "grey", elements, "turns");
@@ -1324,7 +1326,7 @@ export function createCardBuilders(): CardBuilders {
         sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions [archived]` 切换会话 · `/bots [archived]` 选择 Bot\n`/new [--worktree]` 新建（支持 `--worktree` / `-w` 隔离工作树） · `/agent [profile]` 启动外部 ACP Agent\n`/advisor [问题]` 基于当前交接创建只读 Advisor · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/archive` 归档当前会话 · `/unarchive [id]` 取消归档 · `/watch` 关注进度 · `/unwatch [id]` 取消关注"],
         turns: ["消息与回合", "`/btw <问题>` 旁路提问（运行中可用） · `/verify [重点]` 只读核验上轮回复\n`/file 路径[:行]` 查看与引用文件 · `/handoff [--file 路径] [说明]` 生成跨 Agent 交接总结 · `/handoff show <ID>` 查看交接 · `/sources` 会话搜索来源 · `/search 关键词` 网页搜索 · `/fetch URL` 网页读取 · `/scrape URL` 正文抓取 · `/map URL` 站点链接发现 · `/crawl URL|job_id` 爬取或查状态\n`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
-        tools: ["状态与维护", "`/overview` 总览 · `/attention` 待处理事项 · `/status` 当前状态 · `/trace` 用量与缓存追踪 · `/logs [行数]` 日志\n`/forum` 全局多 Agent 论坛（`list/show/post/reply`）\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine [global]` 提炼 · `/distill [global] <目标>` 蒸馏技能"],
+        tools: ["状态与维护", "`/overview` 总览 · `/attention` 待处理事项 · `/status` 当前状态 · `/trace` 用量与缓存追踪 · `/logs [行数]` 本机查看方法\n`/forum` 全局多 Agent 论坛（`list/show/post/reply`）\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine [global]` 提炼 · `/distill [global] <目标>` 蒸馏技能"],
       } as const;
       if (page !== "home") {
         const [title, description] = groups[page];

@@ -58,7 +58,6 @@ import type {
   IncomingCardAction,
   IncomingText,
   ModelsListResult,
-  PendingInboxItem,
   PersistedState,
   SessionContextInfo,
   SessionController,
@@ -76,8 +75,6 @@ import type {
   ControlApplyParams,
   ControlApplyResult,
   ControlOp,
-  DaemonLogsParams,
-  DaemonLogsResult,
   DaemonStatusParams,
   DaemonStatusResult,
   DecisionAnswerParams,
@@ -527,7 +524,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       context: ctxRes.status === "fulfilled" ? ctxRes.value : undefined,
       usage: usageRes.status === "fulfilled" ? usageRes.value : undefined,
       pendingCount: pendingRes.status === "fulfilled" && Array.isArray(pendingRes.value?.pending)
-        ? pendingRes.value.pending.length
+        ? pendingRes.value.pending.filter(item => !item.retained).length
         : show.pending,
     });
   };
@@ -1488,22 +1485,32 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     });
   };
 
+  const readQueue = async (sessionId: string, workspace: string) => {
+    const { pending, paused } = await rpc.call<SessionPendingResult>("session/pending", {
+      session_id: sessionId, workspace, origin,
+    } satisfies SessionIdParams);
+    return { sessionId, paused, items: pending.filter(entry => !entry.retained) };
+  };
+
   const queueCard = async (chatId: string) => {
     const binding = state.sessions[chatId];
     if (!binding?.session_id) throw new Error("还没有会话。");
-    const res = await rpc.call<SessionPendingResult>("session/pending", {
-      session_id: binding.session_id,
-      workspace: binding.workspace,
-      origin,
-    } satisfies SessionIdParams);
-    const entries = Array.isArray(res?.pending) ? res.pending : [];
-    const items: PendingInboxItem[] = entries.map((entry) => ({
-      seq: entry.seq,
-      kind: entry.kind,
-      text: entry.text,
-      paused: (entry as { paused?: boolean }).paused,
-    }));
-    return deps.cards.queue({ sessionId: binding.session_id, items });
+    return deps.cards.queue(await readQueue(binding.session_id, binding.workspace));
+  };
+
+  const clearQueue = async (sessionId: string, workspace: string) => {
+    const { items } = await readQueue(sessionId, workspace);
+    let removed = 0;
+    for (const entry of items) {
+      if (entry.from != null) continue;
+      await rpc.call("inbox/dismiss", {
+        session_id: sessionId, seq: entry.seq, workspace, origin,
+      } satisfies InboxDismissParams);
+      removed++;
+    }
+    if (!items.length) return "队列原本就是空的。";
+    const kept = items.length - removed;
+    return `已清除 ${removed} 条待交付消息。` + (kept ? `保留 ${kept} 条跨会话或定时消息。` : "");
   };
 
   const listModels = (workspace: string): Promise<ModelsListResult> => {
@@ -2250,7 +2257,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           } satisfies SessionHistoryPageParams).catch(() => null),
         ]);
         const events = Array.isArray(histRes?.events) ? histRes.events : [];
-        const turnsData = buildTraceTurns(usage, events);
+        const turnsData = buildTraceTurns(sessionId, usage, events);
         await deps.feishu.sendCard(incoming.chatId, traceCard({
           sessionId,
           workspace: binding.workspace,
@@ -2287,17 +2294,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return;
       }
       if (command.kind === "logs") {
-        const res = await rpc.call<DaemonLogsResult>("daemon/logs", {
-          lines: command.lines,
-          origin,
-        } satisfies DaemonLogsParams);
-        if (!res.exists || !Array.isArray(res.lines) || res.lines.length === 0) {
-          await tell(incoming.chatId, `暂无日志记录（${res.path || "未配置日志文件"}）。`);
-          return;
-        }
-        const body = res.lines.join("\n");
-        const clipped = body.length > 3400 ? `...\n${body.slice(-3400)}` : body;
-        await tell(incoming.chatId, `\`\`\`\n${clipped}\n\`\`\``);
+        await tell(incoming.chatId, `日志仅限主机本地查看。请在目标主机运行 praxis logs --lines ${command.lines}。`);
         return;
       }
       if (command.kind === "revert") {
@@ -2396,21 +2393,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return;
         }
         if (command.clear) {
-          const res = await rpc.call<SessionPendingResult>("session/pending", {
-            session_id: sessionId,
-            workspace: binding.workspace,
-            origin,
-          } satisfies SessionIdParams);
-          const entries = Array.isArray(res?.pending) ? res.pending : [];
-          for (const entry of entries) {
-            await rpc.call("inbox/dismiss", {
-              session_id: sessionId,
-              seq: entry.seq,
-              workspace: binding.workspace,
-              origin,
-            } satisfies InboxDismissParams);
-          }
-          await tell(incoming.chatId, entries.length === 0 ? "队列原本就是空的。" : `已清空 ${entries.length} 条待交付消息。`);
+          await tell(incoming.chatId, await clearQueue(sessionId, binding.workspace));
           return;
         }
         await deps.feishu.sendCard(incoming.chatId, await queueCard(incoming.chatId));
@@ -3837,36 +3820,21 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_control" || action.action === "open_history" || action.action === "open_outline" || action.action === "open_queue") {
         return render(await sessionPickerCard(incoming.chatId, null, 0, "请先选择或新建会话。"), "请选择会话", "info");
       }
-      if ((action.action === "dismiss_inbox" || action.action === "clear_queue") && current?.session_id !== action.sessionId) {
-        return { toast: { type: "warning", content: "会话已切换，请重新打开队列" } };
-      }
-      if (action.action === "dismiss_inbox") {
-        const workspace = state.sessions[incoming.chatId]?.workspace;
+      if (action.action === "dismiss_inbox" || action.action === "clear_queue") {
+        if (current?.session_id !== action.sessionId) {
+          return { toast: { type: "warning", content: "会话已切换，请重新打开队列" } };
+        }
+        if (action.action === "clear_queue") {
+          const report = await clearQueue(action.sessionId, current.workspace);
+          return render(await queueCard(incoming.chatId), report);
+        }
         await rpc.call("inbox/dismiss", {
           session_id: action.sessionId,
           seq: action.seq,
-          workspace: workspace ?? null,
+          workspace: current.workspace,
           origin,
         } satisfies InboxDismissParams);
         return render(await queueCard(incoming.chatId), `已删除 #${action.seq}`);
-      }
-      if (action.action === "clear_queue") {
-        const workspace = state.sessions[incoming.chatId]?.workspace;
-        const res = await rpc.call<SessionPendingResult>("session/pending", {
-          session_id: action.sessionId,
-          workspace: workspace ?? null,
-          origin,
-        } satisfies SessionIdParams);
-        const entries = Array.isArray(res?.pending) ? res.pending : [];
-        for (const entry of entries) {
-          await rpc.call("inbox/dismiss", {
-            session_id: action.sessionId,
-            seq: entry.seq,
-            workspace: workspace ?? null,
-            origin,
-          } satisfies InboxDismissParams);
-        }
-        return render(await queueCard(incoming.chatId), `已清空 ${entries.length} 条`);
       }
       if (action.action === "set_control" && action.kind === "behavior") {
         const report = await applyControl("", "behavior", action.value);
@@ -5043,54 +5011,40 @@ function collectAttentionItems(sessions: SessionSummary[]): Array<{ session: Ses
   return items;
 }
 
-function buildTraceTurns(usage: SessionUsageInfo, events: SessionEvent[]): TraceTurnRow[] {
+function buildTraceTurns(sessionId: string, usage: SessionUsageInfo, events: SessionEvent[]): TraceTurnRow[] {
   const turnLabels = new Map<string, string>();
-  const historyTurns = new Map<string, TraceTurnRow>();
+  if (!Array.isArray(usage.requests)) return [];
   for (const item of extractHistoryItems(events)) {
     const ev = events.find((e) => e.seq === item.seq);
     if (!ev?.turn_id) continue;
     if (item.role === "user" && !turnLabels.has(ev.turn_id)) {
       turnLabels.set(ev.turn_id, item.text);
     }
-    const existing = historyTurns.get(ev.turn_id) ?? {
-      turnId: ev.turn_id,
+  }
+
+  const grouped = new Map<string, TraceTurnRow>();
+  for (const row of usage.requests) {
+    if (row.session_id !== sessionId) continue;
+    const turnId = (typeof row.turn_id === "string" && row.turn_id)
+      || (typeof row.turn === "string" && row.turn)
+      || (typeof row.seq === "number" ? `#${row.seq}` : "unknown");
+    const entry = grouped.get(turnId) ?? {
+      turnId,
+      ...(turnLabels.has(turnId) ? { label: turnLabels.get(turnId) } : {}),
       requests: 0,
     };
-    if (!existing.label && turnLabels.has(ev.turn_id)) {
-      existing.label = turnLabels.get(ev.turn_id);
+    entry.requests += 1;
+    if (typeof row.input_tokens === "number") entry.inputTokens = (entry.inputTokens ?? 0) + row.input_tokens;
+    if (typeof row.output_tokens === "number") entry.outputTokens = (entry.outputTokens ?? 0) + row.output_tokens;
+    if (typeof row.cached_input_tokens === "number") entry.cachedTokens = (entry.cachedTokens ?? 0) + row.cached_input_tokens;
+    if (typeof row.cost_usd === "number") entry.costUsd = (entry.costUsd ?? 0) + row.cost_usd;
+    if (typeof row.purpose === "string" && row.purpose) {
+      entry.purposes ??= [];
+      if (!entry.purposes.includes(row.purpose)) entry.purposes.push(row.purpose);
     }
-    if (ev.kind === "turn_finished") existing.requests += 1;
-    historyTurns.set(ev.turn_id, existing);
+    grouped.set(turnId, entry);
   }
-
-  if (Array.isArray(usage.requests) && usage.requests.length > 0) {
-    const grouped = new Map<string, TraceTurnRow>();
-    for (const raw of usage.requests) {
-      if (!raw || typeof raw !== "object") continue;
-      const row = raw as Record<string, unknown>;
-      const turnId = (typeof row.turn_id === "string" && row.turn_id)
-        || (typeof row.turn === "string" && row.turn)
-        || (typeof row.seq === "number" ? `#${row.seq}` : "unknown");
-      const entry = grouped.get(turnId) ?? {
-        turnId,
-        ...(turnLabels.has(turnId) ? { label: turnLabels.get(turnId) } : {}),
-        requests: 0,
-      };
-      entry.requests += 1;
-      if (typeof row.input_tokens === "number") entry.inputTokens = (entry.inputTokens ?? 0) + row.input_tokens;
-      if (typeof row.output_tokens === "number") entry.outputTokens = (entry.outputTokens ?? 0) + row.output_tokens;
-      if (typeof row.cached_input_tokens === "number") entry.cachedTokens = (entry.cachedTokens ?? 0) + row.cached_input_tokens;
-      if (typeof row.cost_usd === "number") entry.costUsd = (entry.costUsd ?? 0) + row.cost_usd;
-      if (typeof row.purpose === "string" && row.purpose) {
-        entry.purposes ??= [];
-        if (!entry.purposes.includes(row.purpose)) entry.purposes.push(row.purpose);
-      }
-      grouped.set(turnId, entry);
-    }
-    return [...grouped.values()].reverse().slice(0, 6);
-  }
-
-  return [...historyTurns.values()].filter((t) => t.requests > 0 || t.label).reverse().slice(0, 6);
+  return [...grouped.values()].reverse().slice(0, 6);
 }
 
 const FORUM_USAGE = [

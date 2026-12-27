@@ -143,7 +143,7 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
 
     const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
     try {
-      await initializeRpc(trust, "0");
+      await initializeRpc(trust, "0", "local-test-client");
       await trust.call("workspace/trust", { workspace, set: true });
     } finally {
       trust.close();
@@ -212,7 +212,7 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     const pick = callbackValues(sent.at(-1)?.card).find(item => item.action === "reply_page")!;
     const observer = await openPraxisLink({ socketPath: daemonSocketPath(state) });
     stops.push(async () => observer.close());
-    await initializeRpc(observer, "0");
+    await initializeRpc(observer, "0", "local-test-client");
     const origin = { channel: "feishu", user: "ou_owner" };
     const summary = async (remote = false) => {
       const result = await observer.call<SessionsListResult>("sessions/list", { all: true, ...(remote ? { origin } : {}) });
@@ -395,7 +395,7 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
 
     const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
     try {
-      await initializeRpc(trust, "0");
+      await initializeRpc(trust, "0", "local-test-client");
       await trust.call("workspace/trust", { workspace, set: true });
     } finally {
       trust.close();
@@ -663,7 +663,7 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     let seededSessionId = "";
     const local = await openPraxisLink({ socketPath: daemonSocketPath(state) });
     try {
-      await initializeRpc(local, "0");
+      await initializeRpc(local, "0", "local-test-client");
       await local.call("workspace/trust", { workspace, set: true });
       const created = await local.call<{ session_id: string }>("session/create", { workspace });
       seededSessionId = created.session_id;
@@ -823,7 +823,7 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
     let sharedSessionId = "";
     try {
-      await initializeRpc(trust, "0");
+      await initializeRpc(trust, "0", "local-test-client");
       await trust.call("workspace/trust", { workspace, set: true });
       const created = await trust.call<{ session_id: string }>("session/create", { workspace });
       sharedSessionId = created.session_id;
@@ -1070,7 +1070,7 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
     let sharedSessionId = "";
     try {
-      await initializeRpc(trust, "0");
+      await initializeRpc(trust, "0", "local-test-client");
       await trust.call("workspace/trust", { workspace, set: true });
       const created = await trust.call<{ session_id: string }>("session/create", { workspace });
       sharedSessionId = created.session_id;
@@ -1243,7 +1243,7 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
 
     const trust = await openPraxisLink({ socketPath: daemonSocketPath(state) });
     try {
-      await initializeRpc(trust, "0");
+      await initializeRpc(trust, "0", "local-test-client");
       await trust.call("workspace/trust", { workspace, set: true });
     } finally {
       trust.close();

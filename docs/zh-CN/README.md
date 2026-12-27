@@ -31,7 +31,13 @@ tar -xzf praxis-bridge-<版本>-<平台>.tar.gz --strip-components=1 -C "$HOME/.
   "praxis-bridge-<版本>/praxis-telegram"
 ```
 
-需要 Praxis 0.7.7+ 以获得完整的远程控制与多会话支持（`/bots`、`/new --worktree`、`/agent` 外部 ACP Agent、`/btw`、`/verify`、`/advisor`、`/attention`、`/trace`、`/refine global`、`/permissions`、`/auto`、`/logs`、`/revert`、`/fork`、`quota_parked` 配额暂停事件以及 bridge 异常退出自动拉起）。本 bridge 用到 `workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、消息里的 `images`、`daemon/status`、`daemon/logs`、`models/list`、`control/apply`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/btw`、`session/handoff`、`session/revert` 与 `session/fork`。状态文件是版本 5，与 0.3.1 及更早版本的格式不兼容。从这些版本升级时先删掉旧的状态文件（默认 `~/.praxis-feishu/state.json`），旧文件会被拒绝，不会迁移。
+## Daemon 协议与升级
+
+此版飞书和 Telegram 客户端都要求 **Praxis RPC v2**。在运行 Daemon 的主机上执行 `praxis daemon schema`，检查顶层的 `protocol` 是否为 `2`。旧版 Bridge 0.7.7 只接受 v1。Praxis 的软件版本号与 RPC 版本号独立，单看软件版本无法判断两端是否匹配。
+
+升级前先备份 Bridge 的状态文件。保留版本 5 的会话绑定和事件游标，无需重新绑定。0.3.1 及更早版本的状态文件不能直接加载，先将旧文件移到备份位置，再使用新路径启动。不要删除 Daemon 的会话数据库。
+
+本机连接和 SSH 连接都在初始化时校验协议版本。若收到协议不匹配提示，请核对正在运行的 Daemon 和 Bridge 的实际路径。握手失败时客户端会关闭连接，不会降级。`events/watch` 和 `session/subscribe` 继续使用配置的渠道与用户身份。
 
 ## Daemon 配置
 
@@ -71,9 +77,9 @@ allow = ["read", "message", "control", "decide"]
 
 | 权限 | 本 bridge 用它做的事 |
 | --- | --- |
-| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、`daemon/status`、`daemon/logs`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/handoffRead`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
-| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`session/btw`、`session/handoff`（同时需要 `read`）、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`turn/cancel`、`web/crawl`（按 `url` 启动） |
-| `control` | `/agent <profile>`（ACP `session/create`）、`/advisor`（`control/apply`）、`/refine [global]`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload`、`/drop`、`/queue clear` |
+| `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、`daemon/status`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/handoffRead`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
+| `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`session/btw`、`session/handoff`（同时需要 `read`）、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`inbox/dismiss`（`/drop`、`/queue clear`）、`turn/cancel`、`web/crawl`（按 `url` 启动） |
+| `control` | `/agent <profile>`（ACP `session/create`）、`/advisor`（`control/apply`）、`/refine [global]`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload` |
 | `decide` | `decision/answer` |
 
 ## 环境变量
@@ -134,7 +140,7 @@ Telegram 原生体验特性：
 
 Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 机器人负责收发消息。两端使用同一套命令，每个聊天可绑定一个 Bot。
 
-使用支持两种 Bot 范围的 Praxis 和 Bridge 0.7.7 构建。在 Daemon 主机上运行 `praxis bots`，输入 `w` 在当前已登记的工作区创建 Bot，或输入 `n` 创建全局 Bot。填好名称和长期职责后，单独输入一行 `.` 结束。在 Web 或 Desktop 的 **Bots** 中也可在创建时选择范围。升级前的 Bot 保持全局范围。
+在 Daemon 主机上运行 `praxis bots`，输入 `w` 在当前已登记的工作区创建 Bot，或输入 `n` 创建全局 Bot。填好名称和长期职责后，单独输入一行 `.` 结束。在 Web 或 Desktop 的 **Bots** 中也可在创建时选择范围。升级前的 Bot 保持全局范围。
 
 **工作区 Bot** 在选定目录中处理文件，只协调该目录的 Chat，沿用项目的信任设置。在飞书或 Telegram 中发送 `/workspace` 选择目录，再发送 `/bots`，即可看到当前工作区的 Bot 和已授权的全局 Bot。绑定工作区 Bot 时，`/new` 会在同一目录创建普通 Chat。撤销项目信任会同时影响项目下的普通 Chat 和工作区 Bot。
 
@@ -189,16 +195,16 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 | `/map <URL> [--search 词] [--limit N] [--include 路径] [--exclude 路径] [--backend ...]` | 通过 `web/map` 发现同源链接，分页展示并支持一键抓取与引用。 |
 | `/crawl <URL\|job_id> [--limit N] [--max-depth N] [--include 路径] [--exclude 路径] [--backend crw\|firecrawl\|mcp]` | 通过 `web/crawl` 启动爬取任务（需 `message` 权限）或查询 `job_id` 状态（`read` 权限可用，也支持 `/crawl status <job_id>`）。点“刷新状态”异步更新卡片并使旧引用失效。 |
 | `/history [more]` | 通过 `session/historyPage` 分页查看会话历史摘要。 |
-| `/queue [clear]` / `/drop <#seq>` | 查看、删除单条或清空待交付收件箱队列。 |
+| `/queue [clear]` / `/drop <#seq>` | 查看队列、清除可删除的待交付消息或删除指定条目。保留的子代理回报不计入待交付。清空时跳过跨会话和定时消息。 |
 | `/goal [文字\|clear]` | 查看、设置或清除当前会话目标。 |
 | `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [目标]` | 开启、原地修改或关闭 Auto 模式（支持 `unlimited`、`0`/`none` 清除单项限制及行内直接给目标）。 |
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <名字>` | 压缩上下文、折叠/展开输出、重载工作区配置、查看工作区 diff 或命名会话。 |
-| `/logs [N]` | 通过 `daemon/logs` 查看最近 `N` 行日志（默认 40，上限 200）。 |
+| `/logs [N]` | 提示在主机本地运行 `praxis logs --lines N`。Daemon 不允许远程渠道读取日志。 |
 | `/revert` | 通过 `session/revert` 撤销上一轮文件改动（需要确认时推送审批卡）。 |
 | `/btw <问题>` | 对当前绑定会话发起 `session/btw` 旁路提问（运行中回合期间也可直接调用），安全分段回复。 |
 | `/verify [重点]` | 通过 `session/btw` 发起只读核验提示词，核对上一轮回复中的文件路径、行号、符号名与事实性陈述。 |
 | `/attention` | 汇总非归档的待处理会话（等待决策、目标受阻或执行失败），提供一键「切换」和「关注」按钮。 |
-| `/trace` | 汇总 `session/usage` 与近期回合明细，展示请求总数、输入/输出/缓存 Token、Prompt Cache 命中率、预估费用及最近回合明细。 |
+| `/trace` | 汇总本会话及子代理的请求数、Token、缓存和费用。最近回合只列当前会话，未报告的用量显示为 `—`。 |
 | `/status` | 已绑定会话时显示会话状态、有效权限、上下文预算、累计用量（请求数、Token 与费用）、目标与 Auto 进度；未绑定时显示 Daemon 状态。 |
 | `/steer <文字>` | 调用 `inbox/steer`；Daemon 把消息留下而不开始回合时，这里也不开始。 |
 | `/redirect <文字>` | 调用 `inbox/redirect`；这个聊天没有进行中的回合时在本地被拒绝。 |

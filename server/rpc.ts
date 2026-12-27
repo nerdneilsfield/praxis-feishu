@@ -3,9 +3,9 @@
 // { method, params: { subscription, result } }。
 import { createInterface } from "node:readline";
 import type { Duplex } from "node:stream";
-import type { InitializeResult } from "./rpc-types.js";
+import { PROTOCOL_VERSION, type InitializeResult } from "./rpc-types.js";
 
-export const PROTOCOL_VERSION = 1;
+export { PROTOCOL_VERSION };
 const CLIENT_NAME = "praxis-feishu";
 const MAX_QUEUED_PER_KEY = 512;
 const MAX_QUEUED_KEYS = 64;
@@ -246,7 +246,7 @@ export function attachRpc(stream: Duplex, onClose?: () => void): RpcClient {
   };
 }
 
-/** 连接后的第一个调用。协议不是 1 就关掉。 */
+/** 连接后的第一个调用。协议与生成的类型不匹配时断开连接。 */
 export async function initializeRpc(
   rpc: RpcClient,
   version: string,
@@ -257,7 +257,7 @@ export async function initializeRpc(
   });
   if (info.protocol !== PROTOCOL_VERSION) {
     rpc.close();
-    throw new Error(`praxis protocol ${info.protocol} is not supported`);
+    throw new Error(`praxis protocol ${info.protocol} is not supported; this bridge requires protocol ${PROTOCOL_VERSION}`);
   }
   return info;
 }
