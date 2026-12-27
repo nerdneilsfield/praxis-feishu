@@ -62,7 +62,9 @@ describe("turn cards", () => {
     await advanceTimers(1000);
     expect(writes.at(-1)).toContain("结尾");
     expect(writes.at(-1)).not.toContain("开头");
-    await advanceTimers(30001);
+    const beforeHeartbeat = writes.length;
+    await advanceTimers(29001); // 1 s for the first update plus 29 s to reach the second tick.
+    expect(writes.length).toBeGreaterThan(beforeHeartbeat);
     expect(writes.at(-1)).toContain("30s");
     await turns.onFinished({...target,ok:true,text});
     expect(writes.at(-1)).toContain("(1/2)");

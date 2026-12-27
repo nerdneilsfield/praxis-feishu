@@ -1454,6 +1454,10 @@ sessions: SessionSummary[]
  * via the `definition` "SessionSummary".
  */
 export interface SessionSummary {
+/**
+ * Short activity preview for running descendants. No response or reasoning text.
+ */
+activity?: (string | null)
 bot_scope?: (BotScope | null)
 /**
  * Present for both scopes, including bots with no custom instructions.
@@ -1620,10 +1624,10 @@ payload: unknown
  * via the `definition` "SessionSearchParams".
  */
 export interface SessionSearchParams {
-query: string
+query?: string
 scope?: SearchScope
 /**
- * question, answer, report or error.
+ * title, question, answer, report, tool or error.
  */
 kinds?: (string[] | null)
 /**
@@ -1641,6 +1645,14 @@ sort?: (SearchSort | null)
  * All constraints, when present, apply before pagination.
  */
 export interface SearchScope {
+/**
+ * Match this exact workspace, including within a larger project.
+ */
+workspace?: (string | null)
+/**
+ * Omit Bot conversations when false.
+ */
+include_bots?: (boolean | null)
 session_id?: (string | null)
 project?: (string | null)
 group?: (string | null)
@@ -1652,6 +1664,14 @@ group?: (string | null)
  * via the `definition` "SearchScope".
  */
 export interface SearchScope1 {
+/**
+ * Match this exact workspace, including within a larger project.
+ */
+workspace?: (string | null)
+/**
+ * Omit Bot conversations when false.
+ */
+include_bots?: (boolean | null)
 session_id?: (string | null)
 project?: (string | null)
 group?: (string | null)
@@ -2105,6 +2125,22 @@ trust: TrustStatusKind
  * The project root the decision is recorded for.
  */
 root: string
+}
+/**
+ * Owner-only default for projects without an explicit decision on this host.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceTrustDefaultParams".
+ */
+export interface WorkspaceTrustDefaultParams {
+set?: (boolean | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkspaceTrustDefaultResult".
+ */
+export interface WorkspaceTrustDefaultResult {
+trust_all: boolean
 }
 /**
  * Parameters for `workspace/create`.

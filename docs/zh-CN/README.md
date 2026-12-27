@@ -144,21 +144,23 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 
 **工作区 Bot** 在选定目录中处理文件，只协调该目录的 Chat，沿用项目的信任设置。在飞书或 Telegram 中发送 `/workspace` 选择目录，再发送 `/bots`，即可看到当前工作区的 Bot 和已授权的全局 Bot。绑定工作区 Bot 时，`/new` 会在同一目录创建普通 Chat。撤销项目信任会同时影响项目下的普通 Chat 和工作区 Bot。
 
-### 单独授权全局 Bot
+### 全局 Bot 共享工作区
+
+同一主机的全局 Bot 共用 `<state_dir>/bots/shared` 下的文件，各自保留独立会话。`praxis trust all on` 对已登记和未来新增的项目生效，包括这个共享目录。`praxis trust all off` 关闭主机默认信任。单项决定优先。仅希望信任共享目录时，按以下步骤操作。
 
 **先确认授权范围。** 信任设置适用于所有获准的远程渠道。全局 Bot 能查看同一 Daemon 上其他项目的会话历史并向其派活。只在这些渠道的用户都可以管理相关项目时授权。列出 Bot 需要 `read`，发送任务还需要 `message`，归档和恢复需要 `control`。
 
-1. 在同一主机上运行 `praxis sessions --all --json`，按名称找到 Bot，确认 `bot_scope` 为 `global`。复制 `workspace` 的完整路径，路径末尾的目录名与会话 ID 分别生成。
+1. 在同一主机上运行 `praxis sessions --all --json`，按名称找到 Bot，确认 `bot_scope` 为 `global`。复制 `workspace` 的完整路径，同一主机新建的全局 Bot 会显示相同的路径。
 2. 将下方示例替换为复制的路径，沿用 Daemon 的配置和状态目录。
 
    ```bash
-   BOT_DIR='/absolute/path/to/state/bots/directory-id'
+   BOT_DIR='/absolute/path/to/state/bots/shared'
    praxis --workspace "$BOT_DIR" trust allow
    praxis --workspace "$BOT_DIR" trust status
    ```
 
 3. 输出为 `trusted` 后，发送 `/bots` 并点 **切换到**。下一条消息会发给该 Bot。点 **关注** 可在切换到别的会话后继续收到进度。
-4. 用 `/sessions` 返回普通会话。需要新建会话或启动外部 Agent 时，先用 `/workspace` 选择项目。全局 Bot 的私有目录不会出现在工作区选择卡里。
+4. 用 `/sessions` 返回普通会话。需要新建会话或启动外部 Agent 时，先用 `/workspace` 选择项目。全局 Bot 的共享目录不会出现在工作区选择卡里。
 
 列表为空时，用 `/bots archived` 检查归档条目，并核对主机、目录信任状态和渠道的 `read` 权限。要撤销访问，在主机上运行 `praxis --workspace "$BOT_DIR" trust deny`。归档不会撤销信任。
 

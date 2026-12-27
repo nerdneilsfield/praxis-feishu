@@ -146,21 +146,23 @@ On the daemon host, run `praxis bots`. Enter `w` for the current registered work
 
 **Workspace Bots** run in the selected directory. They can edit files there and coordinate chats in that exact workspace. They use the project's existing trust settings. In Feishu or Telegram, send `/workspace`, select the directory, then send `/bots`. The picker shows Bots in that workspace and authorized global Bots. While a workspace Bot is selected, `/new` creates a regular chat in its directory. Revoking project trust affects the project's chats and Bots together.
 
-### Authorize a global Bot
+### Shared workspace for global Bots
+
+Global Bots on one daemon share files in `<state_dir>/bots/shared` and keep separate conversations. Run `praxis trust all on` on the host to trust existing and future projects by default, including this shared directory. Use `praxis trust all off` to turn it off. Explicit project decisions take precedence. To trust only the shared directory, follow these steps.
 
 **Check who has access first.** Directory trust applies to all authorized remote channels. A global Bot can read session history and delegate work across projects on the same daemon. Grant access only if those users may manage the affected projects. Listing Bots requires `read`, sending tasks also requires `message`, and archiving or restoring requires `control`.
 
-1. Run `praxis sessions --all --json` on that host. Find the Bot by name, verify that `bot_scope` is `global`, and copy its full `workspace` path. The directory name and session ID are generated separately.
+1. Run `praxis sessions --all --json` on that host. Find the Bot by name, verify that `bot_scope` is `global`, and copy its full `workspace` path. All new global Bots on this host share that path.
 2. Replace the example path below. Use the same configuration and state directory as the daemon.
 
    ```bash
-   BOT_DIR='/absolute/path/to/state/bots/directory-id'
+   BOT_DIR='/absolute/path/to/state/bots/shared'
    praxis --workspace "$BOT_DIR" trust allow
    praxis --workspace "$BOT_DIR" trust status
    ```
 
 3. Once the status reads `trusted`, send `/bots` and select **切换到** next to the Bot. Your next message goes to that Bot. Use **关注** to keep receiving updates after switching sessions.
-4. Use `/sessions` to return to a project chat. Before creating a new chat or launching an external agent, select a project with `/workspace`. The workspace picker excludes private global Bot directories.
+4. Use `/sessions` to return to a project chat. Before creating a new chat or launching an external agent, select a project with `/workspace`. The workspace picker excludes the shared global Bot directory.
 
 If the list is empty, try `/bots archived` and check the host, directory trust and channel's `read` permission. To revoke access, run `praxis --workspace "$BOT_DIR" trust deny` on the host. Archiving a Bot leaves directory trust in place.
 
