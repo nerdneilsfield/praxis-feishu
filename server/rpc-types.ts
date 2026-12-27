@@ -1769,9 +1769,21 @@ origin?: (Origin | null)
 export interface SessionHistoryAroundResult {
 session_id: string
 center_seq: number
+links: HistoryLink[]
 events: SessionEvent[]
 before_truncated: boolean
 after_truncated: boolean
+}
+/**
+ * A direct reference in the same session. Follow `seq` with `session/historyAround`.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "HistoryLink".
+ */
+export interface HistoryLink {
+relation: string
+seq: number
+kind: string
 }
 /**
  * Parameters for `session/blob`.
