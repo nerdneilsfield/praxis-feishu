@@ -2000,7 +2000,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
   const helpCard = (chatId: string, page: HelpPage = "home") => {
     const binding = state.sessions[chatId];
     const pending = [...decisions.values()].filter(d => d.sessionId === binding?.session_id && !d.result).length;
-    return deps.cards.help(page, { binding, pending });
+    const prefix=JSON.stringify([chatId]).slice(0,-1)+",";
+    const drafts=Object.keys(state.botDrafts??{}).filter(key=>key.startsWith(prefix)).length;
+    return deps.cards.help(page, { binding, pending, connected, drafts, watched:state.watched[chatId]?.length??0 });
   };
 
   const work = workbench({rpc:()=>rpc, origin, state, persist, sessions:()=>listSessions(null), start:async(chat,id,turn)=>{
@@ -2703,7 +2705,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         ? { card: { type: "raw", data: deps.cards.navigationError(content) } } : {}),
     });
     try {
-      if (action.action === "open_help") return render(helpCard(incoming.chatId, action.page), "帮助", "info");
+      if (action.action === "open_help") return render(helpCard(incoming.chatId, action.page), "工作台", "info");
       if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live" && action.action !== "select_workspace") {
         return failure(disconnectedMessage(false));
       }
@@ -3807,6 +3809,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (action.action === "open_sessions") {
         return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, 0, undefined, action), action.bots ? "已打开 Bots" : "已打开会话列表");
+      }
+      if (action.action === "open_attention") {
+        return render(attentionCard({items:collectAttentionItems(await listSessions()),currentSessionId:state.sessions[incoming.chatId]?.session_id??null,watchedIds:state.watched[incoming.chatId]??[]}),"已刷新待处理事项");
       }
       if (action.action === "open_overview") {
         return render(await overviewCard(incoming.chatId), "已刷新总览");

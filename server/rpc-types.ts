@@ -2552,6 +2552,27 @@ bytes_base64?: (string | null)
 unchanged?: boolean
 }
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DocumentPreviewParams".
+ */
+export interface DocumentPreviewParams {
+workspace: string
+path: string
+origin?: (Origin | null)
+page: number
+sheet?: (string | null)
+column?: (number | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DocumentPreviewResult".
+ */
+export interface DocumentPreviewResult {
+pages: number
+png?: (string | null)
+content?: unknown
+}
+/**
  * Parameters for `workspace/fileReadChunk`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema

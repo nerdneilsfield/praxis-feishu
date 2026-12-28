@@ -70,10 +70,15 @@ export function workbench(deps: {
       if (refs.size > 512) refs.delete(refs.keys().next().value!);
       return { action: "work_action", ref };
     }
-    const nav = (text: string, page: Page) => button(text, link(page));
+    const nav = (text: string, page: Page) => button(text, link(() => page()));
     const commit = (text: string, run: Submit, type = "primary") => button(text, link(run, true), type);
     const menu = (title: string, elements: FeishuCard[]) =>
-      menuCard("Praxis · " + title, "blue", elements, "tools");
+      menuCard(
+        "Praxis · " + title,
+        "blue",
+        elements,
+        ["search", "memory", "forum", "digest"].includes(action.page) ? "knowledge" : "automation",
+      );
     function form(title: string, fields: Field[], submit: string, run: Submit, extra: FeishuCard[] = []) {
       const heading = title;
       const extended = fields.filter(([, , value]) => (value?.length ?? 0) > 1000);
@@ -136,13 +141,39 @@ export function workbench(deps: {
         md(`${r.duplicate ? "已受理 · " : ""}${r.turn_id ? "已启动 " + r.turn_id : "已排队"} · #${r.seq}`),
       ]);
     }
-    async function taskList(): Promise<FeishuCard> {
+    async function taskList(
+      filter: "active" | "all" | "mine" | "free" | "blocked" = "active",
+    ): Promise<FeishuCard> {
       const { tasks } = await call<TaskListResult>("tasks/list");
+      const open = tasks.filter((t) => !["done", "cancelled"].includes(t.status));
+      const groups = {
+        active: open,
+        all: tasks,
+        mine: open.filter((t) => t.assignee === "owner"),
+        free: open.filter((t) => !t.assignee),
+        blocked: open.filter((t) => t.status === "blocked"),
+      };
+      const names = { active: "未完成", all: "全部", mine: "我的", free: "待认领", blocked: "阻塞" };
       return page(
-        "共享任务",
-        tasks,
-        (t) => [nav(`#${t.id} ${label[t.status]} · ${t.title.slice(0, 32)}`, () => task(t.id))],
-        [nav("新建任务", () => taskForm()), nav("刷新", taskList)],
+        `共享任务 · ${names[filter]} ${groups[filter].length}`,
+        groups[filter],
+        (t) => [
+          nav(
+            `#${t.id} ${label[t.status]} · ${t.title.slice(0, 24)}${t.due_date ? ` · ${t.due_date.slice(5)}` : ""}`,
+            () => task(t.id),
+          ),
+        ],
+        [
+          nav("新建任务", () => taskForm()),
+          nav("筛选任务", async () =>
+            menu(
+              "筛选任务",
+              (Object.keys(names) as (keyof typeof names)[]).map((key) =>
+                nav(`${names[key]} · ${groups[key].length}`, () => taskList(key)),
+              ),
+            ),
+          ),
+        ],
       );
     }
     async function taskForm(t?: SharedTask, parent_id?: number): Promise<FeishuCard> {
@@ -169,7 +200,7 @@ export function workbench(deps: {
           });
           return task(row.id);
         },
-        [nav("任务列表", taskList)],
+        [nav("任务列表", () => taskList())],
       );
     }
     async function task(id: number): Promise<FeishuCard> {
@@ -437,9 +468,16 @@ export function workbench(deps: {
         Object.values(t).join(" ").toLowerCase().includes(filter.toLowerCase()),
       );
       return page(
-        `模板 · ${matches.length}`,
+        `模板 · ${filter || "全部"} · ${matches.length}`,
         matches,
-        (t) => [md(`${t.category} · ${t.summary}`), nav(t.name, () => botForm(t))],
+        (t) => [
+          nav(`${t.name} · ${t.category}`, async () =>
+            read(t.name, `${t.summary}\n\n**首项任务**\n${t.firstTask}\n\n**交付格式**\n${t.output}`, [
+              nav("使用此模板", () => botForm(t)),
+              nav("返回模板库", () => library(filter)),
+            ]),
+          ),
+        ],
         [
           nav("分类与检索", async () =>
             form(
@@ -458,14 +496,24 @@ export function workbench(deps: {
     async function botList(): Promise<FeishuCard> {
       const rows = await bots();
       return page(
-        "Bot 工作台",
+        `Bot 工作台 · ${rows.length} 个`,
         rows,
-        (s) => [nav(`${name(s)} · ${s.bot_scope === "global" ? "全局" : "工作区"}`, () => bot(s.session_id))],
+        (s) => [
+          nav(
+            `${draft(s.session_id) ? "草稿 · " : ""}${name(s)} · ${s.bot_scope === "global" ? "全局" : "工作区"}`,
+            () => bot(s.session_id),
+          ),
+        ],
         [
           nav("模板库", () => library()),
-          nav("最近交付", () => results(rows, false)),
-          nav("异常", () => results(rows, true)),
-          nav("即将运行", () => schedules(rows)),
+          nav("工作动态", async () =>
+            menu("工作动态", [
+              nav("最近交付", () => results(rows, false)),
+              nav("异常", () => results(rows, true)),
+              nav("即将运行", () => schedules(rows)),
+              nav("返回 Bot 工作台", botList),
+            ]),
+          ),
         ],
       );
     }
@@ -477,9 +525,24 @@ export function workbench(deps: {
         sort: "recent",
       });
     }
-    async function botForm(template?: BotTemplateInfo, existing?: SessionSummary): Promise<FeishuCard> {
+    async function botForm(
+      template?: BotTemplateInfo,
+      existing?: SessionSummary,
+      scope?: "global" | "workspace",
+    ): Promise<FeishuCard> {
+      if (!existing && !scope)
+        return menu("新建 Bot · 选择范围", [
+          md("**全局** · 与其他全局 Bot 共用文件目录，保留独立会话。"),
+          nav("全局 Bot", () => botForm(template, undefined, "global")),
+          ...(workspace
+            ? [
+                md(`**工作区** · ${workspace}`),
+                nav("当前工作区", () => botForm(template, undefined, "workspace")),
+              ]
+            : [md("如需绑定项目，先从工作台切换工作区。")]),
+          nav("返回模板库", () => library()),
+        ]);
       const fields: Field[] = [["name", "名称", existing?.name || template?.name]];
-      if (!existing) fields.push(["scope", "范围 global / workspace", workspace ? "workspace" : "global"]);
       fields.push(["role", "长期职责", existing?.bot_instructions ?? template?.instructions]);
       return form(
         existing ? "编辑 Bot" : "新建 Bot",
@@ -491,9 +554,6 @@ export function workbench(deps: {
             await call("bot/update", { ...info, session_id: existing.session_id });
             return bot(existing.session_id);
           }
-          const scope = required(v, "scope");
-          if (!["global", "workspace"].includes(scope) || (scope === "workspace" && !workspace))
-            throw Error("请先选择已信任工作区，或使用 global");
           const created = await call<SessionCreateResult>("bot/create", {
             ...info,
             workspace: scope === "workspace" ? workspace : undefined,
@@ -501,7 +561,12 @@ export function workbench(deps: {
           });
           return compose(created.session_id, template);
         },
-        [md("全局 Bot 使用主机已授权的 bots/shared 目录。工作区 Bot 使用当前工作区。")],
+        existing
+          ? [nav("返回 Bot", () => bot(existing.session_id))]
+          : [
+              md(`范围 · ${scope === "global" ? "全局" : workspace}`),
+              nav("更改范围", () => botForm(template)),
+            ],
       );
     }
     const draftKey = (id: string) => JSON.stringify([chat, id]);
@@ -543,75 +608,130 @@ export function workbench(deps: {
     }
     async function compose(id: string, template?: BotTemplateInfo, plan?: ScheduleInfo): Promise<FeishuCard> {
       const base = draft(id);
-      const fields: Field[] = [
-        [
-          "when",
-          "执行方式 · draft / now / every 2h / cron 0 9 * * 1-5 / at ISO时间",
-          plan ? `${plan.kind} ${plan.spec}` : "draft",
-        ],
-      ];
-      if (!plan)
-        fields.push(["sources", "参考 Chat ID，多个用逗号隔开"], ["output", "交付要求", template?.output]);
-      fields.push(["body", "任务指令", plan?.prompt ?? template?.firstTask ?? base]);
-      return form(
-        plan ? "修改计划" : "配置任务",
-        fields,
-        "提交任务",
-        async (v, key) => {
-          const when = required(v, "when"),
-            body = required(v, "body"),
-            output = field(v, "output");
-          const sources = split(field(v, "sources"));
-          if (sources.length) {
-            const chats = await deps.sessions();
-            for (const source of sources)
-              if (!chats.some((s) => s.session_id === source && !s.bot_scope))
-                throw Error(`不可用的 Chat ID ${source}`);
-          }
-          const prompt = [
-            body,
-            output && `交付要求\n${output}`,
-            sources.length
-              ? `查阅对话时只使用这些会话 ID，引用对应的事件序号。\n${JSON.stringify(sources)}`
-              : "",
-          ]
-            .filter(Boolean)
-            .join("\n\n");
-          if (!plan && draft(id) !== base) throw Error("草稿已更新，请重新打开");
-          if (!plan && when === "draft") {
-            await saveDraft(id, prompt);
-            return menu("已保存草稿", [nav("继续编辑", () => compose(id)), nav("返回 Bot", () => bot(id))]);
-          }
-          if (!plan && when === "now") {
-            const receipt = await queue(id, prompt, key);
-            if (base) await saveDraft(id, "");
-            return receipt;
-          }
-          const parts = /^(at|cron|every)\s+(.+)$/.exec(when);
-          if (!parts) throw Error("请输入 every 2h、cron 0 9 * * 1-5 或 at 时间");
-          const [, kind, spec] = parts;
-          const cadence = plan?.kind === kind && plan?.spec === spec ? {} : { kind, spec };
-          const saved = await call<ScheduleInfo>(plan ? "schedule/update" : "schedule/add", {
-            ...(plan ? { id: plan.id, version: plan.version } : { session_id: id }),
-            ...cadence,
-            prompt,
-            client_msg_id: key,
-          });
-          if (!plan && base) await saveDraft(id, "");
-          return menu("计划已保存", [md(`下次运行 ${stamp(saved.next_at)}`), nav("查看 Bot", () => bot(id))]);
-        },
-        [
-          nav("查找参考 Chat", async () =>
-            page(
-              "复制参考 ID，返回后填写",
-              (await deps.sessions()).filter((s) => !s.bot_scope),
-              (s) => [md(`${name(s)} · \`${s.session_id}\``)],
-              [nav("返回配置", () => compose(id, template, plan))],
-            ),
-          ),
+      const sources: string[] = [];
+      const sourceNames = new Map<string, string>();
+      const choose = async (): Promise<FeishuCard> => {
+        const chats = (await deps.sessions()).filter((s) => !s.bot_scope);
+        const redraw = async (index: number): Promise<FeishuCard> =>
+          page(
+            `参考对话 · 已选 ${sources.length}`,
+            chats,
+            (s) => [
+              nav(
+                `${sources.includes(s.session_id) ? "✓ " : ""}${name(s).slice(0, 22)} · ${s.session_id.slice(0, 6)}`,
+                async () => {
+                  const i = sources.indexOf(s.session_id);
+                  if (i < 0) {
+                    sources.push(s.session_id);
+                    sourceNames.set(s.session_id, name(s));
+                  } else sources.splice(i, 1);
+                  return redraw(Math.floor(chats.indexOf(s) / 5) * 5);
+                },
+              ),
+            ],
+            [nav("完成选择", options)],
+            index,
+          );
+        return redraw(0);
+      };
+      const options = async (): Promise<FeishuCard> =>
+        menu(plan ? "修改计划 · 选择执行方式" : "任务 · 选择执行方式", [
+          ...(plan
+            ? [nav("保留原时间", () => configure(`${plan.kind} ${plan.spec}`, "更新计划"))]
+            : [
+                md(
+                  sources.length
+                    ? `参考对话 · ${sources.map((s) => sourceNames.get(s)).join("、")}`
+                    : "可先选择参考对话。留空时由任务说明决定资料范围。",
+                ),
+                nav("选择参考对话", choose),
+                nav("存为草稿", () => configure("draft", "保存草稿")),
+                nav("立即执行", () => configure("now", "派发执行")),
+              ]),
+          md("**定时运行** · 使用主机当地时间，下一步可以调整时刻。"),
+          nav("每天", () => configure("daily", "保存每日计划")),
+          nav("工作日", () => configure("weekdays", "保存工作日计划")),
+          nav("每周", () => configure("weekly", "保存每周计划")),
+          nav("固定间隔", () => configure("interval", "保存间隔计划")),
+          nav("指定时间", () => configure("once", "保存一次性计划")),
+          nav("自定义规则", () => configure("custom", "保存计划")),
           nav("返回 Bot", () => bot(id)),
-        ],
-      );
+        ]);
+      const configure = async (mode: string, label: string): Promise<FeishuCard> => {
+        const fields: Field[] = [];
+        if (mode === "weekly") fields.push(["day", "星期几 · 1 至 7", "5"]);
+        if (["daily", "weekdays", "weekly"].includes(mode))
+          fields.push(["time", "主机当地时间 HH:mm", "18:00"]);
+        if (mode === "interval") fields.push(["interval", "运行间隔，例如 2h 或 30m", "2h"]);
+        if (mode === "once") fields.push(["at", "执行时间，含时区，例如 2030-01-01T09:00:00+08:00"]);
+        if (mode === "custom")
+          fields.push(["when", "规则 · every / cron / at", plan ? `${plan.kind} ${plan.spec}` : "every 2h"]);
+        if (!plan) fields.push(["output", "交付要求（可选）", template?.output]);
+        fields.push(["body", "任务指令", plan?.prompt ?? template?.firstTask ?? base]);
+        return form(
+          label,
+          fields,
+          label,
+          async (v, key) => {
+            let when = mode;
+            if (mode === "custom") when = required(v, "when");
+            if (mode === "once") when = "at " + required(v, "at");
+            if (mode === "interval") when = "every " + required(v, "interval");
+            if (["daily", "weekdays", "weekly"].includes(mode)) {
+              const clock = required(v, "time");
+              if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(clock)) throw Error("请输入 24 小时时间，例如 18:30");
+              const [hour, minute] = clock.split(":").map(Number);
+              const day = mode === "weekly" ? required(v, "day") : "";
+              if (mode === "weekly" && !/^[1-7]$/.test(day)) throw Error("星期几请输入 1 至 7");
+              when = `cron ${minute} ${hour} * * ${day ? Number(day) % 7 : mode === "daily" ? "*" : "1-5"}`;
+            }
+            const body = required(v, "body"),
+              output = field(v, "output");
+            if (sources.length) {
+              const chats = await deps.sessions();
+              for (const source of sources)
+                if (!chats.some((s) => s.session_id === source && !s.bot_scope))
+                  throw Error(`不可用的 Chat ID ${source}`);
+            }
+            const prompt = [
+              body,
+              output && `交付要求\n${output}`,
+              sources.length
+                ? `查阅对话时只使用这些会话 ID，引用对应的事件序号。\n${JSON.stringify(sources)}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+            if (!plan && draft(id) !== base) throw Error("草稿已更新，请重新打开");
+            if (!plan && when === "draft") {
+              await saveDraft(id, prompt);
+              return menu("已保存草稿", [nav("继续编辑", () => compose(id)), nav("返回 Bot", () => bot(id))]);
+            }
+            if (!plan && when === "now") {
+              const receipt = await queue(id, prompt, key);
+              if (base) await saveDraft(id, "");
+              return receipt;
+            }
+            const parts = /^(at|cron|every)\s+(.+)$/.exec(when);
+            if (!parts) throw Error("请输入 every 2h、cron 0 9 * * 1-5 或 at 时间");
+            const [, kind, spec] = parts;
+            const cadence = plan?.kind === kind && plan?.spec === spec ? {} : { kind, spec };
+            const saved = await call<ScheduleInfo>(plan ? "schedule/update" : "schedule/add", {
+              ...(plan ? { id: plan.id, version: plan.version } : { session_id: id }),
+              ...cadence,
+              prompt,
+              client_msg_id: key,
+            });
+            if (!plan && base) await saveDraft(id, "");
+            return menu("计划已保存", [
+              md(`下次运行 ${stamp(saved.next_at)}`),
+              nav("查看 Bot", () => bot(id)),
+            ]);
+          },
+          [nav("更改执行方式", options), nav("返回 Bot", () => bot(id))],
+        );
+      };
+      return options();
     }
     async function schedules(rows: SessionSummary[], session_id?: string): Promise<FeishuCard> {
       const ids = new Map(rows.map((s) => [s.session_id, name(s)]));
@@ -638,7 +758,9 @@ export function workbench(deps: {
             ]),
           ),
         ],
-        session_id ? [nav("添加计划", () => compose(session_id))] : [],
+        session_id
+          ? [nav("添加计划", () => compose(session_id)), nav("返回 Bot", () => bot(session_id))]
+          : [nav("Bot 工作台", botList)],
       );
     }
     async function runs(session_id: string, schedule_id?: string, before?: number): Promise<FeishuCard> {

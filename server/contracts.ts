@@ -193,7 +193,7 @@ export interface CardBuilders {
     sessionId: string;
     permissions: SessionPermissions;
   }): FeishuCard;
-  help(page?: HelpPage, context?: { binding?: ChatBinding; pending: number }): FeishuCard;
+  help(page?: HelpPage, context?: { binding?: ChatBinding; pending: number; connected?: boolean; drafts?: number; watched?: number }): FeishuCard;
   navigationError(message: string): FeishuCard;
   status(input: DaemonStatusResult, show?: SessionShow): FeishuCard;
   /** 模型 / 模式 / effort / 权限 / 排队行为 的选择卡：每个选项一个按钮，当前项为主按钮。 */
@@ -298,7 +298,7 @@ export interface DecisionQuestion {
   multi: boolean;
 }
 
-export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools";
+export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools" | "automation" | "knowledge";
 
 export type CardAction =
   | { action: "open_work"; page: "tasks" | "bots" | "templates" | "search" | "memory" | "digest" | "forum"; sessionId?: string; seq?: number }
@@ -345,6 +345,7 @@ export type CardAction =
   | { action: "new_session"; workspace: string }
   | { action: "sessions_page"; page: number; workspace?: string; includeArchived?: boolean; bots?: boolean }
   | { action: "open_sessions"; workspace?: string; includeArchived?: boolean; bots?: boolean }
+  | { action: "open_attention" }
   | { action: "open_overview" }
   | { action: "open_status"; sessionId?: string }
   | { action: "open_history"; sessionId?: string; beforeSeq?: number }

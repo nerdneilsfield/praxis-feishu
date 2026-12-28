@@ -64,8 +64,9 @@ function sessionBadge(session: SessionSummary): string {
 }
 
 export function menuCard(title: string, template: string, elements: FeishuCard[], category?: HelpPage): FeishuCard {
-  if (category) elements.push(button("返回分类", { action: "open_help", page: category }));
-  elements.push(button("返回帮助", { action: "open_help", page: "home" }));
+  const sections:Record<HelpPage,string>={home:"工作台",sessions:"会话",turns:"消息与文件",settings:"设置",tools:"运行状态",automation:"任务与 Bot",knowledge:"搜索与记忆"};
+  if (category) elements.push(button(`返回${sections[category]}`, {action:"open_help",page:category}));
+  elements.push(button("返回帮助首页", {action:"open_help",page:"home"}));
   return card(title, template, elements);
 }
 
@@ -942,7 +943,7 @@ export function createCardBuilders(): CardBuilders {
       elements.push(md(`筛选：**${filterLabel}**${archiveFlag} · 第 ${input.page + 1}/${input.pages} 页`));
       if (input.sessions.length === 0) {
         elements.push(md(input.bots
-          ? "没有可见的 Bot。用 `/workspace` 选择工作区，或在主机上创建全局 Bot 并信任它的目录。"
+          ? "还没有可用的 Bot。点「新建 Bot」选择模板，再设置职责和第一项任务。"
           : "（当前没有符合条件的会话，可直接新建一个会话）"));
       } else {
         for (const session of input.sessions) {
@@ -1319,15 +1320,20 @@ export function createCardBuilders(): CardBuilders {
     help(page = "home", context) {
       const sessionId = context?.binding?.session_id ?? undefined;
       const workspace = context?.binding?.workspace;
+      const pending=context?.pending??0;
+      const help=(label:string,page:HelpPage)=>button(label,{action:"open_help",page});
+      const work=(label:string,page:string)=>button(label,{action:"open_work",page});
       const summary = {
         tag: "div",
-        text: plain(`会话 ${sessionId?.slice(0, 8) ?? "未选择"} · 待决定 ${context?.pending ?? 0}\n工作区 ${workspace ?? "未选择"}`),
+        text: plain(`${context?.connected===false?"离线 · ":""}${context?.binding?.is_bot?"Bot · ":""}会话 ${sessionId?.slice(0,8)??"未选择"} · 待决定 ${pending}\n${workspace?workspaceName(workspace):"未选择工作区"} · 关注 ${context?.watched??0} · Bot 草稿 ${context?.drafts??0}`),
       };
       const taskLinks = sessionId ? [
         button("持久任务", { action: "open_jobs", sessionId, page: 0 }),
         button("产物清单", { action: "open_artifacts", sessionId, page: 0 }),
       ] : [];
       const groups = {
+        automation:["任务与 Bot","`/tasks` 创建、认领、分配和跟进共享任务。`/bots` 切换、关注或创建 Bot。管理计划请先打开目标 Bot。"],
+        knowledge:["搜索与记忆","`/history` 查历史 · `/search 关键词` 查网页 · `/file 路径` 查文件 · `/forum` 读讨论 · `/refine` 提炼记忆"],
         sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions [archived]` 切换会话 · `/bots [archived]` 选择 Bot\n`/new [--worktree]` 新建（支持 `--worktree` / `-w` 隔离工作树） · `/agent [profile]` 启动外部 ACP Agent\n`/advisor [问题]` 基于当前交接创建只读 Advisor · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/archive` 归档当前会话 · `/unarchive [id]` 取消归档 · `/watch` 关注进度 · `/unwatch [id]` 取消关注"],
         turns: ["消息与回合", "`/btw <问题>` 旁路提问（运行中可用） · `/verify [重点]` 只读核验上轮回复\n`/file 路径[:行]` 查看与引用文件 · `/handoff [--file 路径] [说明]` 生成跨 Agent 交接总结 · `/handoff show <ID>` 查看交接 · `/sources` 会话搜索来源 · `/search 关键词` 网页搜索 · `/fetch URL` 网页读取 · `/scrape URL` 正文抓取 · `/map URL` 站点链接发现 · `/crawl URL|job_id` 爬取或查状态\n`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
@@ -1336,6 +1342,16 @@ export function createCardBuilders(): CardBuilders {
       if (page !== "home") {
         const [title, description] = groups[page];
         const actions = {
+          automation:()=>[
+            md("**分配和跟进** · 分配只设负责人，派发才开始执行。"),
+            work("共享任务","tasks"),work("Bot 工作台","bots"),
+            md("**创建自动化** · 从现有职责开始，也可以空白创建。"),
+            work("模板库","templates"),
+          ],
+          knowledge:()=>[
+            work("跨会话检索","search"),work("记忆库","memory"),
+            md("查原始证据可从搜索结果打开事件，再沿关联记录回到命令或输出。"),
+          ],
           sessions: () => [
             button("Bots", { action: "open_sessions", bots: true }),
             button("全部会话", { action: "open_sessions" }),
@@ -1355,28 +1371,25 @@ export function createCardBuilders(): CardBuilders {
             button("推理强度", { action: "open_control", kind: "effort", sessionId }),
           ],
           tools: () => [
-            button("共享任务",{action:"open_work",page:"tasks"}),button("Bot 工作台",{action:"open_work",page:"bots"}),
-            button("跨会话检索",{action:"open_work",page:"search"}),button("记忆",{action:"open_work",page:"memory"}),
+            button("待处理事项",{action:"open_attention"}),
             button("总览", { action: "open_overview" }),
-            button("当前状态", { action: "open_status", sessionId }),
+            ...(sessionId?[button("当前状态", { action: "open_status", sessionId })]:[]),
           ],
         };
-        return menuCard("praxis · " + title, "grey", [summary, md(description), ...actions[page]()]);
+        const reference={tag:"collapsible_panel",expanded:false,header:{title:plain("查看命令说明")},elements:[md(description)]};
+        return menuCard("Praxis · "+title,"blue",[summary,...actions[page](),reference]);
       }
-      return card("praxis · 帮助", "grey", [
-        summary,
-        md("直接发文字或图片开始回合，忙时默认排队。用 `//` 原样发送斜杠命令。"),
-        button("全部会话", { action: "open_sessions" }, "primary"),
-        button("工作区", { action: "open_workspace" }),
-        button("总览", { action: "open_overview" }),
-        button("当前状态", { action: "open_status", sessionId }),
-        button("回复目录", { action: "open_outline", sessionId }),
-        button("历史记录", { action: "open_history", sessionId }),
-        button("待交付队列", { action: "open_queue", sessionId }),
-        ...taskLinks,
-        button("共享任务",{action:"open_work",page:"tasks"}),button("Bot 工作台",{action:"open_work",page:"bots"}),
-        md("**命令说明**"),
-        ...Object.entries(groups).map(([page, [label]]) => button(label, { action: "open_help", page })),
+      const tasks = pending ? [button(`处理 ${pending} 项审批或提问`, {action:"open_attention"},"primary")] : [];
+      const quick = sessionId ? [button("当前状态",{action:"open_status",sessionId}),button("切换会话",{action:"open_sessions"})] :
+        [button("选择工作区",{action:"open_workspace"},"primary"),button("继续已有会话",{action:"open_sessions"})];
+      return card("Praxis · 工作台",pending?"orange":"blue",[
+        summary, ...tasks,
+        md(sessionId?"直接发文字或图片继续当前对话。忙时按已选方式交付。":"先选工作区或已有会话，也可以直接发送任务。"),
+        ...quick,
+        md("**工作区与协作**"),help("会话与工作区","sessions"),help("任务与 Bot","automation"),
+        help("消息与文件","turns"),help("搜索与记忆","knowledge"),
+        md("**运行与设置**"),help("运行状态","tools"),help("模型与权限","settings"),
+        md("各分类底部可展开命令说明。输入 `//` 可原样发送以斜杠开头的内容。"),
       ]);
     },
   };

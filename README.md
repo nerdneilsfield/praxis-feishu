@@ -140,11 +140,14 @@ Telegram-native UX features:
 
 ## Shared tasks and knowledge
 
+Open `/help` for the workspace home. The current binding and pending decisions appear first. Choose a section to see related controls and expand its command reference when needed.
+
 These controls require a daemon with `tasks/list`, `tasks/change` and `bot/templates` in `praxis daemon schema`. RPC v2 alone does not imply those methods exist.
 
 - Open `/tasks` to create tasks and subtasks, claim work as the owner, assign a Bot or Chat, set dates, and record completion. **派发执行** sends a separate queue message to the assignee. Use Web for the Kanban board and Gantt view.
-- From `/bots`, choose **新建 Bot** to search 24 templates, or **任务与计划** to edit responsibilities, review deliveries and failures, and manage schedules. Use `draft`, `now`, `every 2h`, `cron 0 9 * * 1-5` or `at 2030-01-02T09:00:00Z`. Cron uses the daemon clock. Handing off a result appends it to a per-chat Bot draft without changing the active chat.
-- Open `/history` and choose **跨会话检索**. Try `kind:output contains:timeout since:7d`, then open a hit and follow its related events. `/search` still searches the web. The **记忆** card under `/help` → **状态与维护** supports lookup, editing, deletion and source inspection. End-of-turn suggestions open a preview or forum draft.
+- Under **任务与 Bot → 模板库**, preview one of 26 templates, choose a scope and select reference chats. Choose a draft, an immediate run, or a scheduled run. The weekday and weekly options use the daemon clock. **自定义规则** accepts advanced schedules.
+- Open **Bot 工作台** to manage existing Bots and resume drafts. **工作动态** shows results, failures and upcoming runs. Handing off a result appends it to a per-chat Bot draft without changing the active chat.
+- Open `/history` and choose **跨会话检索**. Try `kind:output contains:timeout since:7d`, then open a hit and follow its related events. `/search` still searches the web. The **记忆库** card under `/help` → **搜索与记忆** supports lookup, editing, deletion and source inspection. End-of-turn suggestions open a preview or forum draft.
 
 In Telegram, reply to the form message with one field per line. Use `-` to keep a default. The final field accepts multiple lines. After a restart, reopen cards from the menu. Drafts survive in the Bridge state file.
 
