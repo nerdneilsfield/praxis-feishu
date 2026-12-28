@@ -9,8 +9,9 @@ import {
   createTelegramProxyFetch,
   formatTelegramChatKey,
   parseTelegramChatKey,
+  parseFormReply,
 } from "../server/telegram-channel.js";
-import { defaultTelegramStateFile, readTelegramConfig, startTelegramBridge, telegramCliUsage } from "../telegram.server.js";
+import { defaultTelegramStateFile, parseTelegramCliArgs, readTelegramConfig, startTelegramBridge, telegramCliUsage } from "../telegram.server.js";
 
 const OWNER_ID = "10001";
 const OTHER_ID = "20002";
@@ -173,6 +174,27 @@ afterEach(() => {
 });
 
 describe("telegram config & security validation", () => {
+  test("work forms keep defaults, allow clearing and support sparse multi-line changes", () => {
+    const form={formName:"work",action:{action:"work_action" as const,ref:"k"},sessionId:"",fields:[{name:"body",label:"原文",kind:"text" as const,defaultValue:"original"}]};
+    expect(parseFormReply(form,"-")).toEqual({body:"original"});
+    expect(parseFormReply(form,"默认")).toEqual({body:"original"});
+    form.fields.push({...form.fields[0]!,name:"comment"});
+    expect(parseFormReply(form,"#2=/tmp/data\nmore")).toEqual({body:"original",comment:"/tmp/data\nmore"});
+    expect(parseFormReply(form,"~\n-")).toEqual({body:"",comment:"original"});
+    expect(parseFormReply(form,"1=1\n10=20")).toEqual({body:"1=1",comment:"10=20"});
+    expect(parseFormReply(form,"#2=原文\n1=A\n10=20")).toEqual({body:"original",comment:"原文\n1=A\n10=20"});
+    expect(()=>parseFormReply(form,"#5=bad")).toThrow();
+  });
+
+  test("custom Telegram root preserves proxy prefixes and is shared by Bot calls", () => {
+    const {apiBase}=parseTelegramCliArgs(["--api-base","https://example.com/tg/"]);
+    const {bot}=makeBotWithSpy();
+    let root:string|undefined;
+    createTelegramChannel({...baseConfig(),apiBase},{createBot:(_,opts)=>{root=opts.client?.apiRoot;return bot}});
+    expect(root).toBe("https://example.com/tg");
+    expect(()=>createTelegramChannel({...baseConfig(),apiBase:"https://example.com/?secret=x"},{bot})).toThrow(/api-base/);
+  });
+
   test("readTelegramConfig validates required env, numeric IDs, apiBase, proxy fallback, and stateFile", () => {
     for (const k of [
       "PRAXIS_TELEGRAM_BOT_TOKEN",
@@ -206,6 +228,27 @@ describe("telegram config & security validation", () => {
     expect(cfg.topicsChatId).toBe(TOPICS_CHAT_ID);
     expect(cfg.stateFile).toBe(defaultTelegramStateFile());
     expect(telegramCliUsage()).toContain("PRAXIS_TELEGRAM_TOPICS_CHAT_ID");
+  });
+
+  test("optional workbench link preserves action buttons when Telegram rejects it", async () => {
+    const webUrl = "https://desk.example.org/praxis/#/bots";
+    const {bot,calls}=makeBotWithSpy({onCall(method,payload){
+      if(["sendMessage","editMessageText"].includes(method)&&JSON.stringify(payload.reply_markup).includes(webUrl)){
+        throw new Error("Bad Request: BUTTON_URL_INVALID");
+      }
+    }});
+    const channel=createTelegramChannel(baseConfig({webUrl}),{bot,startPolling:false});
+    await channel.start(makeSession());
+    const cards=createCardBuilders();
+    const msg=await channel.port.sendCard(OWNER_ID,cards.help("home",{pending:0}));
+    await channel.port.updateCard(msg,cards.help("sessions",{pending:0}));
+    for(const method of ["sendMessage","editMessageText"]){
+      const attempts=calls.filter(c=>c.method===method).map(c=>JSON.stringify(c.payload.reply_markup));
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]).toContain(webUrl);
+      expect(attempts[1]).not.toContain(webUrl);
+      expect(attempts[1]).toContain("callback_data");
+    }
   });
 
   test("rejects non-owner, bot senders, non-private groups, and unauthorized callbacks", async () => {
@@ -472,10 +515,13 @@ describe("telegram native UX, callbacks, images, and redaction", () => {
       },
     });
     const session = makeSession();
-    const channel = createTelegramChannel(baseConfig(), {
+    const channel = createTelegramChannel(baseConfig({apiBase:"https://example.org/tg/"}), {
       bot,
       startPolling: false,
-      downloadFile: async () => Buffer.from("fake-png-bytes"),
+      downloadFile: async (url) => {
+        expect(url).toBe(`https://example.org/tg/file/bot${BOT_TOKEN}/photos/pic.png`);
+        return Buffer.from("fake-png-bytes");
+      },
     });
     await channel.start(session);
 

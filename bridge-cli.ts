@@ -14,7 +14,7 @@ export function bridgeCliUsage(): string {
     "",
     "Usage:",
     "  praxis-bridge feishu   [--env-file <path>] [--help] [--version]",
-    "  praxis-bridge telegram [--env-file <path>] [--help] [--version]",
+    "  praxis-bridge telegram [--env-file <path>] [--api-base <url>] [--web-url <url>] [--help] [--version]",
     "  praxis-feishu          [--env-file <path>] [--help] [--version]",
     "  praxis-telegram        [--env-file <path>] [--help] [--version]",
     "",

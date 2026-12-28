@@ -391,6 +391,7 @@ export interface TelegramBridgeConfig {
   ownerUserId: string;
   topicsChatId?: string;
   apiBase?: string;
+  webUrl?: string;
   proxyUrl?: string;
   socketPath?: string;
   remote?: string;

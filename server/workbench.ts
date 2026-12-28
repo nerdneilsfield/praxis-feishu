@@ -40,6 +40,15 @@ const stamp = (ms: number) => new Date(ms).toLocaleString("zh-CN", { hour12: fal
 const split = (text: string) => text.split(/[\s,，]+/).filter(Boolean);
 const label = { pending: "待办", in_progress: "进行中", done: "完成", blocked: "阻塞", cancelled: "已取消" };
 
+export class WorkFormError extends Error {
+  constructor(
+    message: string,
+    readonly card: FeishuCard,
+  ) {
+    super(message);
+  }
+}
+
 export function workbench(deps: {
   rpc: () => RpcClient;
   origin: Origin;
@@ -54,9 +63,14 @@ export function workbench(deps: {
   async function invoke(chat: string, ref: string, input: Input = {}) {
     const entry = refs.get(ref);
     if (!entry || entry.chat !== chat) throw Error("此操作已结束或卡片已过期，请从 /help 重新打开");
-    const card = await entry.run(input, `work:${ref}`);
-    if (entry.write) refs.delete(ref);
-    return card;
+    try {
+      const card = await entry.run(input, `work:${ref}`);
+      if (entry.write) refs.delete(ref);
+      return card;
+    } catch (error) {
+      if (error instanceof WorkFormError) refs.delete(ref);
+      throw error;
+    }
   }
   async function open(chat: string, action: Open) {
     const binding = deps.state.sessions[chat];
@@ -67,10 +81,14 @@ export function workbench(deps: {
     function link(run: Submit, write = false) {
       const ref = randomUUID();
       refs.set(ref, { chat, run, write });
-      if (refs.size > 512) refs.delete(refs.keys().next().value!);
+      if (refs.size > 2000) refs.delete(refs.keys().next().value!);
       return { action: "work_action", ref };
     }
-    const nav = (text: string, page: Page) => button(text, link(() => page()));
+    const nav = (text: string, page: Page) =>
+      button(
+        text,
+        link(() => page()),
+      );
     const commit = (text: string, run: Submit, type = "primary") => button(text, link(run, true), type);
     const menu = (title: string, elements: FeishuCard[]) =>
       menuCard(
@@ -80,14 +98,15 @@ export function workbench(deps: {
         ["search", "memory", "forum", "digest"].includes(action.page) ? "knowledge" : "automation",
       );
     function form(title: string, fields: Field[], submit: string, run: Submit, extra: FeishuCard[] = []) {
+      const navigation = [...extra];
       const heading = title;
       const extended = fields.filter(([, , value]) => (value?.length ?? 0) > 1000);
       const elements: FeishuCard[] = fields.flatMap(([key, title, value]) => {
         const long = (value?.length ?? 0) > 1000;
         if (long)
-          extra.push(
+          navigation.push(
             nav("查看原文 · " + title, async () =>
-              read(title, value!, [nav("返回编辑", async () => form(heading, fields, submit, run))]),
+              read(title, value!, [nav("返回编辑", async () => form(heading, fields, submit, run, extra))]),
             ),
           );
         return [
@@ -104,13 +123,27 @@ export function workbench(deps: {
           },
         ];
       });
-      const submitFields: Submit = (input, key) => {
+      const submitFields: Submit = async (input, key) => {
         const values = { ...input };
-        for (const [name, , value] of extended) if (!field(input, name)) values[name] = value;
-        return run(values, key);
+        for (const [name, , value] of extended)
+          if (input[name] === undefined || (deps.origin.channel !== "telegram" && !field(input, name)))
+            values[name] = value;
+        try {
+          return await run(values, key);
+        } catch (error) {
+          if (deps.origin.channel === "telegram") throw error;
+          const retryFields: Field[] = fields.map(([name, label, value]) => [
+            name,
+            label,
+            typeof values[name] === "string" ? String(values[name]) : value,
+          ]);
+          // Refresh the SDK click revision while retaining the operation receipt on retries.
+          const retry = form(heading, retryFields, submit, (next) => run(next, key), extra);
+          throw new WorkFormError(error instanceof Error ? error.message : "处理失败", retry);
+        }
       };
       elements.push({ ...commit(submit, submitFields), name: "submit", form_action_type: "submit" });
-      return menu(title, [{ tag: "form", name: "work", elements }, ...extra]);
+      return menu(title, [{ tag: "form", name: "work", elements }, ...navigation]);
     }
     function page<T>(
       title: string,

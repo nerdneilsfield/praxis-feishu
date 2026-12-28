@@ -154,6 +154,23 @@ async function waitFor(pred: () => boolean): Promise<void> {
 }
 
 describe("session", () => {
+  test("Feishu form correction changes click identity, keeps input and submits the corrected form",async()=>{
+    const row={id:5,title:"校对",notes:"保留这段文字",status:"pending",version:1};
+    const {session,rpc}=await setup({"tasks/list":()=>({tasks:[row]}),"tasks/change":()=>row});
+    const click=(action:CardAction,formValue?:Record<string,unknown>)=>session.handleCardAction({messageId:"om_work",chatId:"oc",action,formValue});
+    const menu=await click({action:"open_work",page:"tasks"});
+    const form=await click(actions(menu.card)[1]!);
+    const submit=actions(form.card)[0]!;
+    const bad=await click(submit,{title:"",notes:row.notes});
+    expect(bad.toast.type).toBe("error");
+    expect(JSON.stringify(bad.card)).toContain(row.notes);
+    const corrected=actions(bad.card)[0]!;
+    expect(JSON.stringify(corrected).slice(0,128)).not.toBe(JSON.stringify(submit).slice(0,128));
+    const ok=await click(corrected,{title:row.title,notes:row.notes});
+    expect(ok.toast.type).not.toBe("error");
+    expect(rpc.calls.filter(c=>c.method==="tasks/change")).toHaveLength(1);
+  });
+
   test("help opens settings, returns home and reopens settings on the same message", async () => {
     const { session, feishu } = await setup();
     const click = (page: "settings" | "home") => session.handleCardAction({

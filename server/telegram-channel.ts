@@ -425,6 +425,31 @@ export function parseFormReply(spec: TelegramFormSpec, rawText: string): Record<
     return {};
   }
   const formValue: Record<string, unknown> = {};
+  if (spec.action.action === "work_action") {
+    const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+    // A numbered reply changes only those fields. The final field can span lines.
+    const numbered = spec.fields.length > 1 && /^#\d+[=＝]/.test(lines[0] ?? "");
+    const edits = new Map<number,string>();
+    if (numbered) {
+      let current = 0;
+      for (const line of lines) {
+        const match = /^#(\d+)[=＝](.*)$/.exec(line);
+        if (match) {
+          current = Number(match[1]);
+          if(current<1||current>spec.fields.length||edits.has(current)) throw new Error(`请使用 1 到 ${spec.fields.length} 的字段编号，每项只填一次。`);
+          edits.set(current,match[2]!);
+        } else edits.set(current, `${edits.get(current)}\n${line}`);
+      }
+    }
+    spec.fields.forEach((field,i)=>{
+      const raw = numbered ? edits.get(i+1) : i===spec.fields.length-1 ? lines.slice(i).join("\n") : lines[i];
+      const value=raw?.trim();
+      if (value==="~") formValue[field.name]="";
+      else if (value && value!=="-" && value!=="默认") formValue[field.name]=value;
+      else if (field.defaultValue!==undefined) formValue[field.name]=field.defaultValue;
+    });
+    return formValue;
+  }
   if (spec.fields.length === 1) {
     const field = spec.fields[0]!;
     if (field.kind === "select") {
@@ -457,7 +482,7 @@ export function parseFormReply(spec: TelegramFormSpec, rawText: string): Record<
 
   const lines = rawText.replace(/\r\n/g, "\n").split("\n");
   spec.fields.forEach((field, idx) => {
-    const rawLine = (spec.action.action === "work_action" && idx === spec.fields.length-1 ? lines.slice(idx).join("\n") : lines[idx] ?? "").trim();
+    const rawLine = (lines[idx] ?? "").trim();
     const line = rawLine === "-" || rawLine === "默认" ? "" : rawLine;
     if (!line) {
       if (field.defaultValue !== undefined) {
@@ -536,7 +561,15 @@ export function createTelegramChannel(
     throw new Error("praxis-telegram: topicsChatId must be a numeric Telegram chat ID");
   }
 
-  const apiRoot = (config.apiBase?.trim() || DEFAULT_API_BASE).replace(/\/+$/, "");
+  const root = URL.parse(config.apiBase?.trim() || DEFAULT_API_BASE);
+  if (!root || !["http:", "https:"].includes(root.protocol) || root.search || root.hash || root.username || root.password) {
+    throw new Error("--api-base / PRAXIS_TELEGRAM_API_BASE must be an HTTP(S) Bot API root without credentials, query or fragment");
+  }
+  const apiRoot = root.href.replace(/\/+$/, "");
+  const web = config.webUrl ? URL.parse(config.webUrl) : null;
+  if (config.webUrl && (!web || !["https:", "http:"].includes(web.protocol) || web.username || web.password)) {
+    throw new Error("--web-url / PRAXIS_TELEGRAM_WEB_URL must be an HTTP(S) workbench URL");
+  }
   const proxyUrl = resolveTelegramProxyUrl(config.proxyUrl);
   const useBunHttpProxy = Boolean(proxyUrl && /^https?:\/\//i.test(proxyUrl) && typeof Bun !== "undefined");
   const proxyFetch = useBunHttpProxy && proxyUrl ? createTelegramProxyFetch(proxyUrl) : undefined;
@@ -655,6 +688,21 @@ export function createTelegramChannel(
       isRunning: isRunningCard(card),
       registerFormPick,
     });
+    const showWeb = web && !rendered.formSpec && !isRunningCard(card) && pendingEntries.some(({ entry }) =>
+      entry.kind === "action" && entry.action.action === "open_help" && ["automation", "sessions", "home"].includes(entry.action.page));
+    // Keep the callback keyboard intact if the server rejects this particular URL.
+    const withMenu = async <T>(write: (keyboard: typeof rendered.replyMarkup) => Promise<T>): Promise<T> => {
+      if (!showWeb || !web) return write(rendered.replyMarkup);
+      const menu = new InlineKeyboard([...(rendered.replyMarkup?.inline_keyboard ?? []),
+        [{ text: "打开 Web 工作台", url: web.href }]]);
+      try {
+        return await write(menu);
+      } catch (err) {
+        if (!/BUTTON_URL_INVALID|button URL .+ is invalid/i.test(errorMessageOf(err))) throw err;
+        logInfo("telegram.workbench.link_rejected", {});
+        return write(rendered.replyMarkup);
+      }
+    };
     const commit = (messageId: string): void => {
       deleteMessageTokens(messageId);
       if (pendingEntries.length > 0) {
@@ -680,7 +728,7 @@ export function createTelegramChannel(
         pendingForms.delete(messageId);
       }
     };
-    return { rendered, commit };
+    return { rendered, commit, withMenu };
   };
 
   const reactBestEffort = async (
@@ -785,8 +833,8 @@ export function createTelegramChannel(
       const started = Date.now();
       logInfo("telegram.send.started", { kind: "card", chatId: idHint(chatKey) });
       try {
-        const { rendered, commit } = renderCardWithStore(chatKey, card);
-        const rawMsgId = await sendHtmlWithFallback(chatKey, rendered.html, rendered.plainText, rendered.replyMarkup);
+        const { rendered, commit, withMenu } = renderCardWithStore(chatKey, card);
+        const rawMsgId = await withMenu(markup => sendHtmlWithFallback(chatKey, rendered.html, rendered.plainText, markup));
         const messageId = encodeMessageId(chatKey, rawMsgId);
         commit(messageId);
         logInfo("telegram.send.succeeded", {
@@ -811,14 +859,10 @@ export function createTelegramChannel(
         const { chatId } = parseTelegramChatKey(chatKey);
         logInfo("telegram.card.update.started", { messageId });
         try {
-          const { rendered, commit } = renderCardWithStore(chatKey, card);
-          const modified = await editHtmlWithFallback(
-            chatId,
-            rawMessageId,
-            rendered.html,
-            rendered.plainText,
-            rendered.replyMarkup,
-          );
+          const { rendered, commit, withMenu } = renderCardWithStore(chatKey, card);
+          const modified = await withMenu(markup => editHtmlWithFallback(
+            chatId, rawMessageId, rendered.html, rendered.plainText, markup,
+          ));
           if (modified) commit(messageId);
           logInfo("telegram.card.update.succeeded", { messageId, elapsedMs: Date.now() - started });
         } catch (err) {
@@ -980,10 +1024,15 @@ export function createTelegramChannel(
           replyKey &&
           pendingForms.has(replyKey) &&
           rawContent.trim() !== "" &&
-          !normalizedText.trimStart().startsWith("/")
+          (pendingForms.get(replyKey)?.action.action === "work_action" || !normalizedText.trimStart().startsWith("/"))
         ) {
           const spec = pendingForms.get(replyKey)!;
-          const formValue = parseFormReply(spec, rawContent);
+          let formValue: Record<string,unknown>;
+          try { formValue = parseFormReply(spec, rawContent); }
+          catch (err) {
+            await port.sendText(chatKey, err instanceof Error ? err.message : "请检查表单内容");
+            return;
+          }
           const res = await session.handleCardAction({
             messageId: replyKey,
             chatId: chatKey,
@@ -1088,7 +1137,7 @@ export function createTelegramChannel(
       session = created;
       installHandlers();
       logInfo("telegram.connect.started", {
-        apiRoot,
+        customApi: apiRoot !== DEFAULT_API_BASE,
         ownerId: idHint(config.ownerUserId),
         topicsChatId: config.topicsChatId ? idHint(config.topicsChatId) : undefined,
         proxied: Boolean(proxyUrl),

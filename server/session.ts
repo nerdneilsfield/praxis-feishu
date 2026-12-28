@@ -1,4 +1,4 @@
-import { workbench } from "./workbench.js";
+import { WorkFormError, workbench } from "./workbench.js";
 import { randomBytes } from "node:crypto";
 import {
   agentProfilesCard,
@@ -3912,6 +3912,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       await updateDecision(incoming.messageId, kind, action.sessionId, result);
       return { toast: { type: "success", content: decisionToast(kind, action.accepted) } };
     } catch (err) {
+      if (err instanceof WorkFormError) {
+        return {toast:{type:"error",content:err.message},card:{type:"raw",data:err.card}};
+      }
       if (action.action === "decide" && err instanceof RpcCallError && err.dataCode === "already_resolved") {
         return alreadyResolved(action.sessionId);
       }

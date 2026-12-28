@@ -124,10 +124,19 @@ Optional:
 | Variable | Meaning |
 | --- | --- |
 | `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` | Numeric supergroup ID (`-100…`) enabling Forum Topics (`1 Topic = 1 Session`) mode for the owner |
+| `PRAXIS_TELEGRAM_WEB_URL` | Optional phone-accessible workbench URL for Telegram menus. Use a public link without secrets or login credentials. |
 | `PRAXIS_TELEGRAM_API_BASE` | Custom Telegram Bot API root URL (default `https://api.telegram.org`) |
 | `PRAXIS_TELEGRAM_PROXY` | HTTP(S) or SOCKS proxy URL (falls back to `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`) |
 | `PRAXIS_TELEGRAM_STATE_DIR` / `PRAXIS_TELEGRAM_SOCKET` / `PRAXIS_TELEGRAM_REMOTE` | Same daemon connection rules as `PRAXIS_FEISHU_*` |
 | `PRAXIS_TELEGRAM_STATE_FILE` | State file path (default `~/.praxis-telegram/state.json`) |
+
+Override either URL at launch. The API root can include a reverse proxy prefix. Leave off the token, query and fragment. Polling, messages and file downloads use this same root. If Telegram rejects the optional workbench button, the other menu buttons remain available.
+
+```sh
+praxis-bridge telegram --env-file ./telegram.env \
+  --api-base https://proxy.example.org/tg \
+  --web-url https://desk.example.org/
+```
 
 `praxis-telegram --help` prints the full option list.
 
@@ -149,7 +158,7 @@ These controls require a daemon with `tasks/list`, `tasks/change` and `bot/templ
 - Open **Bot 工作台** to manage existing Bots and resume drafts. **工作动态** shows results, failures and upcoming runs. Handing off a result appends it to a per-chat Bot draft without changing the active chat.
 - Open `/history` and choose **跨会话检索**. Try `kind:output contains:timeout since:7d`, then open a hit and follow its related events. `/search` still searches the web. The **记忆库** card under `/help` → **搜索与记忆** supports lookup, editing, deletion and source inspection. End-of-turn suggestions open a preview or forum draft.
 
-In Telegram, reply to the form message with one field per line. Use `-` to keep a default. The final field accepts multiple lines. After a restart, reopen cards from the menu. Drafts survive in the Bridge state file.
+In Telegram, reply to the form message with one field per line. Use `-` or `默认` to keep a default and `~` to clear an optional value. Reply `#2=new text` to change only field 2. Paths starting with `/` and multiline text in the last field are supported. After a restart, reopen cards from the menu. Drafts survive in the Bridge state file.
 
 `read` includes shared tasks and global memory. Changes to tasks, Bots, memory and schedules require `control`. Sending work requires `message`. Project and Bot directories must be trusted on the host.
 

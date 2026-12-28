@@ -48,6 +48,7 @@ export function readTelegramConfig(env: NodeJS.ProcessEnv): TelegramBridgeConfig
     ownerUserId,
     ...(topicsChatId ? { topicsChatId } : {}),
     ...(apiBase ? { apiBase } : {}),
+    webUrl: env.PRAXIS_TELEGRAM_WEB_URL?.trim() || undefined,
     ...(proxyUrl ? { proxyUrl } : {}),
     ...(socketPath ? { socketPath } : {}),
     ...(remote ? { remote } : {}),
@@ -107,12 +108,15 @@ export async function startTelegramBridge(
   }
 }
 
-async function main(): Promise<void> {
-  const config = readTelegramConfig(process.env);
+async function main({apiBase,webUrl}:TelegramArgs): Promise<void> {
+  const config = readTelegramConfig({...process.env,
+    PRAXIS_TELEGRAM_API_BASE:apiBase??process.env.PRAXIS_TELEGRAM_API_BASE,
+    PRAXIS_TELEGRAM_WEB_URL:webUrl??process.env.PRAXIS_TELEGRAM_WEB_URL,
+  });
   logInfo("startup.config.loaded", {
     ownerId: idHint(config.ownerUserId),
     topicsChatId: config.topicsChatId ? idHint(config.topicsChatId) : undefined,
-    apiBase: config.apiBase ?? "https://api.telegram.org",
+    customApi: Boolean(config.apiBase),
     proxied: Boolean(config.proxyUrl),
     stateFile: config.stateFile,
     remote: config.remote,
@@ -191,9 +195,11 @@ export function telegramCliUsage(): string {
   return [
     "praxis-telegram — drive a Praxis daemon from a private Telegram chat (or Topics supergroup).",
     "",
-    "Usage: praxis-telegram [--env-file <path>] [--help] [--version]",
+    "Usage: praxis-telegram [--env-file <path>] [--api-base <url>] [--web-url <url>] [--help] [--version]",
     "",
     "Options:",
+    "  --web-url <url>    Show a link to the Praxis workbench in Telegram cards.",
+    "  --api-base <url>   Bot API root (including optional path prefix), overrides PRAXIS_TELEGRAM_API_BASE.",
     "  --env-file <path>  Read KEY=value lines from <path> into the environment before starting.",
     "  --help             Show this help and exit.",
     "  --version          Show the version and exit.",
@@ -202,6 +208,7 @@ export function telegramCliUsage(): string {
     "  PRAXIS_TELEGRAM_BOT_TOKEN       required   Telegram Bot API token from @BotFather.",
     "  PRAXIS_TELEGRAM_OWNER_ID        required   Numeric Telegram user ID of the one owner the bot serves.",
     "  PRAXIS_TELEGRAM_TOPICS_CHAT_ID  optional   Numeric supergroup ID for 1-Topic-1-Session Forum Topics mode.",
+    "  PRAXIS_TELEGRAM_WEB_URL       Praxis workbench URL reachable by your phone.",
     "  PRAXIS_TELEGRAM_API_BASE        optional   Telegram Bot API root URL (default https://api.telegram.org).",
     "  PRAXIS_TELEGRAM_PROXY           optional   HTTP(S) or SOCKS proxy URL (falls back to HTTPS_PROXY/HTTP_PROXY/ALL_PROXY).",
     "  PRAXIS_TELEGRAM_STATE_DIR       optional   Daemon state dir; the socket is <dir>/daemon.sock.",
@@ -215,17 +222,21 @@ export function telegramCliUsage(): string {
   ].join("\n");
 }
 
-export function parseTelegramCliArgs(argv: readonly string[]): CliArgs {
+type TelegramArgs = CliArgs & { apiBase?: string;webUrl?: string };
+export function parseTelegramCliArgs(argv: readonly string[]): TelegramArgs {
   const { values } = parseArgs({
     args: [...argv],
     options: {
+      "web-url": { type: "string" },
+      "api-base": { type: "string" },
       "env-file": { type: "string" },
       help: { type: "boolean" },
       version: { type: "boolean" },
     },
     allowPositionals: false,
   });
-  return { envFile: values["env-file"], help: values.help, version: values.version };
+  for(const key of ["api-base","web-url"] as const) if(values[key]?.trim()==="")throw Error(`--${key} requires a URL`);
+  return { webUrl: values["web-url"],apiBase: values["api-base"], envFile: values["env-file"], help: values.help, version: values.version };
 }
 
 function errorText(err: unknown): string {
@@ -234,7 +245,7 @@ function errorText(err: unknown): string {
 
 export async function runTelegramCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
   setLogPrefix("praxis-telegram");
-  let args: CliArgs;
+  let args: TelegramArgs;
   try {
     args = parseTelegramCliArgs(argv);
   } catch (err) {
@@ -258,7 +269,7 @@ export async function runTelegramCli(argv: readonly string[] = process.argv.slic
     }
   }
   try {
-    await main();
+    await main(args);
   } catch (err) {
     logError("startup.failed", err);
     return 1;

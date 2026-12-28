@@ -528,31 +528,19 @@ function renderTableToHtml(el: Record<string, unknown>): { html: string; plain: 
 }
 
 function packButtonsIntoRows(items: TelegramInlineButton[]): TelegramInlineButton[][] {
-  if (items.length === 0) return [];
   const rows: TelegramInlineButton[][] = [];
-  let i = 0;
-  while (i < items.length) {
-    const first = items[i]!;
-    if (first.text.length > 18) {
-      rows.push([first]);
-      i += 1;
-      continue;
+  let pending: TelegramInlineButton[] = [];
+  const flush = () => { if (pending.length) rows.push(pending); pending = []; };
+  for (const button of items) {
+    const width = Array.from(button.text).reduce((n,c)=>n+(c.codePointAt(0)!>255?2:1),0);
+    if (width>13 || /^(?:返回帮助|处理 \d+ 项|删除|派发执行|确认删除|发布到)/.test(button.text)) {
+      flush(); rows.push([button]);
+    } else {
+      pending.push(button);
+      if (pending.length === 2) flush();
     }
-    const second = items[i + 1];
-    const third = items[i + 2];
-    if (second && third && first.text.length <= 8 && second.text.length <= 8 && third.text.length <= 8) {
-      rows.push([first, second, third]);
-      i += 3;
-      continue;
-    }
-    if (second && second.text.length <= 18) {
-      rows.push([first, second]);
-      i += 2;
-      continue;
-    }
-    rows.push([first]);
-    i += 1;
   }
+  flush();
   return rows;
 }
 
@@ -591,7 +579,7 @@ function parseFormElement(
     if (tag === "markdown" || tag === "div") {
       const content = textContent(el).trim();
       if (content) {
-        promptBlocks.push(content);
+        if (submitAction.action !== "work_action" || content.includes("留空保留全部")) promptBlocks.push(content);
         lastPrompt = content.split("\n")[0]!.replace(/\*\*/g, "").trim();
       }
       continue;
@@ -675,12 +663,13 @@ function parseFormElement(
   if (submitAction.action === "decide" || submitAction.action === "work_action") {
     const fieldHints = fields.length > 1 || submitAction.action === "work_action"
       ? "\n" + fields.map((f, idx) => {
-          const def = f.defaultValue !== undefined ? `（默认: ${f.defaultValue}）` : "";
+          const preview = f.defaultValue?.replace(/\s+/g, " ").trim();
+          const def = preview ? ` · ${sliceHeadSafe(preview,100)}${preview.length>100?"…":""}` : "";
           const opts = f.options?.length ? ` [${f.options.map((o, i) => `${i + 1}.${o.label}`).join(" / ")}]` : "";
           return `${idx + 1}. ${f.label}${opts}${def}`;
         }).join("\n")
       : "";
-    promptBlocks.push(submitAction.action === "work_action" ? `回复本条消息提交表单，每项一行，填 - 保留默认值。最后一项可用多行。${fieldHints}` : `💬 直接**回复本条消息**提交回答（多题按行分隔），或点击下方按钮${fieldHints}`);
+    promptBlocks.push(submitAction.action === "work_action" ? `${fieldHints}\n\n**回复本条消息**${fields.length>1?"，每项一行，末项可多行。也可只改一项，例如 `#2=新内容`。":"，输入要保存的内容。"}\n` + "`-` 保留原值，`~` 清空。" : `💬 直接**回复本条消息**提交回答（多题按行分隔），或点击下方按钮${fieldHints}`);
   } else if (submitAction.action === "send_draft") {
     promptBlocks.push("💬 直接**回复本条消息**发送新内容。");
   }
@@ -735,6 +724,7 @@ export function renderCardForTelegram(
   for (const el of elements) {
     const tag = el.tag;
     if (tag === "markdown" || tag === "div") {
+      flushButtons();
       const content = textContent(el);
       const isProgressMeta = Boolean(
         options?.isRunning &&
@@ -818,9 +808,7 @@ export function renderCardForTelegram(
       }
       if (rowButtons.length > 0) {
         flushButtons();
-        for (let i = 0; i < rowButtons.length; i += 3) {
-          keyboardRows.push(rowButtons.slice(i, i + 3));
-        }
+        keyboardRows.push(...packButtonsIntoRows(rowButtons));
       }
       continue;
     }

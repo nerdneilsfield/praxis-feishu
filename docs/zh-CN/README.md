@@ -122,10 +122,19 @@ allow = ["read", "message", "control", "decide"]
 | 变量 | 含义 |
 | --- | --- |
 | `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` | 数字超级群 ID（`-100…`），开启 Forum Topics 模式（`1 Topic = 1 Session`，仅限 Owner） |
+| `PRAXIS_TELEGRAM_WEB_URL` | 手机能够访问的工作台地址。配置后菜单增加「打开 Web 工作台」，地址会显示给聊天参与者，请勿包含密钥或登录凭据。 |
 | `PRAXIS_TELEGRAM_API_BASE` | 自定义 Telegram Bot API 根地址（默认 `https://api.telegram.org`） |
 | `PRAXIS_TELEGRAM_PROXY` | HTTP(S) 或 SOCKS 代理地址（回退读取 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`） |
 | `PRAXIS_TELEGRAM_STATE_DIR` / `PRAXIS_TELEGRAM_SOCKET` / `PRAXIS_TELEGRAM_REMOTE` | Daemon 连接方式，与 `PRAXIS_FEISHU_*` 相同 |
 | `PRAXIS_TELEGRAM_STATE_FILE` | 状态文件路径（默认 `~/.praxis-telegram/state.json`） |
+
+两种地址可以分别设置，启动参数优先于环境变量。Bot API 地址填根路径，支持反向代理的路径前缀，勿附加 `/bot<token>`、查询参数或片段。轮询、消息和文件下载共用该地址。如果 Telegram 拒绝工作台链接，Bridge 会保留其余菜单按钮。
+
+```sh
+praxis-bridge telegram --env-file ./telegram.env \
+  --api-base https://proxy.example.org/tg \
+  --web-url https://desk.example.org/
+```
 
 运行 `praxis-telegram --help` 可查看完整参数说明。
 
@@ -148,7 +157,7 @@ Telegram 原生体验特性：
 - 发送 `/history`，点「跨会话检索」，试用 `kind:output contains:timeout since:7d`。会话 ID 用逗号分隔，可同时指定项目、工作区或分组。点「查看原文」追踪关联事件。`/search` 继续搜索网页。
 - 打开 `/help` 的「搜索与记忆 → 记忆库」，可检索、按 ID 读取、编辑、删除和回看来源。回合收尾建议只打开记忆预览或论坛草稿，提交后才写入。
 
-Telegram 直接回复表单消息，每行一项，填 `-` 保留默认值，最后一项支持多行。重启后从菜单重新打开卡片，草稿保存在 Bridge 状态文件中。
+Telegram 直接回复工作台表单，每行一项，最后一项可以有多行。用 `-` 或 `默认` 保留原值，`~` 清空可选项。只改第二项时可直接回复 `#2=新内容`。以 `/` 开头的文件路径可直接填写。重启后从菜单重新打开卡片，草稿保存在 Bridge 状态文件中。
 
 `read` 可读主机共享任务和全局记忆。管理任务、Bot、计划和记忆需要 `control`，派发还需要 `message`。工作区和 Bot 目录沿用主机的信任设置。
 
