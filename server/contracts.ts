@@ -126,12 +126,11 @@ export interface CardBuilders {
   workspacePicker(input: {
     workspaces: string[];
     current: string | null;
+    page?: number;
     prompt?: string;
   }): FeishuCard;
-  workspaceSwitched(workspace: string): FeishuCard;
   sessionPicker(input: {
     sessions: SessionSummary[];
-    workspaces: string[];
     currentSessionId: string | null;
     currentWorkspace: string | null;
     watchedIds?: string[];
@@ -144,6 +143,8 @@ export interface CardBuilders {
   }): FeishuCard;
   sessionSwitched(input: {
     bot?: boolean;
+    page?: number;
+    includeArchived?: boolean;
     sessionId: string;
     workspace: string;
     name?: string | null;
@@ -157,6 +158,7 @@ export interface CardBuilders {
     backendProfile?: string | null;
   }): FeishuCard;
   overview(input: {
+    page?: number;
     status: DaemonStatusResult;
     sessions: SessionSummary[];
     currentSessionId: string | null;
@@ -330,7 +332,7 @@ export type CardAction =
   | { action: "file_page"; sessionId: string; ref: string; page: number }
   | { action: "cite_file"; sessionId: string; ref: string; startLine: number; endLine: number }
   | { action: "open_help"; page: HelpPage }
-  | { action: "open_workspace" }
+  | { action: "open_workspace"; page?: number }
   | { action: "open_control"; kind: ControlKind; sessionId?: string }
   | { action: "decide"; sessionId: string; decisionId: string; accepted: boolean; remember?: boolean }
   | { action: "cancel"; sessionId: string; turnId: string }
@@ -340,13 +342,13 @@ export type CardAction =
   | { action: "reply_live"; sessionId: string; turnId: string; live: boolean }
   | { action: "select_workspace"; workspace: string }
   | { action: "select_agent_profile"; profile: string; workspace: string }
-  | { action: "select_session"; sessionId: string; workspace: string }
-  | { action: "toggle_watch"; sessionId: string; page?: number; workspace?: string; includeArchived?: boolean; bots?: boolean }
+  | { action: "select_session"; sessionId: string; workspace: string; page?: number; includeArchived?: boolean }
+  | { action: "toggle_watch"; attention?: boolean; sessionId: string; page?: number; workspace?: string; includeArchived?: boolean; bots?: boolean }
   | { action: "new_session"; workspace: string }
   | { action: "sessions_page"; page: number; workspace?: string; includeArchived?: boolean; bots?: boolean }
-  | { action: "open_sessions"; workspace?: string; includeArchived?: boolean; bots?: boolean }
-  | { action: "open_attention" }
-  | { action: "open_overview" }
+  | { action: "open_sessions"; page?: number; current?: boolean; fromReply?: boolean; workspace?: string; includeArchived?: boolean; bots?: boolean }
+  | { action: "open_attention"; page?: number }
+  | { action: "open_overview"; page?: number }
   | { action: "open_status"; sessionId?: string }
   | { action: "open_history"; sessionId?: string; beforeSeq?: number }
   | { action: "open_queue"; sessionId?: string }
@@ -357,6 +359,7 @@ export type CardAction =
   | { action: "model_page"; sessionId: string; page: number; filter: string };
 
 export interface IncomingText {
+  replyToTurn?: { sessionId: string; turnId: string };
   messageId: string;
   chatId: string;
   text: string;

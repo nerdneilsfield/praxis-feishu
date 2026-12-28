@@ -1,3 +1,4 @@
+import { pageOf } from "./history.js";
 import { WorkFormError, workbench } from "./workbench.js";
 import { randomBytes } from "node:crypto";
 import {
@@ -374,12 +375,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       rememberSession(s.session_id, s.name, s.title);
       if (s.state === "running" && s.turn_id && !turns.isSealed(s.session_id, s.turn_id)) busy.set(s.session_id, s.turn_id);
     }
-    return [...sessions].sort((a, b) => {
-      const rank = (s: SessionSummary): number => (s.waiting ? 0 : s.state === "running" ? 1 : 2);
-      const diff = rank(a) - rank(b);
-      if (diff !== 0) return diff;
-      return b.last_seq - a.last_seq;
-    });
+    return sessions.toSorted((a, b) =>
+      (b.last_activity_at ?? Number.MIN_SAFE_INTEGER) - (a.last_activity_at ?? Number.MIN_SAFE_INTEGER) || a.session_id.localeCompare(b.session_id));
   };
 
   const sessionShow = async (sessionId: string, workspace: string): Promise<SessionShow> => {
@@ -450,30 +447,32 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return modelCard(sessionId, workspace, "");
   };
 
+  const currentWorkspace = (chatId: string): string | null => {
+    const binding = state.sessions[chatId];
+    return binding?.is_bot && binding.bot_scope !== "workspace" ? null : binding?.workspace ?? null;
+  };
+
   const sessionPickerCard = async (
     chatId: string,
     workspaceFilter: string | null,
     page: number,
     prompt?: string,
     { includeArchived = false, bots = false }: { includeArchived?: boolean; bots?: boolean } = {},
+    loaded?: SessionSummary[],
   ) => {
-    const binding = state.sessions[chatId] ?? null;
-    const [sessions, workspaces] = await Promise.all([
-      listSessions(bots ? null : workspaceFilter, includeArchived),
-      bots ? [] : listWorkspaces(),
-    ]);
-    const currentWorkspace = binding?.is_bot && binding.bot_scope !== "workspace" ? null : binding?.workspace ?? null;
+    const sessions = loaded ?? await listSessions(bots ? null : workspaceFilter, includeArchived);
+    const binding = state.sessions[chatId];
+    const workspace = currentWorkspace(chatId);
     const visible = sessions.filter((s) => {
       const scope = botScope(s);
       if (!bots) return !scope;
-      return scope === "global" || (scope === "workspace" && s.workspace === currentWorkspace);
+      return scope === "global" || (scope === "workspace" && s.workspace === workspace);
     });
     const paged = pageOf(visible, SESSION_PAGE_SIZE, page);
     return deps.cards.sessionPicker({
       sessions: paged.items,
-      workspaces,
       currentSessionId: binding?.session_id ?? null,
-      currentWorkspace,
+      currentWorkspace: workspace,
       bots,
       watchedIds: state.watched[chatId] ?? [],
       workspaceFilter,
@@ -484,13 +483,26 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     });
   };
 
-  const overviewCard = async (chatId: string) => {
+  const promptForSession = async (chatId: string) => {
+    const picker = await sessionPickerCard(chatId, currentWorkspace(chatId), 0, "请先选择或新建会话，再重新发送命令。");
+    await deps.feishu.sendCard(chatId, picker);
+  };
+
+  const attention = async (chatId: string, page = 0) => attentionCard({
+    items: collectAttentionItems(await listSessions()),
+    currentSessionId: state.sessions[chatId]?.session_id ?? null,
+    watchedIds: state.watched[chatId] ?? [],
+    page,
+  });
+
+  const overviewCard = async (chatId: string, page = 0) => {
     const params: DaemonStatusParams = { origin };
     const [status, sessions] = await Promise.all([
       rpc.call<DaemonStatusResult>("daemon/status", params),
       listSessions().catch(() => [] as SessionSummary[]),
     ]);
     return deps.cards.overview({
+      page,
       status,
       sessions,
       currentSessionId: state.sessions[chatId]?.session_id ?? null,
@@ -1547,23 +1559,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       await tell(chatId, "还没有可用的工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。");
       return null;
     }
-    const chats = sessions.filter(s => s.bot_instructions == null);
-    if (chats.length > 0) {
-      const paged = pageOf(chats, SESSION_PAGE_SIZE, 0);
-      await deps.feishu.sendCard(
-        chatId,
-        deps.cards.sessionPicker({
-          sessions: paged.items,
-          workspaces,
-          currentSessionId: null,
-          currentWorkspace: null,
-          watchedIds: state.watched[chatId] ?? [],
-          workspaceFilter: null,
-          page: paged.page,
-          pages: paged.pages,
-          prompt: "当前未绑定会话，请先选择一个已有会话或新建会话；选好后再发一次。",
-        }),
-      );
+    if (sessions.some(s => !botScope(s))) {
+      await deps.feishu.sendCard(chatId, await sessionPickerCard(chatId, null, 0,
+        "当前未绑定会话，请先选择一个已有会话或新建会话；选好后再发一次。", {}, sessions));
       return null;
     }
     if (workspaces.length === 1) {
@@ -2045,15 +2043,19 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return;
       }
       if (command.kind === "sessions") {
-        let filter: string | null = null;
-        if (command.filter) {
+        let filter = command.bots || command.filter === "--all" ? null : currentWorkspace(incoming.chatId);
+        if (command.filter && command.filter !== "--all") {
           const workspaces = await listWorkspaces();
-          const matched = workspaces.find((w) => w === command.filter || workspaceName(w) === command.filter || w.toLowerCase().includes(command.filter.toLowerCase()));
-          if (!matched) {
-            await tell(incoming.chatId, `没有匹配工作区“${command.filter}”。`);
+          const exact = workspaces.filter(w => w === command.filter || workspaceName(w) === command.filter);
+          const matches = exact.length ? exact : workspaces.filter(w => w.toLowerCase().includes(command.filter.toLowerCase()));
+          if (matches.length !== 1) {
+            await deps.feishu.sendCard(incoming.chatId, deps.cards.workspacePicker({
+              workspaces, current: currentWorkspace(incoming.chatId),
+              prompt: matches.length ? "匹配多个工作区，请选择。" : "没有匹配的工作区，请重新选择。",
+            }));
             return;
           }
-          filter = matched;
+          filter = matches[0]!;
         }
         await deps.feishu.sendCard(incoming.chatId, await sessionPickerCard(incoming.chatId, filter, 0, undefined, command));
         return;
@@ -2118,11 +2120,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           if (lastArchivedByChat.get(incoming.chatId)?.sessionId === resolved.sessionId) {
             lastArchivedByChat.delete(incoming.chatId);
           }
-          const rebound = !sessionId && Boolean(resolved.workspace);
+          const rebound = !sessionId && Boolean(resolved.workspace) && (!binding || binding.workspace === resolved.workspace);
           if (rebound && resolved.workspace) {
             await setBinding(incoming.chatId, resolved.workspace, resolved.sessionId, resolved.scope);
           }
           await deps.feishu.sendCard(incoming.chatId, sessionUnarchivedCard({
+            bot: Boolean(resolved.scope),
             sessionId: resolved.sessionId,
             workspace: resolved.workspace,
             name: resolved.name ?? sessionNames.get(resolved.sessionId) ?? null,
@@ -2259,7 +2262,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (command.kind === "trace") {
         if (!binding || !sessionId) {
-          await tell(incoming.chatId, "还没有会话。请先用 /sessions 选择或发一条消息。");
+          await promptForSession(incoming.chatId);
           return;
         }
         const idParams: SessionIdParams = { session_id: sessionId, workspace: binding.workspace, origin };
@@ -2349,13 +2352,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return;
       }
       if (command.kind === "artifacts") {
-        if (!sessionId) await tell(incoming.chatId, "还没有会话。");
+        if (!sessionId) await promptForSession(incoming.chatId);
         else await deps.feishu.sendCard(incoming.chatId, await artifactCard(sessionId, 0));
         return;
       }
       if (command.kind === "file") {
         if (!binding || !sessionId) {
-          await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
+          await promptForSession(incoming.chatId);
           return;
         }
         if (!command.target) {
@@ -2366,12 +2369,12 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return;
       }
       if (command.kind === "outline" || command.kind === "jobs") {
-        if (!sessionId) await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
+        if (!sessionId) await promptForSession(incoming.chatId);
         else await deps.feishu.sendCard(incoming.chatId, command.kind === "jobs" ? await listJobs(sessionId, 0) : await outlineCard(sessionId));
         return;
       }
       if (command.kind === "sources") {
-        if (!binding || !sessionId) await tell(incoming.chatId, "先用 /sessions 选择一个会话。");
+        if (!binding || !sessionId) await promptForSession(incoming.chatId);
         else await deps.feishu.sendCard(incoming.chatId, await listSources(incoming.chatId, sessionId, binding.workspace));
         return;
       }
@@ -2391,7 +2394,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (command.kind === "history") {
         if (!binding || !sessionId) {
-          await tell(incoming.chatId, "还没有会话。先用 /sessions 选择或发一条消息。");
+          await promptForSession(incoming.chatId);
           return;
         }
         const beforeSeq = command.more ? historyCursors.get(incoming.chatId) : undefined;
@@ -2404,7 +2407,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (command.kind === "queue") {
         if (!binding || !sessionId) {
-          await tell(incoming.chatId, "还没有会话。");
+          await promptForSession(incoming.chatId);
           return;
         }
         if (command.clear) {
@@ -2438,7 +2441,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (command.kind === "control") {
         if (!binding || !sessionId) {
-          await tell(incoming.chatId, "还没有会话。先用 /sessions 选择或发一条普通消息。");
+          await promptForSession(incoming.chatId);
           return;
         }
         if (command.field === "model" && command.value) {
@@ -2536,7 +2539,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         const workspaces = await listWorkspaces();
         await deps.feishu.sendCard(
           incoming.chatId,
-          deps.cards.workspacePicker({ workspaces, current: binding?.workspace ?? null }),
+          deps.cards.workspacePicker({ workspaces, current: currentWorkspace(incoming.chatId) }),
         );
         return;
       }
@@ -2555,7 +2558,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return;
       }
       if (command.kind === "steer") {
-        if (!sessionId) {
+        const target = incoming.replyToTurn?.sessionId ?? sessionId;
+        if (!target) {
           await tell(incoming.chatId, "还没有会话。先发一条普通消息。");
           return;
         }
@@ -2564,15 +2568,16 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return;
         }
         const params: InboxSteerParams = {
-          session_id: sessionId,
+          session_id: target,
           text: command.text,
-          turn_id: busy.get(sessionId) ?? null,
+          turn_id: incoming.replyToTurn?.turnId ?? busy.get(target) ?? null,
           origin,
           client_msg_id: incoming.messageId,
           ...(images.length > 0 ? { images } : {}),
         };
         const result = await rpc.call<InboxSteerResult>("inbox/steer", params);
-        await tell(incoming.chatId, result.retained ? "已留下。当前没有进行中的回合，不会因此开始新回合。" : "已插入当前回合。");
+        const label = target === sessionId ? "" : `${sessionLabel(target)} · `;
+        await tell(incoming.chatId, label + (result.retained ? "已留下。当前没有进行中的回合，不会因此开始新回合。" : "已插入当前回合。"));
         return;
       }
       if (command.kind === "redirect") {
@@ -2701,12 +2706,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     };
     const failure = (content: string): CardResponse => ({
       toast: { type: "error", content },
-      ...(action.action.startsWith("open_") || action.action === "select_session"
+      ...((action.action.startsWith("open_") && !(action.action === "open_sessions" && action.fromReply))
+        || action.action === "select_session" || action.action === "select_workspace" || action.action === "sessions_page"
         ? { card: { type: "raw", data: deps.cards.navigationError(content) } } : {}),
     });
     try {
       if (action.action === "open_help") return render(helpCard(incoming.chatId, action.page), "工作台", "info");
-      if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live" && action.action !== "select_workspace") {
+      if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live") {
         return failure(disconnectedMessage(false));
       }
       if (action.action === "open_work" || action.action === "work_action") {
@@ -3494,13 +3500,17 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_workspace") {
         return render(deps.cards.workspacePicker({
           workspaces: await listWorkspaces(),
-          current: state.sessions[incoming.chatId]?.workspace ?? null,
+          current: currentWorkspace(incoming.chatId),
+          page: action.page,
         }), "选择工作区", "info");
       }
       if (action.action === "select_workspace") {
         return await lock(incoming.chatId, async () => {
-          await clearBinding(incoming.chatId, action.workspace);
-          return render(deps.cards.workspaceSwitched(action.workspace), `已切换到 ${workspaceName(action.workspace)}`);
+          const sessions = await listSessions(action.workspace);
+          const changed = currentWorkspace(incoming.chatId) !== action.workspace;
+          if (changed) await clearBinding(incoming.chatId, action.workspace);
+          const message = changed ? `已切换到 ${workspaceName(action.workspace)}` : "当前工作区会话";
+          return render(await sessionPickerCard(incoming.chatId, action.workspace, 0, message, {}, sessions), message);
         });
       }
       if (action.action === "select_session") {
@@ -3530,6 +3540,8 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             sessionId: action.sessionId,
             workspace: action.workspace,
             bot: Boolean(scope),
+            page: action.page,
+            includeArchived: action.includeArchived || summary?.archived_at != null,
             name: show?.name ?? summary?.name ?? null,
             title: summary?.title,
             busy: Boolean(runningTurn),
@@ -3584,6 +3596,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
             }
             return render(
               sessionUnarchivedCard({
+                bot: Boolean(entry.scope),
                 sessionId: entry.sessionId,
                 workspace: entry.workspace,
                 name: sessionNames.get(entry.sessionId) ?? null,
@@ -3784,9 +3797,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           if (next) {
             await attachIfRunning(incoming.chatId, action.sessionId);
           }
-          const refreshed = action.page === undefined
-            ? await sessionStatusCard(incoming.chatId)
-            : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action);
+          const refreshed = action.attention
+            ? await attention(incoming.chatId, action.page)
+            : action.page === undefined
+              ? await sessionStatusCard(incoming.chatId)
+              : await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action);
           return render(refreshed, next ? "已关注该会话" : "已取消关注");
         });
       }
@@ -3805,21 +3820,28 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         });
       }
       if (action.action === "sessions_page") {
-        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action), `第 ${action.page + 1} 页`, "info");
+        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, action.page, undefined, action), "已更新列表", "info");
       }
       if (action.action === "open_sessions") {
-        return render(await sessionPickerCard(incoming.chatId, action.workspace ?? null, 0, undefined, action), action.bots ? "已打开 Bots" : "已打开会话列表");
+        const workspace = action.current ? currentWorkspace(incoming.chatId) : action.workspace ?? null;
+        const picker = await sessionPickerCard(incoming.chatId, workspace, action.page ?? 0, undefined, action);
+        const content = action.bots ? "已打开 Bots" : "已打开会话列表";
+        if (action.fromReply) {
+          await deps.feishu.sendCard(incoming.chatId, picker);
+          return { toast: { type: "success", content } };
+        }
+        return render(picker, content);
       }
       if (action.action === "open_attention") {
-        return render(attentionCard({items:collectAttentionItems(await listSessions()),currentSessionId:state.sessions[incoming.chatId]?.session_id??null,watchedIds:state.watched[incoming.chatId]??[]}),"已刷新待处理事项");
+        return render(await attention(incoming.chatId, action.page), "已刷新待处理事项");
       }
       if (action.action === "open_overview") {
-        return render(await overviewCard(incoming.chatId), "已刷新总览");
+        return render(await overviewCard(incoming.chatId, action.page), "已刷新总览");
       }
       const current = state.sessions[incoming.chatId];
       if ((action.action === "open_status" || action.action === "open_queue" || action.action === "open_control")
         && action.sessionId && action.sessionId !== current?.session_id) {
-        return render(await sessionPickerCard(incoming.chatId, null, 0, "会话已切换，请重新选择。"), "会话已切换", "info");
+        return render(await sessionPickerCard(incoming.chatId, currentWorkspace(incoming.chatId), 0, "会话已切换，请重新选择。"), "会话已切换", "info");
       }
       if (action.action === "open_status") {
         return render(await sessionStatusCard(incoming.chatId), "已刷新状态");
@@ -3840,7 +3862,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         return render(await queueCard(incoming.chatId), "已刷新队列");
       }
       if (action.action === "open_control" || action.action === "open_history" || action.action === "open_outline" || action.action === "open_queue") {
-        return render(await sessionPickerCard(incoming.chatId, null, 0, "请先选择或新建会话。"), "请选择会话", "info");
+        return render(await sessionPickerCard(incoming.chatId, currentWorkspace(incoming.chatId), 0, "请先选择或新建会话。"), "请选择会话", "info");
       }
       if (action.action === "dismiss_inbox" || action.action === "clear_queue") {
         if (current?.session_id !== action.sessionId) {
@@ -4749,13 +4771,6 @@ function extractHistoryItems(events: SessionEvent[]): HistoryItem[] {
 export function filterModels<T extends { key: string; id: string }>(models: T[], filter: string): T[] {
   const needle = filter.toLowerCase();
   return models.filter((m) => m.key.toLowerCase().includes(needle) || m.id.toLowerCase().includes(needle));
-}
-
-/** 取第 page 页（越界或负数时夹到有效范围）。 */
-export function pageOf<T>(items: T[], size: number, page: number): { items: T[]; page: number; pages: number } {
-  const pages = Math.max(1, Math.ceil(items.length / size));
-  const at = Math.min(Math.max(page, 0), pages - 1);
-  return { items: items.slice(at * size, (at + 1) * size), page: at, pages };
 }
 
 function payloadRecord(payload: unknown): Record<string, unknown> {

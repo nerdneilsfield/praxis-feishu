@@ -221,9 +221,10 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
       return result.sessions.find(s => s.session_id === pick.sessionId)!;
     };
     const unread = await summary();
+    expect(unread.last_activity_at).toBeGreaterThan(0);
     expect(unread.unread_count).toBe(1);
     expect(unread.first_unread_seq).toBeGreaterThan(0);
-    expect(await summary(true)).toMatchObject({ unread_count: 0, first_unread_seq: null });
+    expect(await summary(true)).toMatchObject({ last_activity_at: unread.last_activity_at, unread_count: 0, first_unread_seq: null });
     const selected = await session.handleCardAction({
       messageId: "om_outline", chatId: "oc_dm",
       action: { action: "reply_page", sessionId: String(pick.sessionId), turnId: String(pick.turnId),
@@ -1344,6 +1345,9 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     const result=await press(await open("search"),"检索",`kind:answer contains:telegram\n${before.session_id}`);
     const event=await press(result,"查看原文");
     expect(JSON.stringify(event)).toContain("telegram stub answer");
+    const hits = await press(event, "返回检索结果");
+    expect(JSON.stringify(hits)).toContain("telegram stub answer");
+    expect(JSON.stringify(await press(hits, "更改条件"))).toContain("kind:answer contains:telegram");
     expect(JSON.stringify(await press(await press(event,"追加到 Bot 草稿"),"test-bot"))).toContain("未发送");
     const after=await createFileStore(bridgeState).load();
     expect(after.sessions["10001"]).toEqual(before);

@@ -6,7 +6,8 @@ import { emptyState } from "../server/contracts.js";
 import { logError } from "../server/log.js";
 import type { RpcClient } from "../server/rpc.js";
 import { RpcCallError } from "../server/rpc.js";
-import { createSession, filterModels, pageOf, parseCommand } from "../server/session.js";
+import { pageOf } from "../server/history.js";
+import { createSession, filterModels, parseCommand } from "../server/session.js";
 import type { DaemonStatusResult, WatchNotification } from "../server/rpc-types.js";
 
 function memoryStore(): Store & { state: ReturnType<typeof emptyState> } {
@@ -2187,7 +2188,11 @@ describe("session", () => {
       expect(json).toContain("need API key");
       expect(json).toContain("执行失败");
       expect(actions(card).some((a) => a.action === "select_session" && a.sessionId === "s-wait")).toBe(true);
-      expect(actions(card).some((a) => a.action === "toggle_watch" && a.sessionId === "s-blk")).toBe(true);
+      const watch = actions(card).find(a => a.action === "toggle_watch" && a.sessionId === "s-blk")!;
+      expect(watch).toBeDefined();
+      const result = await session.handleCardAction({ messageId: "om_att1", chatId: "oc", action: watch });
+      expect(JSON.stringify(result.card?.data)).toContain("待处理事项");
+      expect(JSON.stringify(result.card?.data)).toContain("[关注]");
     });
 
     test("/trace renders usage summary, prompt cache hit rate, cost, and per-turn breakdown", async () => {

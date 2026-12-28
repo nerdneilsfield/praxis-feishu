@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { pageOf } from "./history.js";
 import { button, md, menuCard } from "./cards.js";
 import type { CardAction, FeishuCard, PersistedState } from "./contracts.js";
 import type { RpcClient } from "./rpc.js";
@@ -148,15 +149,16 @@ export function workbench(deps: {
     function page<T>(
       title: string,
       items: T[],
-      show: (item: T) => FeishuCard[],
+      show: (item: T, pageIndex: number) => FeishuCard[],
       extra: FeishuCard[] = [],
       index = 0,
     ): FeishuCard {
-      const buttons = items.slice(index, index + 5).flatMap(show);
+      const view = pageOf(items, 5, index);
+      const buttons = view.items.flatMap(item => show(item, view.page));
       const move = (i: number) => async () => page(title, items, show, extra, i);
       if (!items.length) buttons.push(md("暂无记录"));
-      if (index > 0) buttons.push(nav("上一页", move(index - 5)));
-      if (index + 5 < items.length) buttons.push(nav("下一页", move(index + 5)));
+      if (view.page > 0) buttons.push(nav("上一页", move(view.page - 1)));
+      if (view.page + 1 < view.pages) buttons.push(nav("下一页", move(view.page + 1)));
       return menu(title, [...buttons, ...extra]);
     }
     function read(title: string, text: string, extra: FeishuCard[], index = 0): FeishuCard {
@@ -176,6 +178,7 @@ export function workbench(deps: {
     }
     async function taskList(
       filter: "active" | "all" | "mine" | "free" | "blocked" = "active",
+      index = 0,
     ): Promise<FeishuCard> {
       const { tasks } = await call<TaskListResult>("tasks/list");
       const open = tasks.filter((t) => !["done", "cancelled"].includes(t.status));
@@ -190,14 +193,14 @@ export function workbench(deps: {
       return page(
         `共享任务 · ${names[filter]} ${groups[filter].length}`,
         groups[filter],
-        (t) => [
+        (t, pageIndex) => [
           nav(
             `#${t.id} ${label[t.status]} · ${t.title.slice(0, 24)}${t.due_date ? ` · ${t.due_date.slice(5)}` : ""}`,
-            () => task(t.id),
+            () => task(t.id, () => taskList(filter, pageIndex)),
           ),
         ],
         [
-          nav("新建任务", () => taskForm()),
+          nav("新建任务", () => taskForm(undefined, undefined, () => taskList(filter, index))),
           nav("筛选任务", async () =>
             menu(
               "筛选任务",
@@ -207,9 +210,10 @@ export function workbench(deps: {
             ),
           ),
         ],
+        index,
       );
     }
-    async function taskForm(t?: SharedTask, parent_id?: number): Promise<FeishuCard> {
+    async function taskForm(t?: SharedTask, parent_id?: number, back: Page = taskList): Promise<FeishuCard> {
       return form(
         t ? `编辑 #${t.id}` : parent_id ? `新建子任务 · #${parent_id}` : "新建任务",
         [
@@ -231,12 +235,12 @@ export function workbench(deps: {
             notes: field(v, "notes"),
             client_msg_id: key,
           });
-          return task(row.id);
+          return task(row.id, back);
         },
-        [nav("任务列表", () => taskList())],
+        [nav("任务列表", back)],
       );
     }
-    async function task(id: number): Promise<FeishuCard> {
+    async function task(id: number, back: Page = taskList): Promise<FeishuCard> {
       const { tasks } = await call<TaskListResult>("tasks/list");
       const t = tasks.find((x) => x.id === id);
       if (!t) throw Error("任务不存在");
@@ -244,10 +248,10 @@ export function workbench(deps: {
       const who = sessions.find((s) => s.session_id === t.assignee);
       const change = (patch: TaskChange) => async (_: Input, key: string) => {
         await call("tasks/change", { ...patch, id, version: t.version, client_msg_id: key });
-        return task(id);
+        return task(id, back);
       };
       const controls = [
-        nav("编辑", () => taskForm(t)),
+        nav("编辑", () => taskForm(t, undefined, back)),
         nav("分配", async () =>
           page(
             "选择负责人",
@@ -279,7 +283,7 @@ export function workbench(deps: {
           }),
         );
       controls.push(
-        nav("新建子任务", () => taskForm(undefined, id)),
+        nav("新建子任务", () => taskForm(undefined, id, back)),
         nav("更新状态", async () =>
           menu(
             "更新状态",
@@ -289,29 +293,31 @@ export function workbench(deps: {
           ),
         ),
       );
-      if (t.parent_id) controls.push(nav("父任务", () => task(t.parent_id!)));
+      if (t.parent_id) controls.push(nav("父任务", () => task(t.parent_id!, back)));
       const children = tasks.filter((x) => x.parent_id === id);
       if (children.length)
         controls.push(
           nav(`子任务 · ${children.length}`, async () =>
-            page("子任务", children, (c) => [nav(`#${c.id} ${c.title.slice(0, 30)}`, () => task(c.id))]),
+            page("子任务", children, (c) => [nav(`#${c.id} ${c.title.slice(0, 30)}`, () => task(c.id, back))]),
           ),
         );
-      controls.push(nav("任务列表", taskList));
+      controls.push(nav("任务列表", back));
       return read(
         `#${id} ${t.title.slice(0, 40)}`,
         `${label[t.status]} · ${who ? name(who) : t.assignee === "owner" ? "我" : t.assignee || "未分配"}\n${t.start_date || "未排期"} — ${t.due_date || "无截止日期"}\n\n${t.notes}`,
         controls,
       );
     }
-    async function history(query: SessionSearchParams): Promise<FeishuCard> {
+    async function history(query: SessionSearchParams, previous?: Page): Promise<FeishuCard> {
+      const back = () => history(query, previous);
       const result = await call<SessionSearchResult>("session/search", { ...query, limit: 5 });
       const controls = result.items.flatMap((h) => [
         md(`${h.name || h.session_id.slice(0, 8)} · ${h.at}\n${h.snippet.slice(0, 220)}`),
-        nav(`${h.kind} #${h.seq} · 查看原文`, () => event(h.session_id, h.seq)),
+        nav(`${h.kind} #${h.seq} · 查看原文`, () => event(h.session_id, h.seq, back)),
       ]);
+      if (previous) controls.push(nav("上一页", previous));
       if (result.next_before != null)
-        controls.push(nav("更早记录", () => history({ ...query, before: result.next_before })));
+        controls.push(nav("更早记录", () => history({ ...query, before: result.next_before }, back)));
       if (!result.items.length) controls.push(md("没有匹配的记录"));
       return menu("历史检索", [...controls, nav("更改条件", () => searchForm(query))]);
     }
@@ -320,7 +326,7 @@ export function workbench(deps: {
         "跨会话检索",
         [
           ["query", "关键词或 kind:tool contains:路径 since:7d until:日期 group:分组", p.query],
-          ["sessions", "会话 ID，逗号分隔", p.scope?.session_ids?.join(",")],
+          ["sessions", "会话 ID，逗号分隔", p.scope?.session_ids?.join(",") ?? p.scope?.session_id ?? undefined],
           ["project", "项目根目录", p.scope?.project ?? ""],
           ["workspace", "精确工作区", p.scope?.workspace ?? ""],
           ["bots", "排除 Bot 填 0", p.scope?.include_bots === false ? "0" : "1"],
@@ -345,7 +351,7 @@ export function workbench(deps: {
         ],
       );
     }
-    async function event(session_id: string, seq: number): Promise<FeishuCard> {
+    async function event(session_id: string, seq: number, results?: Page): Promise<FeishuCard> {
       const win = await call<SessionHistoryAroundResult>("session/historyAround", {
         session_id,
         seq,
@@ -356,12 +362,13 @@ export function workbench(deps: {
       if (!ev) throw Error("原始事件已不可用");
       const text = JSON.stringify(ev.payload, null, 2);
       const controls = [nav("搜索此会话", () => history({ scope: { session_id } }))];
+      if (results) controls.push(nav("返回检索结果", results));
       if (win.links.length)
         controls.push(
           nav(`关联记录 · ${win.links.length}`, async () =>
             page("事件关联", win.links, (l) => [
-              nav(`${l.relation} · ${l.kind} #${l.seq}`, () => event(session_id, l.seq)),
-            ]),
+              nav(`${l.relation} · ${l.kind} #${l.seq}`, () => event(session_id, l.seq, results)),
+            ], [nav("返回原文", () => event(session_id, seq, results))]),
           ),
         );
       if (ev.kind === "turn_finished" || ev.kind === "agent_report") {
@@ -372,7 +379,7 @@ export function workbench(deps: {
       }
       return read(`${session_id.slice(0, 8)} · ${ev.kind} #${seq}`, text, controls);
     }
-    async function memories(query = "", offset = 0): Promise<FeishuCard> {
+    async function memories(query = "", offset = 0, index = 0): Promise<FeishuCard> {
       const rows = query
         ? (await call<MemorySearchResult>("memory/search", { query, workspace, limit: 50 })).hits.map(
             (x) => x.memory,
@@ -388,15 +395,17 @@ export function workbench(deps: {
         ),
       ];
       if (sid) extra.push(nav("预览会话记忆", () => digest(sid)));
+      if (offset > 0) extra.push(nav("上一批", () => memories("", offset - 25)));
       if (!query && rows.length === 25) extra.push(nav("继续加载", () => memories("", offset + 25)));
       return page(
         "记忆",
         rows,
-        (m) => [nav(`${m.scope} · ${m.title.slice(0, 30)}`, () => memory(m.id))],
+        (m, index) => [nav(`${m.scope} · ${m.title.slice(0, 30)}`, () => memory(m.id, () => memories(query, offset, index)))],
         extra,
+        index,
       );
     }
-    async function memory(id: string): Promise<FeishuCard> {
+    async function memory(id: string, back: Page = () => memories()): Promise<FeishuCard> {
       const m = await call<MemoryInfo>("memory/get", { id, workspace });
       return read(m.title, `${m.id}\n${m.scope} · ${m.workspace || "全局"} · ${m.kind}\n\n${m.content}`, [
         nav("编辑", () => memoryForm(m)),
@@ -420,7 +429,7 @@ export function workbench(deps: {
               ),
             ]
           : []),
-        nav("记忆列表", () => memories()),
+        nav("记忆列表", back),
       ]);
     }
     async function memoryForm(m?: MemoryInfo, preview = false, source = sid): Promise<FeishuCard> {
@@ -493,7 +502,7 @@ export function workbench(deps: {
       );
     }
     async function bots() {
-      return (await deps.sessions()).filter((s) => s.bot_scope);
+      return (await deps.sessions()).filter(s => s.bot_scope === "global" || (s.bot_scope === "workspace" && s.workspace === workspace));
     }
     async function library(filter = ""): Promise<FeishuCard> {
       const { templates } = await call<BotTemplates>("bot/templates");
@@ -526,15 +535,15 @@ export function workbench(deps: {
         ],
       );
     }
-    async function botList(): Promise<FeishuCard> {
+    async function botList(index = 0): Promise<FeishuCard> {
       const rows = await bots();
       return page(
         `Bot 工作台 · ${rows.length} 个`,
         rows,
-        (s) => [
+        (s, pageIndex) => [
           nav(
             `${draft(s.session_id) ? "草稿 · " : ""}${name(s)} · ${s.bot_scope === "global" ? "全局" : "工作区"}`,
-            () => bot(s.session_id),
+            () => bot(s.session_id, pageIndex),
           ),
         ],
         [
@@ -548,6 +557,7 @@ export function workbench(deps: {
             ]),
           ),
         ],
+        index,
       );
     }
     async function results(rows: SessionSummary[], errors: boolean): Promise<FeishuCard> {
@@ -625,7 +635,7 @@ export function workbench(deps: {
         ],
       );
     }
-    async function bot(id: string): Promise<FeishuCard> {
+    async function bot(id: string, index = 0): Promise<FeishuCard> {
       const s = (await bots()).find((s) => s.session_id === id);
       if (!s) throw Error("Bot 已归档或不可用");
       return read(name(s), `${s.bot_scope} · ${id}\n${s.bot_instructions || "暂无职责"}`, [
@@ -636,7 +646,7 @@ export function workbench(deps: {
         nav("最近交付", () => results([s], false)),
         nav("异常", () => results([s], true)),
         button("进入会话", { action: "select_session", sessionId: id, workspace: s.workspace }),
-        nav("Bot 工作台", () => botList()),
+        nav("Bot 工作台", () => botList(index)),
       ]);
     }
     async function compose(id: string, template?: BotTemplateInfo, plan?: ScheduleInfo): Promise<FeishuCard> {
@@ -649,7 +659,7 @@ export function workbench(deps: {
           page(
             `参考对话 · 已选 ${sources.length}`,
             chats,
-            (s) => [
+            (s, pageIndex) => [
               nav(
                 `${sources.includes(s.session_id) ? "✓ " : ""}${name(s).slice(0, 22)} · ${s.session_id.slice(0, 6)}`,
                 async () => {
@@ -658,7 +668,7 @@ export function workbench(deps: {
                     sources.push(s.session_id);
                     sourceNames.set(s.session_id, name(s));
                   } else sources.splice(i, 1);
-                  return redraw(Math.floor(chats.indexOf(s) / 5) * 5);
+                  return redraw(pageIndex);
                 },
               ),
             ],
@@ -796,7 +806,8 @@ export function workbench(deps: {
           : [nav("Bot 工作台", botList)],
       );
     }
-    async function runs(session_id: string, schedule_id?: string, before?: number): Promise<FeishuCard> {
+    async function runs(session_id: string, schedule_id?: string, before?: number, previous?: Page): Promise<FeishuCard> {
+      const back = () => runs(session_id, schedule_id, before, previous);
       const result = await call<ScheduleRunsResult>("schedule/runs", {
         session_id,
         schedule_id,
@@ -810,13 +821,16 @@ export function workbench(deps: {
           nav(`${stamp(r.scheduled_at)} · ${r.status}`, async () =>
             read(`运行 #${r.id}`, r.result || r.prompt, [
               nav("查看投递原文", () => event(session_id, r.seq)),
+              nav("返回运行记录", back),
               ...(r.result ? [nav("追加到 Bot 草稿", () => handoff(session_id, r.seq, r.result!))] : []),
             ]),
           ),
         ],
-        result.next_before != null
-          ? [nav("更早运行", () => runs(session_id, schedule_id, result.next_before!))]
-          : [],
+        [
+          ...(previous ? [nav("上一页", previous)] : []),
+          ...(result.next_before != null ? [nav("更早运行", () => runs(session_id, schedule_id, result.next_before!, back))] : []),
+          nav("返回 Bot", () => bot(session_id)),
+        ],
       );
     }
     switch (action.page) {

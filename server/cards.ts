@@ -10,7 +10,7 @@ import type {
   SessionShow,
   SessionUsageInfo,
 } from "./contracts.js";
-import { excerpt } from "./history.js";
+import { excerpt, pageOf } from "./history.js";
 import { splitMarkdownGreedy, tailMarkdownSafe } from "./markdown-split.js";
 import type { AgentProfileInfo, DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary, WebSearchRecord } from "./rpc-types.js";
 
@@ -63,8 +63,17 @@ function sessionBadge(session: SessionSummary): string {
   return parts.join(" · ");
 }
 
+function switchChats() {
+  return button("切换会话", { action: "open_sessions", current: true });
+}
+
+function rowLabel(index: number, name: string): string {
+  return `${index + 1} · ${name.length > 12 ? sliceSafe(name, 12) + "…" : name}`;
+}
+
 export function menuCard(title: string, template: string, elements: FeishuCard[], category?: HelpPage): FeishuCard {
-  const sections:Record<HelpPage,string>={home:"工作台",sessions:"会话",turns:"消息与文件",settings:"设置",tools:"运行状态",automation:"任务与 Bot",knowledge:"搜索与记忆"};
+  const sections:Record<HelpPage,string>={home:"工作台",sessions:"会话菜单",turns:"消息与文件",settings:"设置",tools:"运行状态",automation:"任务与 Bot",knowledge:"搜索与记忆"};
+  if (category && category !== "sessions") elements.push(switchChats());
   if (category) elements.push(button(`返回${sections[category]}`, {action:"open_help",page:category}));
   elements.push(button("返回帮助首页", {action:"open_help",page:"home"}));
   return card(title, template, elements);
@@ -512,6 +521,7 @@ export function sessionUnarchivedCard(input: {
   workspace?: string | null;
   name?: string | null;
   rebound: boolean;
+  bot?: boolean;
 }): FeishuCard {
   const label = input.name?.trim() || input.sessionId.slice(0, 8);
   const lines = [
@@ -526,7 +536,8 @@ export function sessionUnarchivedCard(input: {
   } else if (input.workspace) {
     elements.push(button("切换到该会话", { action: "select_session", sessionId: input.sessionId, workspace: input.workspace }, "primary"));
   }
-  elements.push(button("查看会话列表", { action: "open_sessions", ...(input.workspace ? { workspace: input.workspace } : {}) }));
+  elements.push(input.bot ? button("查看 Bots", { action: "open_sessions", bots: true })
+    : button("查看会话列表", { action: "open_sessions", workspace: input.workspace ?? undefined }));
   return menuCard("praxis · 已取消归档", "green", elements, "sessions");
 }
 
@@ -576,32 +587,32 @@ export function attentionCard(input: {
   items: Array<{ session: SessionSummary; reasons: string[] }>;
   currentSessionId: string | null;
   watchedIds?: string[];
+  page?: number;
 }): FeishuCard {
-  const MAX_ITEMS = 10;
-  const shown = input.items.slice(0, MAX_ITEMS);
+  const { items: shown, page, pages } = pageOf(input.items, 10, input.page ?? 0);
   const elements: Array<Record<string, unknown>> = [
     md(`共 **${input.items.length}** 个非归档会话需要关注：`),
   ];
-  for (const { session, reasons } of shown) {
+  if (pages > 1) elements.push(md(`第 ${page + 1}/${pages} 页`));
+  for (const [index, { session, reasons }] of shown.entries()) {
     const isCurrent = session.session_id === input.currentSessionId;
     const isWatched = input.watchedIds?.includes(session.session_id) ?? false;
     const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : ""].filter(Boolean).join(" ");
     elements.push(md(
-      `${tags ? `${tags} ` : ""}**${sessionLabel(session)}**\n工作区：${workspaceName(session.workspace)} · ${reasons.join(" · ")}`,
+      `${index + 1} · ${tags ? `${tags} ` : ""}**${sessionLabel(session)}**\n工作区：${workspaceName(session.workspace)} · ${reasons.join(" · ")}`,
     ));
     elements.push(button(
-      "切换",
+      `切换 ${index + 1}`,
       { action: "select_session", sessionId: session.session_id, workspace: session.workspace },
       session.waiting ? "primary" : "default",
     ));
     elements.push(button(
-      isWatched ? "取消关注" : "关注",
-      { action: "toggle_watch", sessionId: session.session_id, workspace: session.workspace },
+      `${isWatched ? "取消关注" : "关注"} ${index + 1}`,
+      { action: "toggle_watch", sessionId: session.session_id, attention: true, page },
     ));
   }
-  if (input.items.length > MAX_ITEMS) {
-    elements.push(md(`另有 ${input.items.length - MAX_ITEMS} 个会话，可点击“全部会话”查看。`));
-  }
+  if (page > 0) elements.push(button("上一页", { action: "open_attention", page: page - 1 }));
+  if (page + 1 < pages) elements.push(button("下一页", { action: "open_attention", page: page + 1 }));
   elements.push(button("全部会话", { action: "open_sessions" }));
   elements.push(button("总览", { action: "open_overview" }));
   return menuCard("praxis · 待处理事项", "orange", elements, "tools");
@@ -801,6 +812,9 @@ export function createCardBuilders(): CardBuilders {
       if (meta?.outlineBefore !== undefined) {
         elements.push(button("返回回复目录", { action: "open_outline", sessionId: meta.sessionId, beforeSeq: meta.outlineBefore || undefined }));
       }
+      if (isFinalPart && (running || meta?.sessionId)) {
+        elements.push(button("切换会话", { action: "open_sessions", current: true, fromReply: true }));
+      }
       const baseTitle = meta?.label ? `praxis · ${meta.label} · ${STATUS_LABEL[status]}` : STATUS_TITLE[status];
       const title = part
         ? (meta?.continuation || part.index > 0
@@ -891,6 +905,7 @@ export function createCardBuilders(): CardBuilders {
         md(sessionId ? `会话 \`${sessionId.slice(0, 8)}\`\n${text}` : text),
         button("继续设置", { action: "open_help", page: sessionId ? "settings" : "turns" }),
         button("当前状态", { action: "open_status", sessionId }),
+        switchChats(),
       ]);
     },
 
@@ -899,127 +914,78 @@ export function createCardBuilders(): CardBuilders {
     },
 
     workspacePicker(input) {
-      const MAX_PICKER_ENTRIES = 30;
-      const elements: Array<Record<string, unknown>> = [];
+      const { items, page, pages } = pageOf(input.workspaces, 10, input.page ?? 0);
+      const elements: FeishuCard[] = [];
       if (input.prompt) elements.push(md(input.prompt));
-      if (input.workspaces.length === 0) {
-        elements.push(md("没有可用的已信任工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。"));
-      } else {
-        const shown = input.workspaces.slice(0, MAX_PICKER_ENTRIES);
-        for (const workspace of shown) {
-          const name = workspaceName(workspace);
-          const isCurrent = workspace === input.current;
-          elements.push(md(isCurrent ? `\`${workspace}\` · **当前**` : `\`${workspace}\``));
-          elements.push(button(
-            name,
-            { action: "select_workspace", workspace },
-            isCurrent ? "primary" : "default",
-          ));
-        }
-        if (input.workspaces.length > shown.length) {
-          elements.push(md(`还有 ${input.workspaces.length - shown.length} 项未展示`));
-        }
+      if (!items.length) elements.push(md("没有可用的已信任工作区。请先在电脑上进入项目目录运行 `praxis trust allow`。"));
+      if (pages > 1) elements.push(md(`第 ${page + 1}/${pages} 页`));
+      for (const [index, workspace] of items.entries()) {
+        const current = workspace === input.current;
+        elements.push(md(`${index + 1} · \`${workspace}\`${current ? " · **当前**" : ""}`));
+        elements.push(button(rowLabel(index, workspaceName(workspace)),
+          { action: "select_workspace", workspace }, current ? "primary" : "default"));
       }
+      if (page > 0) elements.push(button("上一页", { action: "open_workspace", page: page - 1 }));
+      if (page + 1 < pages) elements.push(button("下一页", { action: "open_workspace", page: page + 1 }));
+      if (input.current) elements.push(switchChats());
+      elements.push(button("全部会话", { action: "open_sessions" }));
       return menuCard("praxis · 选择工作区", "grey", elements, "sessions");
     },
 
-    workspaceSwitched(workspace) {
-      return menuCard("praxis · 已切换工作区", "green", [
-        md(`已切换到 ${workspaceName(workspace)}\n\`${workspace}\``),
-        button("在此工作区新建会话", { action: "new_session", workspace }, "primary"),
-        button("查看全部会话", { action: "open_sessions", workspace }),
-      ], "sessions");
-    },
-
     sessionPicker(input) {
-      const elements: Array<Record<string, unknown>> = [];
+      const elements: FeishuCard[] = [];
       const scope = input.bots ? { bots: true } : input.workspaceFilter ? { workspace: input.workspaceFilter } : {};
       const archived = input.includeArchived ? { includeArchived: true } : {};
       const filters = { ...scope, ...archived };
-
       if (input.prompt) elements.push(md(input.prompt));
-      const filterLabel = input.bots ? "Bots" : input.workspaceFilter ? workspaceName(input.workspaceFilter) : "全部工作区";
+      const label = input.bots ? "Bots" : input.workspaceFilter ? `\`${input.workspaceFilter}\`` : "全部工作区";
       const archiveFlag = input.includeArchived ? " · 含已归档" : "";
-      elements.push(md(`筛选：**${filterLabel}**${archiveFlag} · 第 ${input.page + 1}/${input.pages} 页`));
-      if (input.sessions.length === 0) {
+      elements.push(md(`${label}${archiveFlag} · 最近回复优先 · 第 ${input.page + 1}/${input.pages} 页`));
+      if (input.currentSessionId) {
+        elements.push(button(`回到当前会话 · ${input.currentSessionId.slice(0, 8)}`, { action: "open_status", sessionId: input.currentSessionId }));
+      }
+      if (!input.sessions.length) {
         elements.push(md(input.bots
           ? "还没有可用的 Bot。点「新建 Bot」选择模板，再设置职责和第一项任务。"
-          : "（当前没有符合条件的会话，可直接新建一个会话）"));
+          : "没有符合条件的会话。可选择工作区或新建会话。"));
+      }
+      for (const [index, session] of input.sessions.entries()) {
+        const current = session.session_id === input.currentSessionId;
+        const watched = input.watchedIds?.includes(session.session_id);
+        const ws = input.bots && session.bot_scope !== "workspace" ? "全局"
+          : `${input.bots ? "当前工作区 · " : ""}${workspaceName(session.workspace)}`;
+        const tags = [current && "**[当前]**", watched && "**[关注]**", session.archived_at != null && "**[已归档]**"].filter(Boolean);
+        elements.push(md(`${index + 1} · ${[...tags, `**${sessionLabel(session)}**`].join(" ")}\n${ws} · ${sessionBadge(session)}`));
+        const short = rowLabel(index, session.name?.trim() || session.title?.trim() || session.session_id.slice(0, 8));
+        if (!current) {
+          elements.push(button(`切换到 ${short}`, {
+            action: "select_session", sessionId: session.session_id, workspace: session.workspace,
+            page: input.workspaceFilter || input.bots ? input.page : 0, ...archived,
+          }, session.waiting || session.state === "running" ? "primary" : "default"));
+        }
+        elements.push(button(`${watched ? "取消关注" : "关注"} ${short}`, {
+          action: "toggle_watch", sessionId: session.session_id, page: input.page, ...filters,
+        }));
+      }
+      if (input.page > 0) elements.push(button("上一页", { action: "sessions_page", page: input.page - 1, ...filters }));
+      if (input.page + 1 < input.pages) elements.push(button("下一页", { action: "sessions_page", page: input.page + 1, ...filters }));
+      if (input.bots) {
+        elements.push(button("新建 Bot", { action: "open_work", page: "templates" }), button("任务与计划", { action: "open_work", page: "bots" }));
+        elements.push(button("查看普通会话", { action: "open_sessions", current: true, ...archived }));
       } else {
-        for (const session of input.sessions) {
-          const isCurrent = session.session_id === input.currentSessionId;
-          const isWatched = input.watchedIds?.includes(session.session_id) ?? false;
-          const isArchived = session.archived_at != null;
-          const ws = input.bots
-            ? session.bot_scope === "workspace" ? `当前工作区 · ${workspaceName(session.workspace)} · ` : "全局 · "
-            : `${workspaceName(session.workspace)} · `;
-          const title = sessionLabel(session);
-          const badge = sessionBadge(session);
-          const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : "", isArchived ? "**[已归档]**" : ""].filter(Boolean).join(" ");
-          elements.push(md(`${tags ? `${tags} ` : ""}**${title}**\n${ws}${badge}`));
-          const shortLabel = session.name?.trim() || session.session_id.slice(0, 8);
-          if (!isCurrent) {
-            elements.push(button(
-              `切换到 ${shortLabel}`,
-              { action: "select_session", sessionId: session.session_id, workspace: session.workspace },
-              session.waiting || session.state === "running" ? "primary" : "default",
-            ));
-          }
-          elements.push(button(
-            isWatched ? `取消关注 ${shortLabel}` : `关注 ${shortLabel}`,
-            {
-              action: "toggle_watch",
-              sessionId: session.session_id,
-              page: input.page,
-              ...filters,
-            },
-          ));
+        const createWs = input.workspaceFilter ?? input.currentWorkspace;
+        if (createWs) elements.push(button(`新建会话 (${workspaceName(createWs)})`, { action: "new_session", workspace: createWs }, "primary"));
+        if (input.workspaceFilter) elements.push(button("全部会话", { action: "open_sessions", ...archived }));
+        if (input.currentWorkspace && input.workspaceFilter !== input.currentWorkspace) {
+          elements.push(button("当前工作区会话", { action: "open_sessions", current: true, ...archived }));
         }
+        elements.push(button("查看 Bots", { action: "open_sessions", bots: true, ...archived }));
       }
-      if (input.pages > 1) {
-        if (input.page > 0) {
-          elements.push(button("上一页", {
-            action: "sessions_page",
-            page: input.page - 1,
-            ...filters,
-          }));
-        }
-        if (input.page < input.pages - 1) {
-          elements.push(button("下一页", {
-            action: "sessions_page",
-            page: input.page + 1,
-            ...filters,
-          }));
-        }
-      }
-      if (input.bots) elements.push(button("新建 Bot",{action:"open_work",page:"templates"}),button("任务与计划",{action:"open_work",page:"bots"}));
-      if (!input.bots) {
-        const createWs = input.workspaceFilter ?? input.currentWorkspace ?? input.workspaces[0];
-        if (createWs) {
-          elements.push(button(`新建会话 (${workspaceName(createWs)})`, { action: "new_session", workspace: createWs }, "primary"));
-        }
-        if (input.workspaceFilter) {
-          elements.push(button("查看全部工作区会话", {
-            action: "open_sessions",
-            ...archived,
-          }));
-        }
-      }
-      elements.push(button(input.bots ? "查看普通会话" : "查看 Bots", {
-        action: "open_sessions",
-        ...(!input.bots ? { bots: true } : {}),
-        ...archived,
-      }));
+      elements.push(button("选择工作区", { action: "open_workspace" }));
       elements.push(button(input.includeArchived ? "隐藏已归档" : "查看含已归档", {
-        action: "open_sessions",
-        ...scope,
-        ...(!input.includeArchived ? { includeArchived: true } : {}),
+        action: "open_sessions", ...scope, includeArchived: !input.includeArchived,
       }));
-      elements.push(button("刷新", {
-        action: "sessions_page",
-        page: input.page,
-        ...filters,
-      }));
+      elements.push(button("刷新", { action: "sessions_page", page: input.page, ...filters }));
       return menuCard(input.bots ? "praxis · Bots" : "praxis · 选择会话", "grey", elements, "sessions");
     },
 
@@ -1044,7 +1010,10 @@ export function createCardBuilders(): CardBuilders {
         button("当前状态", { action: "open_status", sessionId: input.sessionId }),
         button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId: input.sessionId, workspace: input.workspace }),
         button("待交付队列", { action: "open_queue", sessionId: input.sessionId }),
-        button("切换会话", { action: "open_sessions" }),
+        button(input.bot ? "返回 Bots" : "当前工作区会话", {
+          action: "open_sessions", current: !input.bot, bots: input.bot,
+          page: input.page ?? 0, includeArchived: input.includeArchived,
+        }, "primary"),
       ], "sessions");
     },
 
@@ -1075,30 +1044,32 @@ export function createCardBuilders(): CardBuilders {
         ].join("\n");
         elements.push(md(table));
       }
-      const switchable = [...waiting, ...running, ...idle.slice(0, 6)];
+      const { items: switchable, page, pages } = pageOf(sessions, 10, input.page ?? 0);
       if (switchable.length === 0) {
         elements.push(md("**会话**：暂无历史会话"));
       } else {
         elements.push(md(`**会话概览**（等待 ${waiting.length} · 运行 ${running.length} · 空闲 ${idle.length}）`));
-        for (const s of switchable) {
+        for (const [index, s] of switchable.entries()) {
           const isCurrent = s.session_id === currentSessionId;
           const isWatched = input.watchedIds?.includes(s.session_id) ?? false;
           const ws = workspaceName(s.workspace);
           const tags = [isCurrent ? "**[当前]**" : "", isWatched ? "**[关注]**" : ""].filter(Boolean).join(" ");
-          elements.push(md(`${tags ? `${tags} ` : ""}${sessionLabel(s)} · ${ws} · ${sessionBadge(s)}`));
+          elements.push(md(`${index + 1} · ${tags ? `${tags} ` : ""}${sessionLabel(s)} · ${ws} · ${sessionBadge(s)}`));
           if (!isCurrent) {
             elements.push(button(
-              `切换 · ${s.name?.trim() || s.session_id.slice(0, 8)}`,
+              `切换 ${rowLabel(index, s.name?.trim() || s.session_id.slice(0, 8))}`,
               { action: "select_session", sessionId: s.session_id, workspace: s.workspace },
               s.waiting ? "primary" : "default",
             ));
           }
         }
-        if (idle.length > 6) {
-          elements.push(md(`另有 ${idle.length - 6} 个空闲会话，点“全部会话”翻页查看。`));
-        }
+        if (pages > 1) elements.push(md(`第 ${page + 1}/${pages} 页`));
+        if (page > 0) elements.push(button("上一页", { action: "open_overview", page: page - 1 }));
+        if (page + 1 < pages) elements.push(button("下一页", { action: "open_overview", page: page + 1 }));
       }
-      elements.push(button("刷新总览", { action: "open_overview" }, "primary"));
+      elements.push(button("待处理事项", { action: "open_attention" }));
+      elements.push(button("查看 Bots", { action: "open_sessions", bots: true }));
+      elements.push(button("刷新总览", { action: "open_overview", page }, "primary"));
       elements.push(button("全部会话", { action: "open_sessions" }));
       return menuCard("praxis · 总览", template, elements, "tools");
     },
@@ -1142,7 +1113,6 @@ export function createCardBuilders(): CardBuilders {
         button("查看历史", { action: "open_history", sessionId }, "primary"),
         button("待交付队列", { action: "open_queue", sessionId }),
         button(input.watched ? "取消关注" : "关注此会话", { action: "toggle_watch", sessionId, workspace }),
-        button("切换会话", { action: "open_sessions" }),
         button("模型与权限", { action: "open_help", page: "settings" }),
         button("忙时行为", { action: "open_control", kind: "behavior" }),
         button("刷新", { action: "open_status", sessionId }),
@@ -1183,6 +1153,7 @@ export function createCardBuilders(): CardBuilders {
           { ...button("发送文字", { action: "send_draft", sessionId }, "primary"), name: "submit", form_action_type: "submit" },
         ] });
       }
+      elements.push(switchChats());
       return card("praxis · 已分叉", "green", elements);
     },
 
@@ -1314,7 +1285,7 @@ export function createCardBuilders(): CardBuilders {
     },
 
     navigationError(message) {
-      return menuCard("praxis · 无法打开页面", "orange", [{ tag: "div", text: plain(excerpt(message, 500)) }]);
+      return menuCard("praxis · 无法打开页面", "orange", [{ tag: "div", text: plain(excerpt(message, 500)) }, switchChats(), button("选择工作区", { action: "open_workspace" })]);
     },
 
     help(page = "home", context) {
@@ -1334,7 +1305,7 @@ export function createCardBuilders(): CardBuilders {
       const groups = {
         automation:["任务与 Bot","`/tasks` 创建、认领、分配和跟进共享任务。`/bots` 切换、关注或创建 Bot。管理计划请先打开目标 Bot。"],
         knowledge:["搜索与记忆","`/history` 查历史 · `/search 关键词` 查网页 · `/file 路径` 查文件 · `/forum` 读讨论 · `/refine` 提炼记忆"],
-        sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions [archived]` 切换会话 · `/bots [archived]` 选择 Bot\n`/new [--worktree]` 新建（支持 `--worktree` / `-w` 隔离工作树） · `/agent [profile]` 启动外部 ACP Agent\n`/advisor [问题]` 基于当前交接创建只读 Advisor · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/archive` 归档当前会话 · `/unarchive [id]` 取消归档 · `/watch` 关注进度 · `/unwatch [id]` 取消关注"],
+        sessions: ["会话与工作区", "`/workspace` 选择工作区 · `/sessions [--all] [archived]` 切换会话 · `/bots [archived]` 选择 Bot\n`/new [--worktree]` 新建（支持 `--worktree` / `-w` 隔离工作树） · `/agent [profile]` 启动外部 ACP Agent\n`/advisor [问题]` 基于当前交接创建只读 Advisor · `/fork [名]` 派生分支 · `/name 名字` 重命名\n`/archive` 归档当前会话 · `/unarchive [id]` 取消归档 · `/watch` 关注进度 · `/unwatch [id]` 取消关注"],
         turns: ["消息与回合", "`/btw <问题>` 旁路提问（运行中可用） · `/verify [重点]` 只读核验上轮回复\n`/file 路径[:行]` 查看与引用文件 · `/handoff [--file 路径] [说明]` 生成跨 Agent 交接总结 · `/handoff show <ID>` 查看交接 · `/sources` 会话搜索来源 · `/search 关键词` 网页搜索 · `/fetch URL` 网页读取 · `/scrape URL` 正文抓取 · `/map URL` 站点链接发现 · `/crawl URL|job_id` 爬取或查状态\n`/artifacts` 产物清单 · `/jobs` 持久任务 · `/outline` 回复目录 · `/history [more]` 历史 · `/queue [clear]` 查看或清空队列 · `/drop <seq>` 删除一项\n`/behavior [queue|steer|redirect]` 设置忙时行为\n`/steer 内容` 补充 · `/redirect 内容` 改向 · `/cancel` 取消"],
         settings: ["模型与权限", "`/model [名]` 模型 · `/mode [build|plan]` 模式 · `/effort [级]` 推理强度\n`/permissions [auto --network --gpu --writable /path]` 沙箱权限\n`/goal [clear|文本]` 目标 · `/auto [unlimited] [turns=N time=1h cost=5] [任务]` 自主运行 · `/auto off` 停止"],
         tools: ["状态与维护", "`/overview` 总览 · `/attention` 待处理事项 · `/status` 当前状态 · `/trace` 用量与缓存追踪 · `/logs [行数]` 本机查看方法\n`/forum` 全局多 Agent 论坛（`list/show/post/reply`）\n`/compact` 压缩 · `/fold` 折叠 · `/unfold` 展开 · `/reload` 重载\n`/diff` 变更 · `/revert` 撤销 · `/refine [global]` 提炼 · `/distill [global] <目标>` 蒸馏技能"],
@@ -1353,6 +1324,7 @@ export function createCardBuilders(): CardBuilders {
             md("查原始证据可从搜索结果打开事件，再沿关联记录回到命令或输出。"),
           ],
           sessions: () => [
+            ...(workspace && context?.binding?.bot_scope !== "global" ? [switchChats()] : []),
             button("Bots", { action: "open_sessions", bots: true }),
             button("全部会话", { action: "open_sessions" }),
             button("工作区", { action: "open_workspace" }),
@@ -1380,8 +1352,8 @@ export function createCardBuilders(): CardBuilders {
         return menuCard("Praxis · "+title,"blue",[summary,...actions[page](),reference]);
       }
       const tasks = pending ? [button(`处理 ${pending} 项审批或提问`, {action:"open_attention"},"primary")] : [];
-      const quick = sessionId ? [button("当前状态",{action:"open_status",sessionId}),button("切换会话",{action:"open_sessions"})] :
-        [button("选择工作区",{action:"open_workspace"},"primary"),button("继续已有会话",{action:"open_sessions"})];
+      const quick = sessionId ? [button("当前状态", { action: "open_status", sessionId }), switchChats()]
+        : [button("选择工作区", { action: "open_workspace" }, "primary"), workspace ? switchChats() : button("继续已有会话", { action: "open_sessions" })];
       return card("Praxis · 工作台",pending?"orange":"blue",[
         summary, ...tasks,
         md(sessionId?"直接发文字或图片继续当前对话。忙时按已选方式交付。":"先选工作区或已有会话，也可以直接发送任务。"),

@@ -143,7 +143,7 @@ praxis-bridge telegram --env-file ./telegram.env \
 Telegram-native UX features:
 - **Readable Mobile HTML & Streaming**: converts Markdown, tables (monospace `<pre>`), and `reasoning` (`<blockquote expandable>`) to Telegram HTML with a streaming tail window (`~3300` chars) and tag-balanced 4096-character truncation; throttles live card edits to 1.5s.
 - **Native Feedback**: sends `typing` chat actions while a turn runs, registers the `/` command menu (`setMyCommands`) and strips `@bot` suffixes, and applies best-effort message reactions (`👀` accepted, `⚡` reply-steer, `✅` done, `❌` failed).
-- **Reply-to-Message Interactions**: replying to a running turn message (without `/`) automatically routes as `/steer`; replying to a decision/question/form card submits `decision/answer` directly (single-choice questions also render one-tap inline option buttons).
+- **Reply-to-Message Interactions**: Replying to a running card without a leading `/` steers that card’s original turn even after you switch chats. Replying to a decision/question/form card submits `decision/answer` directly (single-choice questions also render one-tap inline option buttons).
 - **Long Reply Attachments**: automatically sends `reply-<turn>.md` as a document when a completed turn exceeds 3500 characters.
 - **Topics Mode (`1 Topic = 1 Session`)**: when `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` is set, each Forum Topic (`chatId#threadId`) binds independently to its own Praxis session.
 
@@ -192,6 +192,10 @@ If the list is empty, try `/bots archived` and check the host, directory trust a
 
 ## Chat
 
+Send `/workspace` and pick a project to open its chats. After choosing a chat, tap **当前工作区会话** to return to that page, or **切换会话** on a reply to open a separate list. Browsing, refreshing and watching keep the current message target. Select another chat to change it.
+
+Chats and Bots are sorted by the latest nonempty assistant reply. Until the first reply, the latest user message supplies the time. Empty chats appear last. This ordering requires a daemon that returns `last_activity_at` in `sessions/list`.
+
 Plain text or images start a turn when the chat is idle, and call `inbox/queue` when a turn is open. An image message, or a post with images, downloads the image resources from Feishu and sends them as `images` with the message; an image with no other text is sent with `请看这张图片。` because Praxis rejects an empty message.
 
 When an unbound chat sends plain text, a picker opens if any project chats exist; otherwise one trusted workspace is bound directly, multiple trusted workspaces return the picker card without sending the message to the daemon, and zero trusted workspaces reply that `praxis trust allow` is needed first.
@@ -203,13 +207,13 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/overview` | Shows the daemon overview card (process health, active/waiting/idle sessions with quick switch buttons). |
 | `/bots [archived]` | Switch to or watch an authorized global Bot or a Bot in the selected workspace. `archived` includes archived Bots. |
 | `/archive` / `/unarchive [id]` | Archive the current session or Bot, or restore it by ID. Without an ID, restore the last one archived in this chat. |
-| `/sessions [filter]` | Lists project chats across all trusted workspaces (or filtered by workspace name/path), with current/watched badges, switch/watch toggles, and pagination. |
+| `/sessions [filter] [archived]` | Lists chats in the current workspace, or all trusted workspaces when no project is selected. Use a workspace name or path to filter, `--all` to see all projects, and `archived` to include archived chats. |
 | `/new [--worktree\|-w]` | Creates and binds a new session in the current workspace (or asks to pick a workspace). Pass `--worktree` or `-w` to isolate it in a dedicated git worktree. |
 | `/agent [profile]` | Lists configured external ACP agent profiles (OpenCode, Pi, Codex, Claude, Cursor, Kilo) via `agents/profiles` as one-click buttons, or launches and binds the specified profile directly (`control` required). |
 | `/advisor [question]` | Generates a `prompt` handoff from the current session, creates a new watched session in read-only `plan` mode (`SetMode(plan)` + `SetPermissions(read-only)`), and starts an advisor turn with the handoff plus optional question. |
 | `/fork [prompt]` | Forks the current session (optionally sending `prompt` as the first turn) and switches the chat to it. |
 | `/watch [session_id]` / `/unwatch [session_id]` | Watches or unwatches a session so its live reply cards, tool/retry/quota activity, and pending approval cards still arrive after switching chats. |
-| `/workspace` | Sends a card of trusted workspaces to choose or switch the workspace for this chat (resets its bound session). |
+| `/workspace` | Opens the trusted workspace list. Selecting the same workspace keeps the active chat. Choosing another workspace clears the previous chat selection. |
 | `/model [text]` | Lists the models from `models/list` (10 per page, bound to the current session). Sets an exact key/id directly or filters case-insensitively. |
 | `/mode [build\|plan]` | Shows buttons or sets the session mode. |
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | Shows buttons or sets the reasoning effort. |

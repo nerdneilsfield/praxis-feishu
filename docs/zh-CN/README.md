@@ -141,7 +141,7 @@ praxis-bridge telegram --env-file ./telegram.env \
 Telegram 原生体验特性：
 - **移动端 HTML 排版与流式尾窗**：将 Markdown、表格（等宽 `<pre>`）和思考过程（原生可折叠 `<blockquote expandable>`）转为 Telegram HTML，运行中长输出自动跟随最新尾部窗口（~3300 字），并按标签闭合安全截断在 4096 字符内；实时刷新节流为 1.5 秒。
 - **原生状态与快捷交互**：回合运行期间持续发送 `typing` 状态；启动时注册 `/` 命令菜单（`setMyCommands`）并自动剥离命令中的 `@bot` 后缀；支持尽最大努力的表情回应（`👀` 已接收、`⚡` 回复插话、`✅` 完成、`❌` 失败）。
-- **原生回复（Reply-to-Message）交互**：回复运行中的答复消息（非 `/` 开头）会自动转为 `/steer` 插话；回复问题 / 表单决策卡可直接提交 `decision/answer`（单选题还会直接附带点选按钮）。
+- **原生回复（Reply-to-Message）交互**：用非 `/` 开头的消息回复运行卡时，即使已切换会话，`/steer` 也会发给原卡对应的回合。回复问题 / 表单决策卡可直接提交 `decision/answer`（单选题还会直接附带点选按钮）。
 - **长回复自动附件**：当完成回复正文超过 3500 字时，自动附带发送 `reply-<turn>.md` 文档方便移动端阅读与复制。
 - **Topics 分话题模式（`1 Topic = 1 Session`）**：配置 `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` 后，群内每个 Topic（`chatId#threadId`）独立绑定各自的工作区与 Praxis 会话。
 
@@ -191,6 +191,10 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 
 ## 聊天
 
+发送 `/workspace`，选择工作区后就能看到会话。进入聊天后，点 **当前工作区会话** 返回原页，也可以在回复卡上点 **切换会话** 另开列表。浏览、刷新和关注都保留当前发送目标。点 **切换到** 后，下一条普通消息才会发往选中的会话。
+
+普通会话和 Bot 按助手最后一条非空回复的时间倒序排列。尚无回复时取最近一条用户消息的时间，空会话排在最后。此排序需要 Daemon 在 `sessions/list` 中返回 `last_activity_at`。
+
 空闲时，普通文字或图片开始一个回合；已有回合时调用 `inbox/queue`。图片消息或带图的富文本消息会从飞书下载图片资源，随消息以 `images` 发送；没有其他文字的纯图片消息会附带 `请看这张图片。`，因为 Praxis 拒绝空消息。
 
 未绑定会话的聊天收到普通文字时：若已有普通会话则弹出选择卡；否则只有一个已信任工作区会直接绑定并继续，有多个时回复工作区选择卡并提示“选好后再发一次”（该消息不发给 Daemon），没有时提示先在电脑上运行 `praxis trust allow`。
@@ -202,13 +206,13 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 | `/overview` | 显示 Daemon 总览卡（进程健康状况，运行中 / 等待审批 / 空闲会话及快速切换按钮）。 |
 | `/bots [archived]` | 选择或关注已授权的全局 Bot 或当前工作区的 Bot。加 `archived` 同时显示已归档的 Bot。 |
 | `/archive` / `/unarchive [id]` | 归档当前会话或 Bot，或按 ID 恢复。省略 ID 时恢复本聊天最近一次归档的条目。 |
-| `/sessions [筛选]` | 分页列出全部已信任工作区的普通会话（可按工作区名或路径过滤），显示当前/关注标记与切换、关注按钮。 |
+| `/sessions [筛选] [archived]` | 默认列出当前工作区的普通会话。未选项目时列出全部可信工作区的会话。用工作区名或路径筛选，`--all` 查看全部工作区，`archived` 包含已归档会话。 |
 | `/new [--worktree\|-w]` | 在当前工作区新建并绑定一个会话（未绑定工作区时弹出选择卡）；带 `--worktree` 或 `-w` 时创建隔离 git worktree。 |
 | `/agent [profile]` | 列出配置的外部 ACP Agent Profile（OpenCode / Pi / Codex / Claude / Cursor / Kilo）并提供一键启动卡片，或直接按指定 profile 创建并绑定会话（需 `control` 权限）。 |
 | `/advisor [问题]` | 为当前会话生成 `prompt` 交接摘要，创建同工作区新会话并切为只读 `plan` 模式（`SetMode(plan)` + `SetPermissions(read-only)`），绑定并关注后带着交接摘要与可选问题启动分析回合。 |
 | `/fork [prompt]` | 从当前会话派生分叉（可选传入首条消息）并切换过去。 |
 | `/watch [session_id]` / `/unwatch [session_id]` | 关注或取消关注会话；与当前发送目标解耦，切换到其他会话后仍会接收已关注会话的回复卡、进度和审批卡片。 |
-| `/workspace` | 发出已信任工作区的选择卡，点击后切换当前聊天绑定的工作区并清空当前会话绑定。 |
+| `/workspace` | 列出已信任的工作区。重选当前工作区会保留活跃会话，选择其他工作区会解除原会话绑定。 |
 | `/model [文字]` | 用 `models/list` 发模型卡（每页 10 个，按钮绑定原会话，防切换后误改）。精确匹配 key/id 直接切换，其余按子串筛选。 |
 | `/mode [build\|plan]` | 显示按钮或直接设置当前会话模式。 |
 | `/effort [none\|minimal\|low\|medium\|high\|xhigh\|max]` | 同 `/mode`，用于推理 effort。 |

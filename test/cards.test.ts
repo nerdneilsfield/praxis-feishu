@@ -152,7 +152,7 @@ describe("cards", () => {
     expect(text).toContain("/work/beta");
     expect(text).toContain("当前");
     expect(text).toContain('"action":"select_workspace"');
-    expect(json(cards.workspaceSwitched("/work/alpha"))).toContain("已切换到 alpha");
+    expect(text).toContain('"action":"open_sessions"');
     expect(json(cards.help("sessions"))).toContain("/workspace");
     expect(json(cards.help("tools"))).toContain("/status");
   });
@@ -244,8 +244,12 @@ describe("cards", () => {
     const manyWorkspaces = Array.from({ length: 45 }, (_, i) => `/work/ws-${i}`);
     const wsCard = cards.workspacePicker({ workspaces: manyWorkspaces, current: "/work/ws-0" });
     const wsText = json(wsCard);
-    expect(wsText).toContain("还有 15 项未展示");
-    expect(wsText).not.toContain("ws-30");
+    expect(wsText).toContain("下一页");
+    expect(wsText).not.toContain("ws-10");
+    const last = json(cards.workspacePicker({ workspaces: manyWorkspaces, current: null, page: 4 }));
+    expect(last).toContain("ws-44");
+    expect(last).toContain("上一页");
+    expect(last).not.toContain("下一页");
 
     const manyQueue = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, kind: "queue", text: `msg ${i + 1}` }));
     const qCard = cards.queue({ sessionId: "sess-1", paused: true, items: manyQueue });

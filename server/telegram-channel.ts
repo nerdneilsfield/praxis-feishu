@@ -43,7 +43,7 @@ export const TELEGRAM_BOT_COMMANDS: readonly BotCommand[] = [
   { command: "status", description: "查看当前会话或 Daemon 状态" },
   { command: "tasks", description: "管理共享任务、子任务和分配" },
   { command: "bots", description: "列出并切换 Praxis Bot" },
-  { command: "sessions", description: "列出并切换会话" },
+  { command: "sessions", description: "当前工作区会话（--all 查看全部）" },
   { command: "new", description: "在当前工作区新建会话" },
   { command: "workspace", description: "选择或切换工作区" },
   { command: "model", description: "查看或切换模型" },
@@ -598,7 +598,7 @@ export function createTelegramChannel(
   const callbackStore = new Map<string, TelegramCallbackEntry>();
   const tokensByMessage = new Map<string, string[]>();
   const pendingForms = new Map<string, TelegramFormSpec>();
-  const runningTurnMessages = new Map<string, { sessionId: string; turnId: string; chatKey: string }>();
+  const runningTurnMessages = new Map<string, { sessionId: string; turnId: string }>();
   const updateQueues = new Map<string, { tail: Promise<void>; inFlight: number }>();
   let callbackSeq = 0;
 
@@ -880,7 +880,7 @@ export function createTelegramChannel(
           setBounded(
             runningTurnMessages,
             event.messageId,
-            { sessionId: event.sessionId, turnId: event.turnId, chatKey: event.chatId },
+            { sessionId: event.sessionId, turnId: event.turnId },
             MAX_TRACKED_MESSAGES,
           );
         }
@@ -1062,21 +1062,22 @@ export function createTelegramChannel(
 
         // 2. Reply to an active running turn's reply card -> auto /steer.
         let text = normalizedText;
-        let steered = false;
-        if (replyKey && runningTurnMessages.has(replyKey) && !normalizedText.trimStart().startsWith("/")) {
+        const replyToTurn = replyKey && !normalizedText.trimStart().startsWith("/")
+          ? runningTurnMessages.get(replyKey) : undefined;
+        if (replyToTurn) {
           const steerBody = rawContent.trim() || (images.length > 0 ? IMAGE_ONLY_TEXT : "");
           text = `/steer ${steerBody}`;
-          steered = true;
         } else if (images.length > 0 && text.trim() === "") {
           text = IMAGE_ONLY_TEXT;
         }
 
-        void reactBestEffort(chatKey, msg.message_id, steered ? "⚡" : "👀");
-        logInfo("telegram.message.accepted", { messageId, chatId: idHint(chatKey), steered });
+        void reactBestEffort(chatKey, msg.message_id, replyToTurn ? "⚡" : "👀");
+        logInfo("telegram.message.accepted", { messageId, chatId: idHint(chatKey), steered: Boolean(replyToTurn) });
         const incoming: IncomingText = {
           messageId,
           chatId: chatKey,
           text,
+          ...(replyToTurn ? { replyToTurn } : {}),
           ...(images.length > 0 ? { images } : {}),
         };
         await session.handleText(incoming);

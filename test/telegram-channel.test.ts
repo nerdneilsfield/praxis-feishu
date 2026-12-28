@@ -251,6 +251,66 @@ describe("telegram config & security validation", () => {
     }
   });
 
+  test("topic keyboard returns to the bound workspace and switches the next message target", async () => {
+    const { bot, calls } = makeBotWithSpy();
+    const config = baseConfig({ topicsChatId: TOPICS_CHAT_ID });
+    const channel = createTelegramChannel(config, { bot, startPolling: false });
+    const topic = { chatId: Number(TOPICS_CHAT_ID), chatType: "supergroup" as const, threadId: 17 };
+    const state = emptyState();
+    const delivered: unknown[] = [];
+    const rpc: RpcClient = {
+      async call<T>(method: string, params?: unknown) {
+        if (method === "initialize") return { protocol: 2 } as T;
+        if (method === "workspace/list") return { workspaces: ["/a", "/b"] } as T;
+        if (method === "sessions/list") {
+          const { workspace } = params as { workspace?: string };
+          const names = workspace === "/a" ? ["alpha", "beta"] : ["wrong"];
+          return { sessions: names.map(name => ({ name, workspace, session_id: name,
+            ...(name === "alpha" ? { state: "running", turn_id: "original" } : { state: "idle" }),
+          })) } as T;
+        }
+        if (method === "inbox/steer") delivered.push(params);
+        if (method === "turn/start") {
+          delivered.push(params);
+          return { session_id: "beta", turn_id: "t" } as T;
+        }
+        return {} as T;
+      },
+      async subscribe() { return { id: "sub", async unsubscribe() {} }; },
+      close() {},
+    };
+    const stop = await startTelegramBridge(config, {
+      channel, rpc, store: { load: async () => structuredClone(state), save: async next => { Object.assign(state, next); } },
+    });
+    const send = (text: string) => bot.handleUpdate(privateTextUpdate(text, Number(OWNER_ID), topic) as never);
+    const click = async (label: string) => {
+      const last = calls.filter(c => c.method === "editMessageText" || c.method === "sendMessage").at(-1)!;
+      const kb = last.payload.reply_markup as { inline_keyboard: { text: string; callback_data: string }[][] };
+      const token = kb.inline_keyboard.flat().find(b => b.text === label)!.callback_data;
+      expect(Buffer.byteLength(token)).toBeLessThanOrEqual(64);
+      await bot.handleUpdate(callbackUpdate(token, 101, Number(OWNER_ID), topic) as never);
+      return token;
+    };
+    try {
+      await send("/workspace");
+      await click("1 · a");
+      const old = await click("切换到 1 · alpha");
+      await click("当前工作区会话");
+      expect(state.sessions[`${TOPICS_CHAT_ID}#17`]?.session_id).toBe("alpha");
+      await click("切换到 2 · beta");
+      await bot.handleUpdate(callbackUpdate(old, 101, Number(OWNER_ID), topic) as never);
+      expect(calls.at(-1)?.payload.text).toContain("过期");
+      await bot.handleUpdate(privateTextUpdate("add tests", Number(OWNER_ID), { ...topic, replyToMessageId: 102 }) as never);
+      await send("hello");
+      expect(delivered).toMatchObject([
+        { session_id: "alpha", turn_id: "original", text: "add tests" },
+        { workspace: "/a", session_id: "beta", origin: { channel: "telegram", user: OWNER_ID } },
+      ]);
+    } finally {
+      await stop();
+    }
+  });
+
   test("rejects non-owner, bot senders, non-private groups, and unauthorized callbacks", async () => {
     const { bot, calls } = makeBotWithSpy();
     const session = makeSession();

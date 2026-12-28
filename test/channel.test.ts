@@ -12,7 +12,9 @@ async function advanceTimers(ms: number): Promise<void> {
 }
 
 import { createFeishuChannel } from "../server/channel.js";
-import type { CardResponse, SessionController } from "../server/contracts.js";
+import { startBridge } from "../index.server.js";
+import type { RpcClient } from "../server/rpc.js";
+import { emptyState, type CardAction, type CardResponse, type SessionController } from "../server/contracts.js";
 
 const OWNER = "ou_owner";
 const OTHER = "ou_stranger";
@@ -371,7 +373,82 @@ describe("message 监听", () => {
   });
 });
 
+function actions(node: unknown): CardAction[] {
+  if (!node || typeof node !== "object") return [];
+  if ("type" in node && node.type === "callback" && "value" in node) return [node.value as CardAction];
+  return Object.values(node).flatMap(actions);
+}
+
 describe("cardAction 监听", () => {
+  test("工作区内返回、翻页和重选工作区都保留消息目标，切换后投递给新会话", async () => {
+    const { feishu, fake } = setup();
+    const workspace = "/work/a";
+    const rows = Array.from({ length: 8 }, (_, i) => ({
+      workspace, session_id: `chat-${i}`, name: "同名", last_activity_at: i, last_seq: 100 - i,
+      state: i === 1 ? "running" : "idle", turn_id: i === 1 ? "live" : null,
+    }));
+    const delivered: unknown[] = [];
+    const rpc: RpcClient = {
+      async call<T>(method: string, params?: unknown) {
+        if (method === "initialize") return { protocol: 2 } as T;
+        if (method === "workspace/list") return { workspaces: [workspace, "/work/b"] } as T;
+        if (method === "sessions/list") {
+          const scoped = (params as {workspace?: string}).workspace === workspace;
+          return { sessions: scoped ? rows : [{ workspace: "/work/b", session_id: "foreign", last_activity_at: 99 }] } as T;
+        }
+        if (method === "turn/start" || method === "inbox/queue") delivered.push(params);
+        if (method === "turn/start") return { session_id: "chat-0", turn_id: "turn" } as T;
+        return {} as T;
+      },
+      async subscribe() { return { id: "sub", async unsubscribe() {} }; },
+      close() {},
+    };
+    const stop = await startBridge({ feishuAppId: "app", feishuAppSecret: "secret", ownerOpenId: OWNER, stateFile: "unused" }, {
+      channel: feishu, rpc, store: { load: async () => emptyState(), save: async () => {} },
+    });
+    const send = (content: string) => fake.handlers.message!(textMsg({ content, messageId: content }));
+    const click = async (card: unknown, match: (a: CardAction) => boolean) => {
+      const value = actions(card).find(match)!;
+      expect(Object.keys(value)[0]).toBe("revision");
+      const result = await fake.handlers.cardAction!(cardEvt(value)) as CardResponse;
+      expect(result.toast.type).not.toBe("error");
+      return result.card?.data;
+    };
+    try {
+      await send("/workspace");
+      const menu = fake.sent.at(-1)!.input;
+      const first = await click(menu, a => a.action === "select_workspace" && a.workspace === workspace);
+      expect(actions(first).filter(a => a.action === "select_session").map(a => a.sessionId))
+        .toEqual(["chat-7", "chat-6", "chat-5", "chat-4", "chat-3", "chat-2"]);
+      const second = await click(first, a => a.action === "sessions_page" && a.page === 1);
+      const selected = await click(second, a => a.action === "select_session" && a.sessionId === "chat-0");
+      const back = await click(selected, a => a.action === "open_sessions");
+      expect(JSON.stringify(back)).toContain("第 2/2 页");
+      expect(JSON.stringify(back)).toContain("[当前]");
+      await click(menu, a => a.action === "select_workspace" && a.workspace === workspace);
+      await send("/sessions --all");
+      expect(JSON.stringify(fake.sent.at(-1)!.input)).toContain("foreign");
+      await send("/sessions");
+      const scoped = fake.sent.at(-1)!.input;
+      expect(JSON.stringify(scoped)).not.toContain("foreign");
+      rows[0]!.last_activity_at = 100;
+      const refreshed = await click(scoped, a => a.action === "sessions_page" && a.page === 0);
+      expect(actions(refreshed).find(a => a.action === "toggle_watch")?.sessionId).toBe("chat-0");
+      await send("first");
+      const live = fake.sent.at(-1)!.input;
+      expect(await click(live, a => a.action === "open_sessions")).toBeUndefined();
+      expect(JSON.stringify(fake.sent.at(-1)!.input)).toContain("chat-7");
+      await click(back, a => a.action === "select_session" && a.sessionId === "chat-1");
+      await send("second");
+      expect(delivered).toMatchObject([
+        { session_id: "chat-0", workspace, turn: { message: "first" } },
+        { session_id: "chat-1", text: "second" },
+      ]);
+    } finally {
+      await stop();
+    }
+  });
+
   test.each([VALID_DECIDE, VALID_CANCEL, VALID_SELECT_WS, { action: "open_control", kind: "permissions" }, { action: "open_help", page: "settings" }, { ...VALID_DECIDE, seq: 3 }])(
     "parses decide and cancel: %j",
     async (action) => {
