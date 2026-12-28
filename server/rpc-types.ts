@@ -1510,6 +1510,22 @@ export interface SessionBtwResult {
 text: string
 }
 /**
+ * Rewrite supplied text in a single tool-free request, independent of the session context.
+ *
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionRewriteParams".
+ */
+export interface SessionRewriteParams {
+session_id: string
+model: string
+instructions: string
+text: string
+request_id: string
+workspace?: (string | null)
+config?: (string | null)
+origin?: (Origin | null)
+}
+/**
  * Parameters for `session/btwCancel`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
