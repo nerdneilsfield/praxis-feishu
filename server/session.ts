@@ -1,4 +1,4 @@
-import { pageOf } from "./history.js";
+import { messageSender, pageOf } from "./history.js";
 import { WorkFormError, workbench } from "./workbench.js";
 import { randomBytes } from "node:crypto";
 import {
@@ -1503,17 +1503,44 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const { pending, paused } = await rpc.call<SessionPendingResult>("session/pending", {
       session_id: sessionId, workspace, origin,
     } satisfies SessionIdParams);
-    return { sessionId, paused, items: pending.filter(entry => !entry.retained) };
+    return { sessionId, paused, items: pending.filter(entry => !entry.retained || entry.can_route) };
   };
 
   const queueCard = async (chatId: string) => {
     const binding = state.sessions[chatId];
     if (!binding?.session_id) throw new Error("还没有会话。");
-    return deps.cards.queue(await readQueue(binding.session_id, binding.workspace));
+    const queue = await readQueue(binding.session_id, binding.workspace);
+    if (!queue.items.some(item => item.can_route)) return deps.cards.queue(queue);
+    const show = await sessionShow(binding.session_id, binding.workspace);
+    const turnId = busy.get(binding.session_id) ?? (show.last_turn?.state === "running" ? show.last_turn.turn_id : undefined);
+    return deps.cards.queue({ ...queue, turnId: show.backend === "acp" && !show.acp_steer ? undefined : turnId });
+  };
+
+  const routeInbox = async (chatId: string, messageId: string, sessionId: string, workspace: string, seq: number,
+    mode: "queue" | "steer" | "redirect", turnId?: string) => {
+    const item = (await readQueue(sessionId, workspace)).items.find(row => row.seq === seq);
+    if (!item || (item.from && !item.can_route)) throw new Error(`#${seq} 不可调整或已交付，请刷新队列。`);
+    const params = { session_id: sessionId, text: item.text, replaces: seq, origin, client_msg_id: [messageId, sessionId, mode, seq].join(":") };
+    if (mode === "queue") {
+      const result = await rpc.call<InboxQueueResult>("inbox/queue", { ...params, workspace } satisfies InboxQueueParams);
+      if (result.turn_id) await openTurn(chatId, sessionId, result.turn_id);
+      return result.turn_id ? `已开始处理 #${seq}` : `已将 #${seq} 排队`;
+    }
+    if (!turnId) {
+      const show = await sessionShow(sessionId, workspace);
+      if (show.last_turn?.state !== "running") throw new Error("当前没有进行中的回合。");
+      turnId = show.last_turn.turn_id;
+    }
+    if (mode === "redirect") {
+      await rpc.call("inbox/redirect", { ...params, turn_id: turnId } satisfies InboxRedirectParams);
+      return `已改做 #${seq}`;
+    }
+    const result = await rpc.call<InboxSteerResult>("inbox/steer", { ...params, turn_id: turnId } satisfies InboxSteerParams);
+    return result.retained ? "回合已停止接收补充，消息已保留。" : `已将 #${seq} 补充到当前回合`;
   };
 
   const clearQueue = async (sessionId: string, workspace: string) => {
-    const { items } = await readQueue(sessionId, workspace);
+    const items = (await readQueue(sessionId, workspace)).items.filter(item => !item.retained);
     let removed = 0;
     for (const entry of items) {
       if (entry.from != null) continue;
@@ -2010,7 +2037,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 
   const handleText = (incoming: IncomingText): Promise<void> => lock(incoming.chatId, async () => {
     if (!started) throw new Error("bridge is not started");
-    const command = parseCommand(incoming.text);
+    const command = incoming.replyToTurn
+      ? { kind: "steer" as const, text: incoming.text.replace(/^\/steer\s+/, "") }
+      : parseCommand(incoming.text);
     const binding = state.sessions[incoming.chatId] ?? null;
     const sessionId = binding?.session_id ?? null;
     const images = incoming.images ?? [];
@@ -2403,6 +2432,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return;
         }
         await deps.feishu.sendCard(incoming.chatId, await historyCard(incoming.chatId, sessionId, beforeSeq));
+        return;
+      }
+      if (command.kind === "route_inbox") {
+        if (!sessionId || !binding) return await promptForSession(incoming.chatId);
+        if (images.length) return await tell(incoming.chatId, "调整投递方式时请勿附加图片。");
+        const report = await routeInbox(incoming.chatId, incoming.messageId, sessionId, binding.workspace, command.seq, command.mode, busy.get(sessionId));
+        await tell(incoming.chatId, report);
         return;
       }
       if (command.kind === "queue") {
@@ -3864,9 +3900,13 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_control" || action.action === "open_history" || action.action === "open_outline" || action.action === "open_queue") {
         return render(await sessionPickerCard(incoming.chatId, currentWorkspace(incoming.chatId), 0, "请先选择或新建会话。"), "请选择会话", "info");
       }
-      if (action.action === "dismiss_inbox" || action.action === "clear_queue") {
+      if (action.action === "dismiss_inbox" || action.action === "clear_queue" || action.action === "steer_inbox") {
         if (current?.session_id !== action.sessionId) {
           return { toast: { type: "warning", content: "会话已切换，请重新打开队列" } };
+        }
+        if (action.action === "steer_inbox") {
+          const report = await routeInbox(incoming.chatId, incoming.messageId, action.sessionId, current.workspace, action.seq, "steer", action.turnId);
+          return render(await queueCard(incoming.chatId), report);
         }
         if (action.action === "clear_queue") {
           const report = await clearQueue(action.sessionId, current.workspace);
@@ -4175,6 +4215,7 @@ type Command =
     parseError?: string;
   }
   | { kind: "history"; more: boolean }
+  | { kind: "route_inbox"; mode: "queue" | "steer" | "redirect"; seq: number }
   | { kind: "queue"; clear: boolean }
   | { kind: "drop"; seq: number }
   | { kind: "behavior"; value: string }
@@ -4278,6 +4319,8 @@ export function parseCommand(raw: string): Command {
   }
   if (text === "/history") return { kind: "history", more: false };
   if (/^\/history\s+more$/.test(text)) return { kind: "history", more: true };
+  const route = /^\/(queue|steer|redirect)\s+#(\d+)$/.exec(text);
+  if (route) return { kind: "route_inbox", mode: route[1] as "queue" | "steer" | "redirect", seq: Number(route[2]) };
   if (text === "/queue") return { kind: "queue", clear: false };
   if (/^\/queue\s+clear$/.test(text)) return { kind: "queue", clear: true };
   const dropMatch = /^\/(?:drop|delete)\s+#?(\d+)$/.exec(text);
@@ -4749,7 +4792,8 @@ function extractHistoryItems(events: SessionEvent[]): HistoryItem[] {
         : Array.isArray(raw)
         ? raw.map((part) => (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")).join("")
         : "";
-      if (text.trim()) items.push({ seq: ev.seq, at: ev.at, role: "user", text });
+      const sender = messageSender(payloadString(ev.payload, "from"), payloadString(ev.payload, "from_name"));
+      if (text.trim()) items.push({ seq: ev.seq, at: ev.at, role: "user", text, sender });
     } else if (ev.kind === "turn_finished") {
       const text = payloadString(ev.payload, "text");
       if (text.trim()) items.push({ seq: ev.seq, at: ev.at, role: "assistant", text });

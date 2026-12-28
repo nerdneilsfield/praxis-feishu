@@ -189,6 +189,7 @@ export interface CardBuilders {
   queue(input: {
     sessionId: string;
     items: InboxEntry[];
+    turnId?: string;
     paused: boolean;
   }): FeishuCard;
   permissions(input: {
@@ -223,6 +224,7 @@ export interface HistoryItem {
   seq: number;
   at?: string;
   role: "user" | "assistant" | "tool" | "system";
+  sender?: string;
   text: string;
 }
 
@@ -262,6 +264,8 @@ export interface SessionUsageInfo {
 
 /** `session/show` 里本 bridge 用到的字段。 */
 export interface SessionShow {
+  backend?: string | null;
+  acp_steer?: boolean;
   session_id?: string;
   name?: string | null;
   workspace?: string;
@@ -352,6 +356,7 @@ export type CardAction =
   | { action: "open_status"; sessionId?: string }
   | { action: "open_history"; sessionId?: string; beforeSeq?: number }
   | { action: "open_queue"; sessionId?: string }
+  | { action: "steer_inbox"; sessionId: string; seq: number; turnId: string }
   | { action: "dismiss_inbox"; sessionId: string; seq: number }
   | { action: "clear_queue"; sessionId: string }
   | { action: "toggle_auto_grant"; sessionId: string; field: "network" | "gpu"; value: boolean }

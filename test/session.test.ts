@@ -1463,7 +1463,8 @@ describe("session", () => {
         { seq: 21, kind: "queue", text: "first queued" },
         { seq: 22, kind: "queue", text: "second queued" },
         { seq: 23, kind: "queue", text: "child report", retained: true },
-        { seq: 24, kind: "queue", text: "scheduled task", from: "schedule" },
+        { seq: 24, kind: "queue", text: "scheduled task", from: "schedule:1" },
+        { seq: 25, kind: "queue", text: "agent report", from: "peer", from_name: "Builder", retained: true, can_route: true },
       ];
       const dismissed: number[] = [];
       const ctx = await setup({
@@ -1498,6 +1499,18 @@ describe("session", () => {
       expect(queueText).not.toContain("child report");
       expect(queueText).toContain("scheduled task");
       expect(queueText).not.toContain("删除 #24");
+      expect(queueText).toContain("Agent · Builder");
+      expect(queueText).toContain("下一步补充 #25");
+      expect(queueText).not.toContain("下一步补充 #24");
+      await ctx.session.handleCardAction({ messageId: "om_q_card", chatId: "oc",
+        action: { action: "steer_inbox", sessionId: "sess-1", seq: 25, turnId: "turn-1" } });
+      expect(ctx.rpc.calls.find(c => c.method === "inbox/steer")?.params).toMatchObject({
+        session_id: "sess-1", turn_id: "turn-1", text: "agent report", replaces: 25, origin,
+      });
+      await ctx.session.handleText({ messageId: "om_auto", chatId: "oc", text: "/steer #25", replyToTurn: { sessionId: "previous", turnId: "old-turn" } });
+      expect(ctx.rpc.calls.filter(c => c.method === "inbox/steer").at(-1)?.params).toMatchObject({
+        session_id: "previous", turn_id: "old-turn", text: "#25", origin,
+      });
 
       const queue = await ctx.session.handleCardAction({
         messageId: "om_q_card",

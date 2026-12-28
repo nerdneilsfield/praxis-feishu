@@ -226,7 +226,8 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 | `/map <URL> [--search 词] [--limit N] [--include 路径] [--exclude 路径] [--backend ...]` | 通过 `web/map` 发现同源链接，分页展示并支持一键抓取与引用。 |
 | `/crawl <URL\|job_id> [--limit N] [--max-depth N] [--include 路径] [--exclude 路径] [--backend crw\|firecrawl\|mcp]` | 通过 `web/crawl` 启动爬取任务（需 `message` 权限）或查询 `job_id` 状态（`read` 权限可用，也支持 `/crawl status <job_id>`）。点“刷新状态”异步更新卡片并使旧引用失效。 |
 | `/history [more]` | 通过 `session/historyPage` 分页查看会话历史摘要。 |
-| `/queue [clear]` / `/drop <#seq>` | 查看队列、清除可删除的待交付消息或删除指定条目。保留的子代理回报不计入待交付。清空时跳过跨会话和定时消息。 |
+| `/queue [clear]` / `/drop <#seq>` | 查看队列、清除可删除的待交付消息或删除指定条目。已保留的 Agent 汇报单独计数。清空时跳过跨会话和定时消息。 |
+| `/steer #12` / `/queue #12` / `/redirect #12` | 使用 `/queue` 显示的序号，将原消息补充到当前回合、排队或打断并改做。空闲且队列未暂停时，排队会立即开始处理。可调整的本机 Agent 消息保留原发送者和正文。 |
 | `/goal [文字\|clear]` | 查看、设置或清除当前会话目标。 |
 | `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [目标]` | 开启、原地修改或关闭 Auto 模式（支持 `unlimited`、`0`/`none` 清除单项限制及行内直接给目标）。 |
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <名字>` | 压缩上下文、折叠/展开输出、重载工作区配置、查看工作区 diff 或命名会话。 |

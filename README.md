@@ -228,7 +228,8 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/map <url> [--search text] [--limit N] [--include path] [--exclude path] [--backend ...]` | Discovers same-origin URLs via `web/map` with pagination, one-click scrape, and citations. |
 | `/crawl <url\|job_id> [--limit N] [--max-depth N] [--include path] [--exclude path] [--backend crw\|firecrawl\|mcp]` | Starts a crawl job via `web/crawl` (requires `message` permission) or polls `job_id` status (allowed with `read`, also accepts `/crawl status <job_id>`). Refresh updates the card asynchronously and invalidates the old ref. |
 | `/history [more]` | Pages recent conversation and execution excerpts from `session/historyPage`. |
-| `/queue [clear]` / `/drop <#seq>` | List queued items, clear removable items or drop one by sequence number. Retained reports stay out of the queue. Clearing skips scheduled and cross-session messages. |
+| `/queue [clear]` / `/drop <#seq>` | List queued items, clear removable items or drop one by sequence number. Retained agent reports are listed separately from the pending count. Clearing skips scheduled and cross-session messages. |
+| `/steer #12` / `/queue #12` / `/redirect #12` | Use the sequence number from `/queue` to add a message to the current turn, queue it, or interrupt the current turn and run it next. An idle, unpaused queue starts immediately. Eligible local agent messages keep their original sender and text. |
 | `/goal [text\|clear]` | Inspects, sets, or clears the active session goal. |
 | `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [goal]` | Starts, updates, or stops Auto mode (supports `unlimited`, `0`/`none` to clear a limit, and inline goal text). |
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <name>` | Runs context compaction, tool output folding, workspace reload, `workspace/diff`, or session naming. |

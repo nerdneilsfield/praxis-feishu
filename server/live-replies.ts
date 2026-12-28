@@ -1,3 +1,4 @@
+import { messageSender } from "./history.js";
 import { replyPages } from "./cards.js";
 import type { CardBuilders, FeishuPort, ReplyMeta, ReplyStatus, TurnProgress } from "./contracts.js";
 import { logError } from "./log.js";
@@ -308,8 +309,9 @@ export function createTurnCards(deps: {
         if (event.seq <= turn.lastSeq) return;
         turn.lastSeq = event.seq;
         if (event.kind === "user_message" && !turn.task) {
-          const content = (event.payload as { content?: string }).content;
-          if (typeof content === "string") turn.task = Array.from(content.trim().split("\n")[0]!).slice(0, 80).join("");
+          const { content, from, from_name } = event.payload as { content?: string; from?: string; from_name?: string };
+          const sender = messageSender(from, from_name);
+          if (typeof content === "string") turn.task = Array.from((sender ? sender + " · " : "") + content.trim().split("\n")[0]!).slice(0, 80).join("");
         }
         const executionId = (event.payload as { execution_id?: string } | null)?.execution_id;
         if (event.kind === "execution_started") {

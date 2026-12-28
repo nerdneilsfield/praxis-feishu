@@ -10,7 +10,7 @@ import type {
   SessionShow,
   SessionUsageInfo,
 } from "./contracts.js";
-import { excerpt, pageOf } from "./history.js";
+import { excerpt, messageSender, pageOf } from "./history.js";
 import { splitMarkdownGreedy, tailMarkdownSafe } from "./markdown-split.js";
 import type { AgentProfileInfo, DaemonStatusResult, JobInfo, JobsReadResult, SessionSummary, WebSearchRecord } from "./rpc-types.js";
 
@@ -1178,7 +1178,7 @@ export function createCardBuilders(): CardBuilders {
         elements.push(md("（暂无对话记录）"));
       } else {
         const blocks = input.items.map((item) => {
-          const roleLabel = item.role === "user" ? "👤 你"
+          const roleLabel = item.role === "user" ? (item.sender ?? "👤 你")
             : item.role === "assistant" ? "🤖 助手"
             : item.role === "tool" ? "🔧 工具"
             : "ℹ️ 系统";
@@ -1199,22 +1199,27 @@ export function createCardBuilders(): CardBuilders {
 
     queue(input) {
       const MAX_QUEUE_ENTRIES = 30;
+      const retained = input.items.filter(item => item.retained).length;
       const elements: Array<Record<string, unknown>> = [
-        md(`会话 \`${input.sessionId.slice(0, 8)}\` · 待交付消息 ${input.items.length} 条${input.paused ? " · 已暂停" : ""}`),
+        md(`会话 \`${input.sessionId.slice(0, 8)}\` · 待交付消息 ${input.items.length - retained} 条${retained ? ` · 已保留 ${retained} 条` : ""}${input.paused ? " · 已暂停" : ""}`),
       ];
       if (input.items.length === 0) {
         elements.push(md("（队列为空）"));
       } else {
         const shown = input.items.slice(0, MAX_QUEUE_ENTRIES);
         for (const item of shown) {
-          const kindLabel = item.kind === "steer" ? "补充" : item.kind === "redirect" ? "改向" : "排队";
-          const source = item.from == null ? "" : " · 跨会话或定时消息";
+          const kindLabel = item.retained ? "已保留" : item.kind === "steer" ? "补充" : item.kind === "redirect" ? "改向" : item.kind === "inject" ? "待注入" : "排队";
+          const source = " · " + (messageSender(item.from, item.from_name) ?? "你");
           elements.push(md(`**#${item.seq}** · ${kindLabel}${source}\n${excerpt(item.text, 400)}`));
+          if (item.can_route && input.turnId && (item.retained || item.kind !== "steer" || item.target_turn !== input.turnId)) {
+            elements.push(button(`下一步补充 #${item.seq}`, { action: "steer_inbox", sessionId: input.sessionId, seq: item.seq, turnId: input.turnId }, "primary"));
+          }
           if (item.from == null) elements.push(button(`删除 #${item.seq}`, { action: "dismiss_inbox", sessionId: input.sessionId, seq: item.seq }, "danger"));
         }
         if (input.items.length > shown.length) {
           elements.push(md(`还有 ${input.items.length - shown.length} 项未展示`));
         }
+        if (input.items.some(item => item.can_route)) elements.push(md("用序号调整原消息 · /steer #12 补充 · /queue #12 排队或空闲时执行 · /redirect #12 打断并改做"));
         if (input.items.some(item => item.from == null)) elements.push(button("清除可删除消息", { action: "clear_queue", sessionId: input.sessionId }, "danger"));
       }
       elements.push(button("刷新队列", { action: "open_queue", sessionId: input.sessionId }));
