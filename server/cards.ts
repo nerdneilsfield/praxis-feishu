@@ -790,6 +790,9 @@ export function createCardBuilders(): CardBuilders {
       }
       const isFinalPart = !part || part.index === part.total - 1;
       if (meta?.sessionId && meta.turnId && !running && status === "done" && isFinalPart) {
+        const work={action:"open_work",sessionId:meta.sessionId,seq:meta.suggestions?.seq};
+        if(meta.suggestions?.memory) elements.push(button("预览会话记忆",{...work,page:"digest"}));
+        if(meta.suggestions?.forum) elements.push(button("起草论坛帖",{...work,page:"forum"}));
         const target = { action: "preview_fork", sessionId: meta.sessionId, turnId: meta.turnId };
         elements.push(button("从此分叉", { ...target, boundary: "after" }),
           button("从此重新提问", { ...target, boundary: "before" }));
@@ -988,6 +991,7 @@ export function createCardBuilders(): CardBuilders {
           }));
         }
       }
+      if (input.bots) elements.push(button("新建 Bot",{action:"open_work",page:"templates"}),button("任务与计划",{action:"open_work",page:"bots"}));
       if (!input.bots) {
         const createWs = input.workspaceFilter ?? input.currentWorkspace ?? input.workspaces[0];
         if (createWs) {
@@ -1215,6 +1219,7 @@ export function createCardBuilders(): CardBuilders {
         elements.push(button("更早记录", { action: "open_history", sessionId: input.sessionId, beforeSeq: input.nextBeforeSeq }, "primary"));
       }
       elements.push(button("回复目录", { action: "open_outline", sessionId: input.sessionId }));
+      elements.push(button("跨会话检索",{action:"open_work",page:"search"}));
       elements.push(button("回到最新", { action: "open_history", sessionId: input.sessionId }));
       elements.push(button("当前状态", { action: "open_status", sessionId: input.sessionId }));
       return menuCard("praxis · 会话历史", "grey", elements, "turns");
@@ -1350,6 +1355,8 @@ export function createCardBuilders(): CardBuilders {
             button("推理强度", { action: "open_control", kind: "effort", sessionId }),
           ],
           tools: () => [
+            button("共享任务",{action:"open_work",page:"tasks"}),button("Bot 工作台",{action:"open_work",page:"bots"}),
+            button("跨会话检索",{action:"open_work",page:"search"}),button("记忆",{action:"open_work",page:"memory"}),
             button("总览", { action: "open_overview" }),
             button("当前状态", { action: "open_status", sessionId }),
           ],
@@ -1367,6 +1374,7 @@ export function createCardBuilders(): CardBuilders {
         button("历史记录", { action: "open_history", sessionId }),
         button("待交付队列", { action: "open_queue", sessionId }),
         ...taskLinks,
+        button("共享任务",{action:"open_work",page:"tasks"}),button("Bot 工作台",{action:"open_work",page:"bots"}),
         md("**命令说明**"),
         ...Object.entries(groups).map(([page, [label]]) => button(label, { action: "open_help", page })),
       ]);

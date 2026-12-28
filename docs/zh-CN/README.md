@@ -136,6 +136,19 @@ Telegram 原生体验特性：
 - **长回复自动附件**：当完成回复正文超过 3500 字时，自动附带发送 `reply-<turn>.md` 文档方便移动端阅读与复制。
 - **Topics 分话题模式（`1 Topic = 1 Session`）**：配置 `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` 后，群内每个 Topic（`chatId#threadId`）独立绑定各自的工作区与 Praxis 会话。
 
+## 共享任务和知识管理
+
+先在主机执行 `praxis daemon schema`，确认包含 `tasks/list`、`tasks/change` 和 `bot/templates`。只检查 RPC v2 无法区分旧版 Daemon。
+
+- 发送 `/tasks` 新建任务和子任务，设置起止日期、负责人和交付记录。「我来认领」以机主身份认领。选择 Bot 或 Chat 后点「派发执行」才发送任务。看板和甘特图在 Web 的「统一待办 → 共享任务」。
+- 发送 `/bots`，点「新建 Bot」按分类或关键词选择模板。点「任务与计划」修改职责、查看交付和异常、编辑计划或回读运行结果。执行方式可填 `draft`、`now`、`every 2h`、`cron 0 9 * * 1-5` 或 `at 2030-01-02T09:00:00Z`。Cron 使用 Daemon 当地时间。把结果交给另一 Bot 时先追加到该聊天下的目标草稿，当前绑定保持不变。
+- 发送 `/history`，点「跨会话检索」，试用 `kind:output contains:timeout since:7d`。会话 ID 用逗号分隔，可同时指定项目、工作区或分组。点「查看原文」追踪关联事件。`/search` 继续搜索网页。
+- 打开 `/help` 的「状态与维护 → 记忆」，可检索、按 ID 读取、编辑、删除和回看来源。回合收尾建议只打开记忆预览或论坛草稿，提交后才写入。
+
+Telegram 直接回复表单消息，每行一项，填 `-` 保留默认值，最后一项支持多行。重启后从菜单重新打开卡片，草稿保存在 Bridge 状态文件中。
+
+`read` 可读主机共享任务和全局记忆。管理任务、Bot、计划和记忆需要 `control`，派发还需要 `message`。工作区和 Bot 目录沿用主机的信任设置。
+
 ## 从飞书或 Telegram 使用 Praxis Bots
 
 Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 机器人负责收发消息。两端使用同一套命令，每个聊天可绑定一个 Bot。
@@ -224,7 +237,7 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 
 请使用支持 `session/subscribe` 的 `snapshot_only: true` 参数和 `session/historyPage` 的 Daemon。启动或重连时，bridge 通过 `sessions/list` 找到进行中的回合，用进度快照恢复卡片，不回放历史。模型重试时，若 `rollback: true`，卡片会撤回尚未提交的正文和思考内容。长回复翻页只读取原回合，恢复未决审批仍使用 `session/history`。
 
-状态文件是版本 5，保存 watch 游标、`chat_id` 到 `{ workspace, session_id }` 的绑定、`watched` 关注列表、回复卡刷新模式 `liveRefresh` 与忙时交付策略 `behavior`。更旧的文件会被拒绝，不迁移。
+状态文件是版本 5，保存 watch 游标、`chat_id` 到 `{ workspace, session_id }` 的绑定、`watched` 关注列表、Bot 草稿 `botDrafts`、回复卡刷新模式 `liveRefresh` 与忙时交付策略 `behavior`。更旧的文件会被拒绝，不迁移。
 
 ## 开发
 

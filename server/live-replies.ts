@@ -68,7 +68,7 @@ export interface TurnCards {
   setLive(live: boolean): Promise<void>;
   /** 用已收到的文字重画这一轮的卡。这一轮已结束（或不认识）时返回 false。 */
   refresh(sessionId: string, turnId: string): Promise<boolean>;
-  onFinished(input: { sessionId: string; turnId: string; chatId: string; text: string; ok: boolean; label?: string }): Promise<void>;
+  onFinished(input: { suggestions?:ReplyMeta["suggestions"]; sessionId: string; turnId: string; chatId: string; text: string; ok: boolean; label?: string }): Promise<void>;
   isSealed(sessionId: string, turnId: string): boolean;
   close(): void;
 }
@@ -369,7 +369,7 @@ export function createTurnCards(deps: {
           ? [finalText]
           : pages;
       const isMulti = deliverChunks.length > 1;
-      const baseMeta = meta(turn);
+      const baseMeta = {...meta(turn), ...(input.suggestions ? {suggestions:input.suggestions} : {})};
       const doneTitle = turn.label
         ? `praxis · ${turn.label} · ${input.ok ? "已完成" : "失败"}`
         : (input.ok ? "praxis · 已完成" : "praxis · 失败");

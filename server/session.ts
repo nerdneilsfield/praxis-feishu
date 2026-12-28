@@ -1,3 +1,4 @@
+import { workbench } from "./workbench.js";
 import { randomBytes } from "node:crypto";
 import {
   agentProfilesCard,
@@ -269,6 +270,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     const snap: PersistedState = {
       version: 5,
       cursor: state.cursor,
+      ...(state.botDrafts ? {botDrafts: {...state.botDrafts}} : {}),
       sessions: Object.fromEntries(
         Object.entries(state.sessions).map(([chatId, binding]) => [chatId, { ...binding }]),
       ),
@@ -1726,7 +1728,9 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (busy.get(sessionId) === note.turn_id) busy.delete(sessionId);
       const ok = note.kind === "turn_finished";
       const text = ok ? payloadString(note.payload, "text") : payloadString(note.payload, "reason") || note.kind;
+      const suggest = payloadRecord(payloadRecord(note.payload).suggestions);
       await turns.onFinished({
+        ...(ok && (suggest.memory || suggest.forum) ? {suggestions:{memory:suggest.memory===true,forum:suggest.forum===true,seq:note.seq}} : {}),
         sessionId,
         turnId: note.turn_id,
         chatId: primaryChatId,
@@ -1999,6 +2003,11 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
     return deps.cards.help(page, { binding, pending });
   };
 
+  const work = workbench({rpc:()=>rpc, origin, state, persist, sessions:()=>listSessions(null), start:async(chat,id,turn)=>{
+    addSessionChat(id,chat);
+    await openTurn(chat,id,turn);
+  }});
+
   const handleText = (incoming: IncomingText): Promise<void> => lock(incoming.chatId, async () => {
     if (!started) throw new Error("bridge is not started");
     const command = parseCommand(incoming.text);
@@ -2012,6 +2021,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       }
       if (!connected) {
         await tell(incoming.chatId, disconnectedMessage(true));
+        return;
+      }
+      if (command.kind === "tasks") {
+        await deps.feishu.sendCard(incoming.chatId,await work.open(incoming.chatId,{action:"open_work",page:"tasks"}));
         return;
       }
       if (command.kind === "unknown") {
@@ -2693,6 +2706,10 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
       if (action.action === "open_help") return render(helpCard(incoming.chatId, action.page), "帮助", "info");
       if (!connected && action.action !== "reply_refresh" && action.action !== "reply_live" && action.action !== "select_workspace") {
         return failure(disconnectedMessage(false));
+      }
+      if (action.action === "open_work" || action.action === "work_action") {
+        const card=await lock(incoming.chatId,()=>action.action==="open_work" ? work.open(incoming.chatId,action) : work.invoke(incoming.chatId,action.ref,incoming.formValue));
+        return render(card,"已更新", "info");
       }
       if (action.action === "panel_action") {
         const { panels } = await rpc.call<UiPanelsResult>("ui/panels", { session_id: action.sessionId, origin });
@@ -4045,6 +4062,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
 }
 
 type Command =
+  | {kind:"tasks"}
   | { kind: "help" }
   | { kind: "overview" }
   | { kind: "status" }
@@ -4151,6 +4169,7 @@ export function parseCommand(raw: string): Command {
   if (text.startsWith("//")) {
     return { kind: "message", text: raw.replace(/^(\s*)\/\//, "$1/") };
   }
+  if (text === "/tasks") return {kind:"tasks"};
   if (text === "/help") return { kind: "help" };
   if (text === "/overview") return { kind: "overview" };
   if (text === "/status") return { kind: "status" };

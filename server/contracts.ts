@@ -27,6 +27,7 @@ export interface ChatBinding {
 export type BusyBehavior = "queue" | "steer" | "redirect";
 
 export interface PersistedState {
+  botDrafts?: Record<string,string>;
   version: 5;
   /** 已处理的 events/watch cursor。重连时作为 after。 */
   cursor: number;
@@ -87,6 +88,7 @@ export type ReplyStatus = "running" | "done" | "failed";
 export type { TurnProgress } from "./rpc-types.js";
 
 export interface ReplyMeta {
+  suggestions?: {memory:boolean;forum:boolean;seq:number};
   task?: string;
   sessionId?: string;
   turnId?: string;
@@ -299,6 +301,8 @@ export interface DecisionQuestion {
 export type HelpPage = "home" | "sessions" | "turns" | "settings" | "tools";
 
 export type CardAction =
+  | { action: "open_work"; page: "tasks" | "bots" | "templates" | "search" | "memory" | "digest" | "forum"; sessionId?: string; seq?: number }
+  | { action: "work_action"; ref: string }
   | { action: "panel_action"; sessionId: string; panelId: string; panelRevision: number; name: string }
   | { action: "open_artifacts"; sessionId: string; page: number }
   | { action: "download_artifact"; sessionId: string; ref: string }

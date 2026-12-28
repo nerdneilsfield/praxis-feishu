@@ -1,5 +1,7 @@
 // 用真实的 praxis daemon 和假的飞书端口跑一轮消息和一次写入确认。
 // 二进制默认是本机为联调检出的 6ce526e。没有这份二进制时跳过，发布工作流不依赖它。
+import { renderCardForTelegram } from "../server/telegram-render.js";
+import { parseFormReply } from "../server/telegram-channel.js";
 import { execFile } from "node:child_process";
 import { createServer as createHttpServer } from "node:http";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
@@ -1073,6 +1075,16 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
       await initializeRpc(trust, "0", "local-test-client");
       await trust.call("workspace/trust", { workspace, set: true });
       const created = await trust.call<{ session_id: string }>("session/create", { workspace });
+      const origin = {channel:"feishu",user:"ou_ro"};
+      for(const [method,params] of Object.entries({
+        "tasks/change": {action:"create",title:"denied"},
+        "bot/create": {workspace,name:"denied"},
+        "memory/create": {workspace,scope:"project",title:"denied",content:"x",kind:"fact"},
+        "memory/delete": {workspace,id:"x"},
+        "memory/digest": {session_id:created.session_id,save:true},
+      })) await expect(trust.call(method,{...params,origin})).rejects.toThrow(/permission|denied/);
+      await expect(trust.call("schedule/runs",{origin})).rejects.toThrow(/session/);
+      await expect(trust.call("memory/list",{origin,workspace:home})).rejects.toThrow(/admitted/);
       sharedSessionId = created.session_id;
     } finally {
       trust.close();
@@ -1287,6 +1299,52 @@ describe.if(existsSync(PRAXIS))("daemon bridge", () => {
     );
     await waitFor("telegram lifecycle done", () => lifecycle.includes("done"));
     expect(lifecycle).toContain("started");
+    const before = (await createFileStore(bridgeState).load()).sessions["10001"]!;
+    async function action(a:CardAction,formValue?:Record<string,unknown>){
+      const r=await session.handleCardAction({chatId:"10001",messageId:"10001:2",action:a,formValue});
+      expect(r.toast.type,r.toast.content).not.toBe("error");
+      return r.card!.data;
+    }
+    const open=(page:"tasks"|"bots"|"templates"|"search"|"memory")=>action({action:"open_work",page});
+    const press=async(card:Record<string,unknown>,label:string,reply?:string)=>{
+      const buttons:CardAction[]=[];
+      const rendered=renderCardForTelegram(card,a=>String(buttons.push(a)-1));
+      if(reply){
+        const spec=rendered.formSpec!;
+        expect(spec.action.action).toBe("work_action");
+        return action(spec.action,parseFormReply(spec,reply));
+      }
+      const key=rendered.inlineKeyboard.flat().find(b=>b.text.includes(label));
+      expect(key,`${label} in ${JSON.stringify(rendered.inlineKeyboard)}`).toBeDefined();
+      return action(buttons[Number(key!.callback_data)]!);
+    };
+    const list=await open("tasks");
+    const created=await press(await press(list,"新建任务"),"保存任务","校对文档\n-\n2030-01-02\n原文\n证据");
+    expect(JSON.stringify(created)).toContain("2030-01-02");
+    expect(JSON.stringify(await press(created,"我来认领"))).toContain("进行中");
+    const library=await open("templates");
+    expect(JSON.stringify(library)).toContain("24");
+    const bot=await press(await press(library,"个人助理"),"创建","test-bot\nworkspace\n整理文档");
+    const saved=await press(bot,"提交","draft\n-\n结论\n检查变更");
+    expect(JSON.stringify(saved)).toContain("已保存草稿");
+    const edit=await press(saved,"继续编辑");
+    const scheduled=await press(edit,"提交","every 2h\n-\n-\n检查变更");
+    const detail=await press(scheduled,"查看 Bot");
+    const plan=await press(await press(detail,"定时计划"),"计划详情");
+    expect(JSON.stringify(await press(plan,"运行记录"))).toContain("暂无记录");
+    expect(JSON.stringify(await press(await press(plan,"修改"),"保存","every 2h\n更新任务"))).toContain("计划已保存");
+    const refreshed=await press(await press(detail,"定时计划"),"计划详情");
+    expect(JSON.stringify(await press(refreshed,"删除计划"))).toContain("已删除计划");
+    const memory=await press(await press(await open("memory"),"新建记忆"),"保存","测试记忆\nproject\n保留证据");
+    expect(JSON.stringify(memory)).toContain("保留证据");
+    const result=await press(await open("search"),"检索",`kind:answer contains:telegram\n${before.session_id}`);
+    const event=await press(result,"查看原文");
+    expect(JSON.stringify(event)).toContain("telegram stub answer");
+    expect(JSON.stringify(await press(await press(event,"追加到 Bot 草稿"),"test-bot"))).toContain("未发送");
+    const after=await createFileStore(bridgeState).load();
+    expect(after.sessions["10001"]).toEqual(before);
+    expect(JSON.stringify(after.botDrafts)).toContain("telegram stub answer");
+    expect(stub.bodies.length).toBe(1);
     expect(actions).toContain("typing");
   }, 60_000);
 });

@@ -672,15 +672,15 @@ function parseFormElement(
     });
   }
 
-  if (submitAction.action === "decide") {
-    const fieldHints = fields.length > 1
+  if (submitAction.action === "decide" || submitAction.action === "work_action") {
+    const fieldHints = fields.length > 1 || submitAction.action === "work_action"
       ? "\n" + fields.map((f, idx) => {
           const def = f.defaultValue !== undefined ? `（默认: ${f.defaultValue}）` : "";
           const opts = f.options?.length ? ` [${f.options.map((o, i) => `${i + 1}.${o.label}`).join(" / ")}]` : "";
           return `${idx + 1}. ${f.label}${opts}${def}`;
         }).join("\n")
       : "";
-    promptBlocks.push(`💬 直接**回复本条消息**提交回答（多题按行分隔），或点击下方按钮${fieldHints}`);
+    promptBlocks.push(submitAction.action === "work_action" ? `回复本条消息提交表单，每项一行，填 - 保留默认值。最后一项可用多行。${fieldHints}` : `💬 直接**回复本条消息**提交回答（多题按行分隔），或点击下方按钮${fieldHints}`);
   } else if (submitAction.action === "send_draft") {
     promptBlocks.push("💬 直接**回复本条消息**发送新内容。");
   }

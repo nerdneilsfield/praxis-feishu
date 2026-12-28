@@ -41,6 +41,7 @@ export const TELEGRAM_BOT_COMMANDS: readonly BotCommand[] = [
   { command: "help", description: "打开帮助菜单" },
   { command: "overview", description: "查看 Daemon 总览" },
   { command: "status", description: "查看当前会话或 Daemon 状态" },
+  { command: "tasks", description: "管理共享任务、子任务和分配" },
   { command: "bots", description: "列出并切换 Praxis Bot" },
   { command: "sessions", description: "列出并切换会话" },
   { command: "new", description: "在当前工作区新建会话" },
@@ -456,7 +457,7 @@ export function parseFormReply(spec: TelegramFormSpec, rawText: string): Record<
 
   const lines = rawText.replace(/\r\n/g, "\n").split("\n");
   spec.fields.forEach((field, idx) => {
-    const rawLine = (lines[idx] ?? "").trim();
+    const rawLine = (spec.action.action === "work_action" && idx === spec.fields.length-1 ? lines.slice(idx).join("\n") : lines[idx] ?? "").trim();
     const line = rawLine === "-" || rawLine === "默认" ? "" : rawLine;
     if (!line) {
       if (field.defaultValue !== undefined) {

@@ -13,6 +13,7 @@ const bindingSchema = z.object({
 
 const stateSchema = z.object({
   version: z.literal(5),
+  botDrafts: z.record(z.string(),z.string()).optional(),
   cursor: z.number().int().nonnegative(),
   sessions: z.record(z.string(), bindingSchema),
   watched: z.record(z.string(), z.array(z.string())).default({}),

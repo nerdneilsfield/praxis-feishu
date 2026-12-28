@@ -72,6 +72,8 @@ const FAILED_RESPONSE: CardResponse = {
 const controlKind = z.enum(["model", "mode", "effort", "permissions", "behavior"]);
 const jobsTarget = { sessionId: z.string().min(1), page: z.number().int().nonnegative() };
 const cardActionSchema = z.discriminatedUnion("action", [
+  z.object({action: z.literal("open_work"), page: z.enum(["tasks","bots","templates","search","memory","digest","forum"]), sessionId: jobsTarget.sessionId.optional(), seq: z.number().int().positive().optional()}),
+  z.object({action: z.literal("work_action"), ref: z.string().min(1)}),
   z.object({ action: z.literal("panel_action"), sessionId: jobsTarget.sessionId, panelId: z.string().min(1),
     panelRevision: z.number().int().positive(), name: z.string().min(1) }),
   z.object({ action: z.literal("open_artifacts"), ...jobsTarget }),

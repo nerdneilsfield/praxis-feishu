@@ -138,6 +138,18 @@ Telegram-native UX features:
 - **Long Reply Attachments**: automatically sends `reply-<turn>.md` as a document when a completed turn exceeds 3500 characters.
 - **Topics Mode (`1 Topic = 1 Session`)**: when `PRAXIS_TELEGRAM_TOPICS_CHAT_ID` is set, each Forum Topic (`chatId#threadId`) binds independently to its own Praxis session.
 
+## Shared tasks and knowledge
+
+These controls require a daemon with `tasks/list`, `tasks/change` and `bot/templates` in `praxis daemon schema`. RPC v2 alone does not imply those methods exist.
+
+- Open `/tasks` to create tasks and subtasks, claim work as the owner, assign a Bot or Chat, set dates, and record completion. **派发执行** sends a separate queue message to the assignee. Use Web for the Kanban board and Gantt view.
+- From `/bots`, choose **新建 Bot** to search 24 templates, or **任务与计划** to edit responsibilities, review deliveries and failures, and manage schedules. Use `draft`, `now`, `every 2h`, `cron 0 9 * * 1-5` or `at 2030-01-02T09:00:00Z`. Cron uses the daemon clock. Handing off a result appends it to a per-chat Bot draft without changing the active chat.
+- Open `/history` and choose **跨会话检索**. Try `kind:output contains:timeout since:7d`, then open a hit and follow its related events. `/search` still searches the web. The **记忆** card under `/help` → **状态与维护** supports lookup, editing, deletion and source inspection. End-of-turn suggestions open a preview or forum draft.
+
+In Telegram, reply to the form message with one field per line. Use `-` to keep a default. The final field accepts multiple lines. After a restart, reopen cards from the menu. Drafts survive in the Bridge state file.
+
+`read` includes shared tasks and global memory. Changes to tasks, Bots, memory and schedules require `control`. Sending work requires `message`. Project and Bot directories must be trusted on the host.
+
 ## Use Praxis Bots from Feishu or Telegram
 
 A Praxis Bot keeps its instructions and conversation on the daemon. You choose its scope when you create it. The Feishu or Telegram bot delivers messages to the Praxis Bot you select for that chat.
@@ -229,7 +241,7 @@ A running reply card has 刷新 (Refresh), a toggle between live and manual refr
 
 Use a daemon that supports `session/subscribe` with `snapshot_only: true` and `session/historyPage`. On startup or reconnect, the bridge checks `sessions/list` and restores active turns from progress snapshots without replaying history. A retry with `rollback: true` discards uncommitted text and reasoning. Reply pagination reads only the original turn. The bridge still uses `session/history` to recover unresolved approvals.
 
-The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, session_id }` bindings, `watched` session lists, `liveRefresh`, and busy delivery `behavior`. An older file is refused and is not migrated.
+The state file stores version 5: the watch cursor, `chat_id` to `{ workspace, session_id }` bindings, `watched` session lists, `liveRefresh`, optional `botDrafts`, and busy delivery `behavior`. An older file is refused and is not migrated.
 
 ## Development
 
