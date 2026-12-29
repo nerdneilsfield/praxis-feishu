@@ -224,6 +224,11 @@ export type Approval = ("on-request" | "auto" | "never")
 export type ForkBoundary = ("before" | "after")
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "RewriteContext".
+ */
+export type RewriteContext = ("draft" | "session" | "workspace")
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "BotScope".
  */
 export type BotScope = ("global" | "workspace")
@@ -1515,12 +1520,13 @@ export interface SessionBtwResult {
 text: string
 }
 /**
- * Rewrite supplied text in a single tool-free request, independent of the session context.
+ * Rewrite a draft with a separate model. Reads are limited to the selected scope.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "SessionRewriteParams".
  */
 export interface SessionRewriteParams {
+context?: ("draft" | "session" | "workspace")
 session_id: string
 model: string
 instructions: string
@@ -1529,6 +1535,17 @@ request_id: string
 workspace?: (string | null)
 config?: (string | null)
 origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SessionRewriteResult".
+ */
+export interface SessionRewriteResult {
+text: string
+/**
+ * Context supplied to the rewriter and lookups made during this request.
+ */
+sources: string[]
 }
 /**
  * Parameters for `session/btwCancel`.
