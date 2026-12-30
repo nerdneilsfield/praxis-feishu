@@ -14,12 +14,11 @@ User-facing setup is `README.md` and `docs/zh-CN/README.md`. The wire format is 
 
 Reuse the current workspace, caches and existing outputs. Build only affected modules incrementally. During development, skip full builds, full test runs, separate build or test directories, trial packaging and repeated packaging. Run no tests by default. If necessary, select one directly relevant case per change. Only the final check before release may include a single optional full test run.
 
+In trusted workspaces `.praxis/hooks/fast_dev.py` blocks broad builds, tests, packaging and `gh run watch` before execution. Use at most one case per change. The hook allows at most one test command per turn. Only for the optional final pre-release run, prefix that single test command with `PRAXIS_FINAL_CHECK=1`. Never export it or work around the hook. Avoid extra environments, approvals and repeat checks.
+
 ```bash
 bun install
-bun run typecheck
-bun test <file> -t "<exact case name>"  # only when needed
-bun run build              # compile single Bun AOT binary dist-aot/praxis-bridge
-bun run package            # package Bun AOT archive (pass `all` for all 3 Unix targets)
+bun test path/to/file.test.ts -t '^exact case name$'  # only when needed
 bun run dev
 bun run dev:telegram
 PRAXIS=/path/to/praxis bun run generate:types   # rewrite server/rpc-types.ts from `praxis daemon schema`
