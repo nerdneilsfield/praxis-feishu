@@ -17,7 +17,6 @@ sha() {
 }
 
 macos_arm="$(sha macos-aarch64)"
-macos_intel="$(sha macos-x86_64)"
 linux_arm="$(sha linux-aarch64)"
 linux_intel="$(sha linux-x86_64)"
 
@@ -27,14 +26,9 @@ cask "praxis-bridge" do
   version "${version}"
 
   on_macos do
-    on_arm do
-      sha256 "${macos_arm}"
-      url "https://github.com/nerdneilsfield/praxis-feishu/releases/download/v#{version}/praxis-bridge-#{version}-macos-aarch64.tar.gz"
-    end
-    on_intel do
-      sha256 "${macos_intel}"
-      url "https://github.com/nerdneilsfield/praxis-feishu/releases/download/v#{version}/praxis-bridge-#{version}-macos-x86_64.tar.gz"
-    end
+    depends_on arch: :arm64
+    sha256 "${macos_arm}"
+    url "https://github.com/nerdneilsfield/praxis-feishu/releases/download/v#{version}/praxis-bridge-#{version}-macos-aarch64.tar.gz"
   end
   on_linux do
     on_arm do

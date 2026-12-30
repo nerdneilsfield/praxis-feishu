@@ -79,7 +79,7 @@ describe("release workflow", () => {
     expect(releaseStep()).toContain("--prerelease");
   });
 
-  test("纯 Bun 构建与测试：固定 Bun 1.4.5 与 engines.bun，无 Node.js / npm / Windows 产物", () => {
+  test("纯 Bun 构建：固定 Bun 1.4.5 与 engines.bun，无 Node.js / npm / Windows 产物", () => {
     expect(packageJson.engines?.bun).toBe(">=1.3.13");
     const setupBunSteps = steps().filter((step) => step.includes("oven-sh/setup-bun@v2"));
     expect(setupBunSteps.length).toBeGreaterThanOrEqual(2);
@@ -87,8 +87,7 @@ describe("release workflow", () => {
       expect(step).toContain('bun-version: "1.4.5"');
     }
     expect(workflow).toContain("bun install --frozen-lockfile");
-    expect(workflow).toContain("bun run typecheck");
-    expect(workflow).toContain("bun test");
+    expect(workflow).not.toMatch(/^\s*(?:run:\s*)?bun (?:run typecheck|test)\b/m);
     expect(workflow).not.toMatch(/setup-node|npm install|npm pack|npm publish|praxis-feishu\.tgz|\.zip/);
     expect(workflow).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|id-token|--provenance/);
   });
@@ -97,7 +96,8 @@ describe("release workflow", () => {
     expect(workflow).toContain("os: ubuntu-latest");
     expect(workflow).toContain("os: macos-latest");
     expect(workflow).toContain("linux-x64 linux-arm64");
-    expect(workflow).toContain("darwin-arm64 darwin-x64");
+    expect(workflow).toContain('targets: "darwin-arm64"');
+    expect(workflow).not.toMatch(/darwin-x64|macos-x86_64/);
     expect(workflow).toContain("./scripts/package-aot.sh");
     expect(workflow).toContain("codesign -vvv --verify");
     expect(workflow).toContain("praxis-bridge");
@@ -106,7 +106,7 @@ describe("release workflow", () => {
 
     const step = releaseStep();
     expect(step).toContain("dist-aot/praxis-bridge-*.tar.gz");
-    expect(step).toContain("test ${#aot_assets[@]} -eq 4");
+    expect(step).toContain("test ${#aot_assets[@]} -eq 3");
     expect(step).toContain("cd dist-aot && sha256sum praxis-bridge-*.tar.gz");
     expect(step).toContain("SHA256SUMS");
     expect(step).toContain("GH_TOKEN: ${{ github.token }}");

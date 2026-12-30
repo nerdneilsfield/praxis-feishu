@@ -21,7 +21,7 @@ brew install --cask nerdneilsfield/apps/praxis-bridge
 
 ### 方式二：从 GitHub Releases 直接下载归档包
 
-从 [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases) 下载对应平台的 `praxis-bridge-<版本>-<平台>.tar.gz`（支持 `linux-x86_64`、`linux-aarch64`、`macos-aarch64`、`macos-x86_64`）与 `SHA256SUMS`，校验校验和后解压 `praxis-bridge` 单文件二进制以及 `praxis-feishu` / `praxis-telegram` 包装脚本：
+从 [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases) 下载对应平台的 `praxis-bridge-<版本>-<平台>.tar.gz`（支持 `linux-x86_64`、`linux-aarch64`、`macos-aarch64`）与 `SHA256SUMS`，校验校验和后解压 `praxis-bridge` 单文件二进制以及 `praxis-feishu` / `praxis-telegram` 包装脚本：
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing   # macOS 也可用: shasum -a 256 -c SHA256SUMS --ignore-missing

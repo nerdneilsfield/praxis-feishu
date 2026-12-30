@@ -23,7 +23,7 @@ Installs `praxis-bridge`, `praxis-feishu`, and `praxis-telegram` together.
 
 ### Option B: Direct GitHub Release archive
 
-Download `praxis-bridge-<version>-<target>.tar.gz` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`, `macos-x86_64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases), verify the checksum, and extract `praxis-bridge` plus the `praxis-feishu` and `praxis-telegram` wrapper scripts:
+Download `praxis-bridge-<version>-<target>.tar.gz` (`linux-x86_64`, `linux-aarch64`, `macos-aarch64`) and `SHA256SUMS` from [GitHub Releases](https://github.com/nerdneilsfield/praxis-feishu/releases), verify the checksum, and extract `praxis-bridge` plus the `praxis-feishu` and `praxis-telegram` wrapper scripts:
 
 ```bash
 sha256sum -c SHA256SUMS --ignore-missing   # or: shasum -a 256 -c SHA256SUMS --ignore-missing

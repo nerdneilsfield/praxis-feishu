@@ -6,7 +6,7 @@ set -eu
 #   ./scripts/package-aot.sh                 # package current host target
 #   ./scripts/package-aot.sh --bin-only      # compile local dist-aot/praxis-bridge only
 #   ./scripts/package-aot.sh <bun-target>    # package one target (e.g. bun-linux-x64)
-#   ./scripts/package-aot.sh all             # package all 4 Unix release targets
+#   ./scripts/package-aot.sh all             # package all 3 Unix release targets
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$ROOT"
@@ -109,7 +109,7 @@ package_one() {
 
 mode="${1:-$(host_target)}"
 if [ "$mode" = "all" ]; then
-  for t in bun-linux-x64 bun-linux-arm64 bun-darwin-arm64 bun-darwin-x64; do
+  for t in bun-linux-x64 bun-linux-arm64 bun-darwin-arm64; do
     package_one "$t"
   done
 else
