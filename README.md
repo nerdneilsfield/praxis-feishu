@@ -235,7 +235,8 @@ Unrecognized slash commands (single `/`) are rejected with a hint rather than se
 | `/queue [clear]` / `/drop <#seq>` | List queued items, clear removable items or drop one by sequence number. Retained agent reports are listed separately from the pending count. Clearing skips scheduled and cross-session messages. |
 | `/steer #12` / `/queue #12` / `/redirect #12` | Use the sequence number from `/queue` to add a message to the current turn, queue it, or interrupt the current turn and run it next. An idle, unpaused queue starts immediately. Eligible local agent messages keep their original sender and text. |
 | `/goal [text\|clear]` | Inspects, sets, or clears the active session goal. |
-| `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [goal]` | Starts, updates, or stops Auto mode (supports `unlimited`, `0`/`none` to clear a limit, and inline goal text). |
+| `/auto [off \| unlimited \| turns=N \| time=1h \| interval=10m \| cost=5] [goal]` | Starts, updates, or stops Auto mode (supports `unlimited`, `0`/`none` to clear a limit, and inline goal text). |
+| `/overnight time=8h interval=10m [goal]` | Continues across Todo batches. Both commands accept `interval` as the minimum time between automatic turn starts. A busy turn finishes first. Missed intervals produce one continuation. Use `/auto interval=0` to clear the interval or `/overnight off` to stop. |
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <name>` | Runs context compaction, tool output folding, workspace reload, `workspace/diff`, or session naming. |
 | `/logs [N]` | Shows how to run `praxis logs --lines N` on the host. The daemon denies remote log access. |
 | `/revert` | Reverts the last file-changing turn via `session/revert` (with approval card when confirmation is required). |

@@ -1602,6 +1602,11 @@ describe("session", () => {
         start_auto: { turns: 5, time_ms: 1_800_000, cost_usd: 2.5 },
       });
 
+      await ctx.session.handleText({ messageId: "om_n", chatId: "oc", text: "/overnight interval=10m 优化性能" });
+      expect((ctx.rpc.calls.at(-1)?.params as { control: unknown }).control).toEqual({
+        start_auto: { overnight: true, interval_ms: 600_000, goal: "优化性能" },
+      });
+
       await ctx.session.handleText({ messageId: "om_c", chatId: "oc", text: "/compact" });
       expect((ctx.rpc.calls.at(-1)?.params as { turn: unknown }).turn).toEqual({ compact: {} });
 

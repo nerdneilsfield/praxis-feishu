@@ -149,6 +149,7 @@ cost_usd?: (number | null)
 goal?: (string | null)
 unlimited?: boolean
 overnight?: boolean
+interval_ms?: (number | null)
 }
 } | {
 stop_auto: {

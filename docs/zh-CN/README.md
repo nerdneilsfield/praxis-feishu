@@ -235,7 +235,8 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 | `/queue [clear]` / `/drop <#seq>` | 查看队列、清除可删除的待交付消息或删除指定条目。已保留的 Agent 汇报单独计数。清空时跳过跨会话和定时消息。 |
 | `/steer #12` / `/queue #12` / `/redirect #12` | 使用 `/queue` 显示的序号，将原消息补充到当前回合、排队或打断并改做。空闲且队列未暂停时，排队会立即开始处理。可调整的本机 Agent 消息保留原发送者和正文。 |
 | `/goal [文字\|clear]` | 查看、设置或清除当前会话目标。 |
-| `/auto [off \| unlimited \| turns=N \| time=1h \| cost=5] [目标]` | 开启、原地修改或关闭 Auto 模式（支持 `unlimited`、`0`/`none` 清除单项限制及行内直接给目标）。 |
+| `/auto [off \| unlimited \| turns=N \| time=1h \| interval=10m \| cost=5] [目标]` | 开启、原地修改或关闭 Auto 模式（支持 `unlimited`、`0`/`none` 清除单项限制及行内直接给目标）。 |
+| `/overnight time=8h interval=10m [目标]` | 跨批次持续迭代。两个命令都支持 `interval`。从上次自动唤醒开始计时，提前结束就等到点，到点仍在运行就等结束后只续一次。`/auto interval=0` 取消间隔，`/overnight off` 停止续跑。 |
 | `/compact` / `/fold` / `/unfold` / `/reload` / `/diff` / `/name <名字>` | 压缩上下文、折叠/展开输出、重载工作区配置、查看工作区 diff 或命名会话。 |
 | `/logs [N]` | 提示在主机本地运行 `praxis logs --lines N`。Daemon 不允许远程渠道读取日志。 |
 | `/revert` | 通过 `session/revert` 撤销上一轮文件改动（需要确认时推送审批卡）。 |

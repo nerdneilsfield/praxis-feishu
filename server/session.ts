@@ -2517,7 +2517,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
         await tell(incoming.chatId, await applyControlOp(sessionId, { set_goal: { text: command.arg } }));
         return;
       }
-      if (command.kind === "auto") {
+      if (command.kind === "auto" || command.kind === "overnight") {
         if (!binding || !sessionId) {
           await tell(incoming.chatId, "还没有会话。");
           return;
@@ -2527,6 +2527,7 @@ export async function createSession(deps: SessionDeps): Promise<SessionControlle
           return;
         }
         const parsed = parseAutoArgs(command.arg);
+        if (command.kind === "overnight") parsed.overnight = true;
         await tell(incoming.chatId, await applyControlOp(sessionId, { start_auto: parsed }));
         return;
       }
@@ -4227,6 +4228,7 @@ type Command =
   | { kind: "redirect"; text: string }
   | { kind: "goal"; arg: string }
   | { kind: "auto"; arg: string }
+  | { kind: "overnight"; arg: string }
   | { kind: "compact" }
   | { kind: "fold" }
   | { kind: "unfold" }
@@ -4344,6 +4346,9 @@ export function parseCommand(raw: string): Command {
   if (text === "/diff") return { kind: "diff" };
   if (text === "/goal" || text.startsWith("/goal ")) {
     return { kind: "goal", arg: text.slice("/goal".length).trim() };
+  }
+  if (text === "/overnight" || text.startsWith("/overnight ")) {
+    return { kind: "overnight", arg: text.slice("/overnight".length).trim() };
   }
   if (text === "/auto" || text.startsWith("/auto ")) {
     return { kind: "auto", arg: text.slice("/auto".length).trim() };
@@ -4689,20 +4694,8 @@ function parseDurationMs(raw: string): number {
   return unit === "ms" ? value : unit === "s" ? value * 1000 : unit === "m" ? value * 60_000 : value * 3_600_000;
 }
 
-function parseAutoArgs(raw: string): {
-  turns?: number | null;
-  time_ms?: number | null;
-  cost_usd?: number | null;
-  goal?: string | null;
-  unlimited?: boolean;
-} {
-  const out: {
-    turns?: number | null;
-    time_ms?: number | null;
-    cost_usd?: number | null;
-    goal?: string | null;
-    unlimited?: boolean;
-  } = {};
+function parseAutoArgs(raw: string) {
+  const out: Extract<ControlOp, { start_auto: unknown }>["start_auto"] = {};
   if (!raw.trim()) return out;
   const goalWords: string[] = [];
   for (const token of splitWords(raw)) {
@@ -4717,9 +4710,10 @@ function parseAutoArgs(raw: string): {
         if (!Number.isInteger(turns) || turns < 1) throw new Error("turns 必须是非负整数或 none");
         out.turns = turns;
       }
-    } else if (token.startsWith("time=")) {
-      const val = token.slice("time=".length);
-      out.time_ms = val === "0" || val === "none" ? 0 : parseDurationMs(val);
+    } else if (token.startsWith("time=") || token.startsWith("interval=")) {
+      const val = token.slice(token.indexOf("=") + 1);
+      out[token.startsWith("time=") ? "time_ms" : "interval_ms"] =
+        val === "0" || val === "none" ? 0 : parseDurationMs(val);
     } else if (token.startsWith("cost=")) {
       const val = token.slice("cost=".length);
       if (val === "0" || val === "none") {
