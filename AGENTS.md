@@ -12,12 +12,12 @@ User-facing setup is `README.md` and `docs/zh-CN/README.md`. The wire format is 
 
 ## Commands
 
-For routine development, reuse existing builds and results. Build only affected modules when needed and run only relevant test files or cases. Reserve full builds and full test runs for explicit requests or changes that targeted work cannot cover.
+Reuse the current workspace, caches and existing outputs. Build only affected modules incrementally. During development, skip full builds, full test runs, separate build or test directories, trial packaging and repeated packaging. Run no tests by default. If necessary, select one directly relevant case per change. Only the final check before release may include a single optional full test run.
 
 ```bash
 bun install
 bun run typecheck
-bun test test/session.test.ts  # select the affected file
+bun test <file> -t "<exact case name>"  # only when needed
 bun run build              # compile single Bun AOT binary dist-aot/praxis-bridge
 bun run package            # package Bun AOT archive (pass `all` for all 3 Unix targets)
 bun run dev
@@ -30,7 +30,7 @@ There is no linter. `bun test` skips `test/daemon-bridge.test.ts` when `PRAXIS_B
 ## Releases
 
 - Release only authorized versions and repositories. Set `package.json` to `X.Y.Z`. Push `main` and the annotated `vX.Y.Z` tag together at the start, alongside Praxis `master` and its authorized tags for paired releases. Never replace a tag or upgrade running instances without authorization.
-- During development, generate changed RPC types with the same candidate binary as Praxis Web. Run only essential tests and keep live Feishu and Telegram accounts out of them. Skip release-time tests, extra checks, downloads and digest comparisons. Never wait for CI or prebuilds. Build Linux x64, Linux arm64 and Apple Silicon in parallel. Generate `SHA256SUMS` once for Homebrew.
+- During development, generate changed RPC types with the same candidate binary as Praxis Web. Keep live Feishu and Telegram accounts out of tests. Skip release-time tests, extra checks, downloads and digest comparisons. Never wait for CI or prebuilds. Build Linux x64, Linux arm64 and Apple Silicon in parallel. Generate `SHA256SUMS` once for Homebrew.
 - Prepare channel changes, upgrade and backup steps, compatibility notes, matching Praxis version and installation links while building. Publish them with `gh release edit vX.Y.Z --notes-file <file>` when the release exists. Report the URL, commit, elapsed time and failures. Keep the whole paired release within 20 minutes.
 
 ## Architecture
