@@ -131,6 +131,8 @@ set_model: string
 } | {
 set_effort: string
 } | {
+set_fast: (boolean | null)
+} | {
 set_goal: {
 text: string
 check?: (string | null)
