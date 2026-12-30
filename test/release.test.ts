@@ -95,8 +95,13 @@ describe("release workflow", () => {
   test("Linux 与 macOS 原生并行矩阵构建、签名校验、冒烟测试并生成 SHA256SUMS 发布", () => {
     expect(workflow).toContain("os: ubuntu-latest");
     expect(workflow).toContain("os: macos-latest");
-    expect(workflow).toContain("linux-x64 linux-arm64");
-    expect(workflow).toContain('targets: "darwin-arm64"');
+    expect(workflow).toContain("os: ubuntu-24.04-arm");
+    expect(workflow.match(/^ +target: .+$/gm)?.map((line) => line.trim())).toEqual([
+      "target: linux-x64",
+      "target: linux-arm64",
+      "target: darwin-arm64",
+    ]);
+    expect(workflow).toContain("name: praxis-bridge-${{ matrix.target }}");
     expect(workflow).not.toMatch(/darwin-x64|macos-x86_64/);
     expect(workflow).toContain("./scripts/package-aot.sh");
     expect(workflow).toContain("codesign -vvv --verify");
@@ -112,11 +117,13 @@ describe("release workflow", () => {
     expect(step).toContain("GH_TOKEN: ${{ github.token }}");
   });
 
-  test("稳定版下载工作流产物 SHA256SUMS 后仅用 TAP_GITHUB_TOKEN 更新 nerdneilsfield/homebrew-apps", () => {
+  test("稳定版直接复用发布任务输出的 SHA256SUMS，仅用 TAP_GITHUB_TOKEN 更新 nerdneilsfield/homebrew-apps", () => {
     expect(workflow).toContain("homebrew:");
     expect(workflow).toContain('if: "!contains(github.ref_name, \'-\')"');
     const step = homebrewStep();
     expect(step).toContain("TAP_GITHUB_TOKEN");
+    expect(step).toContain("SUMS: ${{ needs.release.outputs.sums }}");
+    expect(releaseStep()).toContain("cat SHA256SUMS");
     expect(step).not.toContain("gh release download");
     expect(step).toContain("nerdneilsfield/homebrew-apps");
     expect(step).toContain('./scripts/homebrew-cask.sh "$version" SHA256SUMS > tap/Casks/praxis-bridge.rb');

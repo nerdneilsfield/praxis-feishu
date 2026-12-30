@@ -22,13 +22,14 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            family: linux
-            targets: "linux-x64 linux-arm64"
-            smoke_stage: "linux-x86_64"
+            target: linux-x64
+            smoke_stage: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            smoke_stage: linux-aarch64
           - os: macos-latest
-            family: darwin
-            targets: "darwin-arm64"
-            smoke_stage: "macos-aarch64"
+            target: darwin-arm64
+            smoke_stage: macos-aarch64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -38,7 +39,7 @@ jobs:
           bun-version: "1.4.5"
       - run: bun install --frozen-lockfile
 #       - name: Typecheck and test
-#         if: matrix.family == 'linux'
+#         if: matrix.target == 'linux-x64'
 #         run: |
 #           bun run typecheck
 #           bun test
@@ -51,12 +52,9 @@ jobs:
             exit 1
           fi
       - name: Build Bun AOT standalone archives
-        run: |
-          for target in ${{ matrix.targets }}; do
-            ./scripts/package-aot.sh "$target"
-          done
+        run: ./scripts/package-aot.sh "${{ matrix.target }}"
       - name: Verify macOS ad-hoc code signatures
-        if: matrix.family == 'darwin'
+        if: matrix.target == 'darwin-arm64'
         run: |
           version="$(bun -e "console.log(require('./package.json').version)")"
           codesign -vvv --verify "dist-aot/stage/macos-aarch64/praxis-bridge-${version}/praxis-bridge"
@@ -69,11 +67,14 @@ jobs:
           test "$("$stage_dir/praxis-telegram" --version)" = "$version"
       - uses: actions/upload-artifact@v7
         with:
-          name: praxis-bridge-${{ matrix.family }}
+          name: praxis-bridge-${{ matrix.target }}
+          compression-level: 0
           path: dist-aot/praxis-bridge-*.tar.gz
           if-no-files-found: error
 
   release:
+    outputs:
+      sums: ${{ steps.publish.outputs.sums }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -91,6 +92,7 @@ jobs:
           path: dist-aot
           merge-multiple: true
       - name: Create the release and upload the assets
+        id: publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,14 +103,10 @@ jobs:
           (
             cd dist-aot && sha256sum praxis-bridge-*.tar.gz
           ) > SHA256SUMS
+          { echo 'sums<<END'; cat SHA256SUMS; echo 'END'; } >> "$GITHUB_OUTPUT"
           prerelease="$(bun -e "console.log(require('./package.json').version.includes('-') ? '--prerelease' : '')")"
           gh release create "$GITHUB_REF_NAME" "${aot_assets[@]}" SHA256SUMS \
             --title "$GITHUB_REF_NAME" --generate-notes $prerelease
-      - uses: actions/upload-artifact@v7
-        with:
-          name: sha256sums
-          path: SHA256SUMS
-          if-no-files-found: error
 
   homebrew:
     needs: release
@@ -118,15 +116,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: sha256sums
-          path: .
       - name: Update the cask in nerdneilsfield/homebrew-apps
         env:
           GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          SUMS: ${{ needs.release.outputs.sums }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          printf '%s\n' "$SUMS" > SHA256SUMS
           gh auth setup-git
           gh repo clone nerdneilsfield/homebrew-apps tap -- --depth 1
           mkdir -p tap/Casks
