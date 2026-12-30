@@ -305,6 +305,28 @@ message?: (string | null)
 export type WorkspacePrActionKind = ("create" | "failed_logs" | "merge")
 /**
  * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DefaultChange".
+ */
+export type DefaultChange = ({
+model: (string | null)
+} | {
+effort: (string | null)
+} | {
+fallback: string[]
+} | {
+image: (string | null)
+} | {
+fast: {
+model: string
+enabled?: (boolean | null)
+}
+} | {
+timeouts: {
+[k: string]: number
+}
+})
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
  * via the `definition` "ReuseCompact".
  */
 export type ReuseCompact = ("auto" | "always" | "never")
@@ -2708,6 +2730,37 @@ log_file?: (string | null)
 log_file_level?: (string | null)
 log_stderr?: (string | null)
 log_stdout?: (string | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "DefaultsParams".
+ */
+export interface DefaultsParams {
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "WorkbenchDefaults".
+ */
+export interface WorkbenchDefaults {
+model?: (string | null)
+effort?: (string | null)
+fallback: string[]
+image?: (string | null)
+fast: {
+[k: string]: boolean
+}
+timeouts: {
+[k: string]: number
+}
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "SetDefaultParams".
+ */
+export interface SetDefaultParams {
+origin?: (Origin | null)
+change: DefaultChange
 }
 /**
  * Parameters for `skills/list` and `mcp/list`.
