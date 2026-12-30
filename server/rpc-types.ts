@@ -353,6 +353,55 @@ export type SchedulePurpose = ("user" | "quota_park")
  */
 export type HandoffFormat = ("prompt" | "bundle")
 /**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "FingerprintAction".
+ */
+export type FingerprintAction = ({
+type: "update"
+} | {
+type: "acp_models"
+profile: string
+} | {
+type: "detect"
+model: string
+quick: boolean
+} | {
+type: "acp"
+profile: string
+model?: (string | null)
+quick: boolean
+})
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "FingerprintEvent".
+ */
+export type FingerprintEvent = ({
+type: "acp_models"
+current?: (string | null)
+models: {
+[k: string]: string
+}
+} | {
+type: "library"
+built_at: string
+} | {
+type: "sample"
+model?: (string | null)
+expected: number
+received: number
+elapsed_ms: number
+tokens?: (number | null)
+truncated: boolean
+} | {
+type: "result"
+used: number
+decision: string
+matches: FingerprintMatch[]
+} | {
+type: "error"
+message: string
+})
+/**
  * Notification payload sent under `session/notification`.
  *
  * This interface was referenced by `RpcDocument`'s JSON-Schema
@@ -4867,6 +4916,25 @@ export interface NotifySendResult {
 ok: boolean
 status: number
 body: string
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "FingerprintParams".
+ */
+export interface FingerprintParams {
+action: FingerprintAction
+origin?: (Origin | null)
+}
+/**
+ * This interface was referenced by `RpcDocument`'s JSON-Schema
+ * via the `definition` "FingerprintMatch".
+ */
+export interface FingerprintMatch {
+model: string
+name: string
+family: string
+score: number
+probability?: (number | null)
 }
 /**
  * Parameters for `session/subscribe`.
