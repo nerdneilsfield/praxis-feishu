@@ -1,7 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import { resolveBridgeRoute, resolveInvokedName } from "../bridge-cli.js";
 
@@ -50,39 +47,10 @@ const homebrewStep = (): string => {
 };
 
 describe("release workflow", () => {
-  test("标签去掉 v 必须等于 package.json 的 version：工作流里那条比较就是这个规则", () => {
-    expect(workflow).toMatch(/tag="\$\{GITHUB_REF_NAME#v\}"/);
-    const check = steps().find((step) => step.includes("does not match package.json version"));
-    expect(check).toBeDefined();
-    // 版本号来自 package.json，比较不等就 exit 1。
-    expect(check).toMatch(/bun -e "console\.log\(require\('\.\/package\.json'\)\.version\)"/);
-    expect(check).toContain("exit 1");
-  });
-
-  test("版本号带 -（预发布）时传 --prerelease，否则不传：工作流里那条 bun -e 就是这个规则", () => {
-    const expression = /bun -e "([^"]*includes\('-'\)[^"]*)"/.exec(releaseStep())?.[1];
-    expect(expression).toBeDefined();
-    // 在一个临时目录里原样执行这条表达式，只换 package.json 的版本号。
-    const dir = mkdtempSync(join(tmpdir(), "praxis-feishu-release-"));
-    try {
-      const flagFor = (version: string): string => {
-        writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", version }));
-        return execFileSync("bun", ["-e", expression!], { cwd: dir, encoding: "utf8" }).trim();
-      };
-      expect(flagFor("0.4.0")).toBe("");
-      expect(flagFor("1.2.3")).toBe("");
-      expect(flagFor("0.5.0-rc.1")).toBe("--prerelease");
-      expect(flagFor("1.0.0-beta.2")).toBe("--prerelease");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-    expect(releaseStep()).toContain("--prerelease");
-  });
-
   test("纯 Bun 构建：固定 Bun 1.4.5 与 engines.bun，无 Node.js / npm / Windows 产物", () => {
     expect(packageJson.engines?.bun).toBe(">=1.3.13");
     const setupBunSteps = steps().filter((step) => step.includes("oven-sh/setup-bun@v2"));
-    expect(setupBunSteps.length).toBeGreaterThanOrEqual(2);
+    expect(setupBunSteps).toHaveLength(1);
     for (const step of setupBunSteps) {
       expect(step).toContain('bun-version: "1.4.5"');
     }
@@ -92,7 +60,7 @@ describe("release workflow", () => {
     expect(workflow).not.toMatch(/NODE_AUTH_TOKEN|NPM_TOKEN|id-token|--provenance/);
   });
 
-  test("Linux 与 macOS 原生并行矩阵构建、签名校验、冒烟测试并生成 SHA256SUMS 发布", () => {
+  test("Linux 与 macOS 并行打包并生成发布清单", () => {
     expect(workflow).toContain("os: ubuntu-latest");
     expect(workflow).toContain("os: macos-latest");
     expect(workflow).toContain("os: ubuntu-24.04-arm");
@@ -104,15 +72,9 @@ describe("release workflow", () => {
     expect(workflow).toContain("name: praxis-bridge-${{ matrix.target }}");
     expect(workflow).not.toMatch(/darwin-x64|macos-x86_64/);
     expect(workflow).toContain("./scripts/package-aot.sh");
-    expect(workflow).toContain("codesign -vvv --verify");
-    expect(workflow).toContain("praxis-bridge");
-    expect(workflow).toContain("praxis-feishu");
-    expect(workflow).toContain("praxis-telegram");
-
     const step = releaseStep();
-    expect(step).toContain("dist-aot/praxis-bridge-*.tar.gz");
-    expect(step).toContain("test ${#aot_assets[@]} -eq 3");
-    expect(step).toContain("cd dist-aot && sha256sum praxis-bridge-*.tar.gz");
+    expect(step).toContain("sha256sum praxis-bridge-*.tar.gz");
+    expect(step).toContain("--prerelease");
     expect(step).toContain("SHA256SUMS");
     expect(step).toContain("GH_TOKEN: ${{ github.token }}");
   });

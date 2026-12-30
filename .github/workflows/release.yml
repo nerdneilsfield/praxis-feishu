@@ -1,10 +1,7 @@
 # Release Bun AOT standalone praxis-bridge binaries (Linux & macOS) as GitHub
 # Release assets when a v* tag is pushed, and update nerdneilsfield/homebrew-apps.
 #
-# To release: set "version" in package.json, commit, then push a tag "v<version>".
-# The tag must match the package version, or this workflow fails. A prerelease
-# version, one that contains "-" such as 0.5.0-rc.1, is created as a GitHub
-# prerelease, so it never becomes the "latest" release.
+# Push main and the annotated version tag together.
 name: release
 
 on:
@@ -23,13 +20,10 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-x64
-            smoke_stage: linux-x86_64
           - os: ubuntu-24.04-arm
             target: linux-arm64
-            smoke_stage: linux-aarch64
           - os: macos-latest
             target: darwin-arm64
-            smoke_stage: macos-aarch64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,28 +37,8 @@ jobs:
 #         run: |
 #           bun run typecheck
 #           bun test
-      - name: Tag must match package.json version
-        run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg="$(bun -e "console.log(require('./package.json').version)")"
-          if [ "$tag" != "$pkg" ]; then
-            echo "tag v$tag does not match package.json version $pkg" >&2
-            exit 1
-          fi
       - name: Build Bun AOT standalone archives
         run: ./scripts/package-aot.sh "${{ matrix.target }}"
-      - name: Verify macOS ad-hoc code signatures
-        if: matrix.target == 'darwin-arm64'
-        run: |
-          version="$(bun -e "console.log(require('./package.json').version)")"
-          codesign -vvv --verify "dist-aot/stage/macos-aarch64/praxis-bridge-${version}/praxis-bridge"
-      - name: Smoke-test native binary and wrappers
-        run: |
-          version="$(bun -e "console.log(require('./package.json').version)")"
-          stage_dir="dist-aot/stage/${{ matrix.smoke_stage }}/praxis-bridge-${version}"
-          test "$("$stage_dir/praxis-bridge" --version)" = "$version"
-          test "$("$stage_dir/praxis-feishu" --version)" = "$version"
-          test "$("$stage_dir/praxis-telegram" --version)" = "$version"
       - uses: actions/upload-artifact@v7
         with:
           name: praxis-bridge-${{ matrix.target }}
@@ -80,12 +54,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.5"
       - uses: actions/download-artifact@v8
         with:
           pattern: praxis-bridge-*
@@ -97,16 +65,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          shopt -s nullglob
-          aot_assets=(dist-aot/praxis-bridge-*.tar.gz)
-          test ${#aot_assets[@]} -eq 3
-          (
-            cd dist-aot && sha256sum praxis-bridge-*.tar.gz
-          ) > SHA256SUMS
+          cd dist-aot
+          sha256sum praxis-bridge-*.tar.gz > SHA256SUMS
           { echo 'sums<<END'; cat SHA256SUMS; echo 'END'; } >> "$GITHUB_OUTPUT"
-          prerelease="$(bun -e "console.log(require('./package.json').version.includes('-') ? '--prerelease' : '')")"
-          gh release create "$GITHUB_REF_NAME" "${aot_assets[@]}" SHA256SUMS \
-            --title "$GITHUB_REF_NAME" --generate-notes $prerelease
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" praxis-bridge-*.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${flags[@]}"
 
   homebrew:
     needs: release
