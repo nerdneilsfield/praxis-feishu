@@ -12,10 +12,12 @@ User-facing setup is `README.md` and `docs/zh-CN/README.md`. The wire format is 
 
 ## Commands
 
+For routine development, reuse existing builds and results. Build only affected modules when needed and run only relevant test files or cases. Reserve full builds and full test runs for explicit requests or changes that targeted work cannot cover.
+
 ```bash
 bun install
 bun run typecheck
-bun test
+bun test test/session.test.ts  # select the affected file
 bun run build              # compile single Bun AOT binary dist-aot/praxis-bridge
 bun run package            # package Bun AOT archive (pass `all` for all 3 Unix targets)
 bun run dev
