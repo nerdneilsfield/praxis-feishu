@@ -1593,6 +1593,10 @@ sessions: SessionSummary[]
  */
 export interface SessionSummary {
 /**
+ * Explicitly named, including names that also occur in the nickname pool.
+ */
+manual_name?: boolean
+/**
  * Short activity preview for running descendants. No response or reasoning text.
  */
 activity?: (string | null)
@@ -4833,6 +4837,10 @@ export interface TurnProgress {
 task?: (string | null)
 turn_id: string
 started_at: number
+/**
+ * Unix milliseconds at the last phase transition, independent of turn start.
+ */
+phase_started_at: number
 phase: string
 text: string
 reasoning: string
