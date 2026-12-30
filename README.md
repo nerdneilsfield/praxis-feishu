@@ -192,6 +192,10 @@ If the list is empty, try `/bots archived` and check the host, directory trust a
 
 ## Chat
 
+In a Feishu owner DM, send a nonempty UTF-8 `.md` or `.markdown` file up to 256 KiB. The bridge passes its name and contents to the bound chat as reference material and skips command parsing. Busy chats follow the existing inbox policy.
+
+For replies longer than six parts, Feishu delivers five cards and a full Markdown attachment. If the file fails, use `/outline`. Look for `feishu.file.failed` in the bridge log. Check `im:resource` and file size for `stage=upload`, or bot messaging permissions and chat access for `stage=send`. Share only the stage, `apiCode`, `httpStatus` and `requestId` when reporting a failure.
+
 Send `/workspace` and pick a project to open its chats. After choosing a chat, tap **当前工作区会话** to return to that page, or **切换会话** on a reply to open a separate list. Browsing, refreshing and watching keep the current message target. Select another chat to change it.
 
 Chats and Bots are sorted by the latest nonempty assistant reply. Until the first reply, the latest user message supplies the time. Empty chats appear last. This ordering requires a daemon that returns `last_activity_at` in `sessions/list`.

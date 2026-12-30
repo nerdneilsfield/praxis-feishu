@@ -121,7 +121,6 @@ export function logError(event: string, error: unknown, fields: Fields = {}, sen
   const data = record(response.data);
   const headers = record(response.headers);
   write("error", event, {
-    ...fields,
     errorType: error instanceof Error ? error.name : typeof error,
     errorCode: scalar(err.code),
     errorMessage: scalar(err.message) ?? (typeof error === "string" ? error : undefined),
@@ -132,5 +131,6 @@ export function logError(event: string, error: unknown, fields: Fields = {}, sen
     apiMessage: scalar(data.msg),
     apiExt: typeof data.ext === "string" ? data.ext : data.ext != null ? JSON.stringify(data.ext) : undefined,
     requestId: scalar(headers["x-tt-logid"] ?? data.log_id),
+    ...fields,
   }, sensitive);
 }

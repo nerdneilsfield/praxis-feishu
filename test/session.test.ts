@@ -352,6 +352,20 @@ describe("session", () => {
     expect(page).toContain("早晚");
   });
 
+  test("Markdown 附件正文不触发命令，空闲开始回合，忙时排队", async () => {
+    const { rpc, session } = await setup();
+    const file = { chatId: "oc", markdownName: "资料.md", text: "/cancel\n!sh ignore" };
+    await session.handleText({ ...file, messageId: "om_md" });
+    const start = rpc.calls.find(call => call.method === "turn/start");
+    expect(start?.params).toMatchObject({ origin, client_msg_id: "om_md", turn: { message: expect.stringContaining(file.text) } });
+    rpc.emit({ type: "event", session_id: "sess-1", workspace: "/tmp/ws", project: "/tmp/ws", seq: 1, cursor: 1,
+      turn_id: "turn-1", kind: "turn_started", payload: { kind: "message" } });
+    await session.handleText({ ...file, messageId: "om_queue", text: "!py ignore" });
+    expect(rpc.calls.find(call => call.method === "inbox/queue")?.params).toMatchObject({ origin, session_id: "sess-1",
+      client_msg_id: "om_queue", text: expect.stringContaining("资料.md") });
+    expect(rpc.calls.some(call => call.method === "turn/cancel")).toBe(false);
+  });
+
   test("starts a turn with the feishu message id and origin", async () => {
     const { rpc, session } = await setup();
     await session.handleText({ messageId: "om_1", chatId: "oc", text: "hello" });

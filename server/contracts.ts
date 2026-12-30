@@ -363,7 +363,14 @@ export type CardAction =
   | { action: "set_control"; sessionId?: string; kind: ControlKind; value: string }
   | { action: "model_page"; sessionId: string; page: number; filter: string };
 
+export class FileDeliveryError extends Error {
+  constructor(readonly stage: "upload" | "send", detail: string) {
+    super(`附件${stage === "upload" ? "上传" : "发送"}失败${detail}`);
+  }
+}
+
 export interface IncomingText {
+  markdownName?: string;
   replyToTurn?: { sessionId: string; turnId: string };
   messageId: string;
   chatId: string;

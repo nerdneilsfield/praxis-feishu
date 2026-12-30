@@ -191,6 +191,12 @@ Praxis Bot 在 Daemon 上保留长期职责和对话记录。飞书和 Telegram 
 
 ## 聊天
 
+### 飞书 Markdown 文件
+
+在绑定会话的 owner 私聊里直接发送 `.md` 或 `.markdown`。文件须为非空 UTF-8 文本，最大 256 KiB。正文作为带文件名的资料发送，沿用忙时排队或已选行为。文件里的 `/cancel`、`!sh`、`!py` 不会作为 Bridge 命令执行。Bridge 不会把文件写进工作区。
+
+长回复超过 6 段时，机器人发送前 5 段和完整的 `reply-*.md`。若附件失败，用 `/outline` 查看全文。在 `bridge-feishu.log` 里查 `feishu.file.failed`。`stage=upload` 时检查机器人上传资源权限 `im:resource` 和文件大小，`stage=send` 时检查机器人发消息权限与目标会话。接收附件失败查 `feishu.file.download.failed` 和获取消息资源权限。排障时只提供阶段、`apiCode`、`httpStatus` 和 `requestId`，不要粘贴正文或凭据。
+
 发送 `/workspace`，选择工作区后就能看到会话。进入聊天后，点 **当前工作区会话** 返回原页，也可以在回复卡上点 **切换会话** 另开列表。浏览、刷新和关注都保留当前发送目标。点 **切换到** 后，下一条普通消息才会发往选中的会话。
 
 普通会话和 Bot 按助手最后一条非空回复的时间倒序排列。尚无回复时取最近一条用户消息的时间，空会话排在最后。此排序需要 Daemon 在 `sessions/list` 中返回 `last_activity_at`。

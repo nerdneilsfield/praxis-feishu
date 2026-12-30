@@ -4,6 +4,7 @@ import type {
   NormalizedMessage,
 } from "@larksuite/channel";
 import { z } from "zod";
+import { FileDeliveryError } from "./contracts.js";
 import { idHint, logError, logInfo, withMessageLog } from "./log.js";
 import { sanitizeFeishuCard } from "./markdown-split.js";
 import type {
@@ -21,6 +22,7 @@ import type { ImageInput } from "./rpc-types.js";
 const CARD_ACTION_TIMEOUT_MS = 2500;
 const UPDATE_CARD_MIN_INTERVAL_MS = 220;
 const RATE_LIMIT_BACKOFF_MS = [300, 800] as const;
+const MARKDOWN_LIMIT = 256 * 1024;
 const IMAGE_ONLY_TEXT = "请看这张图片。";
 
 function isRateLimitError(err: unknown): boolean {
@@ -169,7 +171,47 @@ export function createFeishuChannel(
 
   const port: FeishuPort = {
     async sendFile(chatId, fileName, source) {
-      await channel.send(chatId, { file: { source, fileName } });
+      // channel.send drops HTTP-200 business codes and retries missing message IDs.
+      // Keep its authenticated transport, but check both IM responses ourselves.
+      const client = channel.rawClient;
+      let stage: "upload" | "send" = "upload";
+      try {
+        if (!source.length || source.length > 30 * 1024 * 1024) {
+          throw new FileDeliveryError(stage, "（文件为空或超过 30 MB）");
+        }
+        const { headers } = await client.formatPayload();
+        const form = new FormData();
+        form.append("file_type", "stream");
+        form.append("file_name", fileName);
+        form.append("file", new Blob([new Uint8Array(source)]), fileName);
+        type Reply = { code: number; data?: { file_key?: string; message_id?: string }; error?: { log_id?: string } };
+        const post = async (endpoint: string, data: unknown) => {
+          const result = await client.httpInstance.request<Reply>({
+            method: "POST", url: `${client.domain}/open-apis/im/v1/${endpoint}`, headers, data,
+          });
+          if (result.code !== 0) throw { response: { status: 200, data: result } };
+          return result.data;
+        };
+        const upload = await post("files", form);
+        if (!upload?.file_key) throw new FileDeliveryError(stage, "（未返回 file_key）");
+        stage = "send";
+        const sent = await post("messages?receive_id_type=chat_id", {
+          receive_id: chatId, msg_type: "file", content: JSON.stringify({ file_key: upload.file_key }),
+        });
+        if (!sent?.message_id) throw new FileDeliveryError(stage, "（未返回 message_id）");
+      } catch (err) {
+        const cause = err as { code?: string; response?: { status?: number; headers?: Record<string, string>; data?: { code?: number; error?: { log_id?: string } } } };
+        const code = cause.response?.data?.code;
+        const status = cause.response?.status;
+        const reason = ["ECONNABORTED", "ETIMEDOUT"].includes(cause.code ?? "") ? "请求超时"
+          : code === 99991672 || status === 403 ? (stage === "upload" ? "请检查 im:resource 权限" : "请检查机器人发消息权限")
+          : status === 413 ? "文件过大" : "";
+        const detail = [reason, typeof code === "number" ? `飞书错误码 ${code}` : ""].filter(Boolean).join("，");
+        const failure = err instanceof FileDeliveryError ? err : new FileDeliveryError(stage, detail ? `（${detail}）` : "");
+        logError("feishu.file.failed", failure, { stage, bytes: source.length, httpStatus: status, apiCode: code,
+          requestId: cause.response?.headers?.["x-tt-logid"] ?? cause.response?.data?.error?.log_id, transportCode: cause.code });
+        throw failure;
+      }
     },
     async sendText(chatId, text) {
       const started = Date.now();
@@ -255,12 +297,45 @@ export function createFeishuChannel(
     // 应用层二次校验：SDK 的 dmAllowlist 只是第一层。
     const reason = msg.chatType !== "p2p" ? "not_p2p"
       : msg.senderId !== ownerOpenId ? "sender_not_allowed"
-      : !["text", "post", "image"].includes(msg.rawContentType) ? "unsupported_content_type"
+      : !["text", "post", "image", "file"].includes(msg.rawContentType) ? "unsupported_content_type"
       : msg.senderIsBot === true ? "bot_sender"
       : null;
     if (reason !== null) {
       logInfo("feishu.message.rejected", { messageId: msg.messageId, reason, senderId: idHint(msg.senderId), ownerId: idHint(ownerOpenId) });
       return null;
+    }
+    if (msg.rawContentType === "file") {
+      const file = msg.resources.find((r) => r.type === "file");
+      const reject = async (text: string) => {
+        await port.sendText(msg.chatId, text);
+        return null;
+      };
+      if (!file?.fileName || !/\.(md|markdown)$/i.test(file.fileName)) {
+        return reject("文件仅支持 UTF-8 编码的 .md 或 .markdown 附件。");
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      try {
+        const resource = await channel.rawClient.im.v1.messageResource.get({
+          path: { message_id: msg.messageId, file_key: file.fileKey }, params: { type: "file" },
+        });
+        for await (const chunk of resource.getReadableStream()) {
+          size += chunk.length;
+          if (size > MARKDOWN_LIMIT) return reject("Markdown 文件超过 256 KiB，请分段发送。");
+          chunks.push(chunk);
+        }
+      } catch (err) {
+        logError("feishu.file.download.failed", err, { messageId: msg.messageId }, [config.feishuAppSecret, file.fileKey]);
+        return reject("下载 Markdown 附件失败，请检查机器人获取消息资源的权限。");
+      }
+      let text: string;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+      } catch {
+        return reject("无法读取 Markdown，请使用 UTF-8 编码。");
+      }
+      if (!text.trim() || text.includes("\0")) return reject("请发送非空的 Markdown 文本文件。");
+      return { messageId: msg.messageId, chatId: msg.chatId, markdownName: file.fileName, text };
     }
     const images: ImageInput[] = [];
     for (const resource of msg.resources) {

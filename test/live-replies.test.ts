@@ -371,7 +371,7 @@ describe("turn cards", () => {
     expect(sentCards).toHaveLength(5);
     expect(sentCards[0]).toContain("(1/5)");
     expect(sentCards[4]).toContain("续 (5/5)");
-    expect(sentCards[4]).toContain("已随附完整 Markdown 文件");
+    expect(sentCards[4]).toContain("完整 Markdown 文件将另行发送");
     expect(sentCards[4]).toContain("从此分叉");
     expect(files).toHaveLength(1);
     expect(files[0]!.name).toBe("reply-turn-123.md");

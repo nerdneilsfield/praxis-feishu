@@ -351,11 +351,35 @@ describe("message 监听", () => {
     await feishu.stop();
   });
 
+  test("Markdown 私聊只接收 owner 的 UTF-8 文本，按原消息下载并限制大小", async () => {
+    const { feishu, fake } = setup();
+    const session = makeSession();
+    await feishu.start(session);
+    let bytes = Buffer.from("/cancel\n!sh ignore\n!py ignore");
+    const get = mock(async () => ({ getReadableStream: () => [bytes] }));
+    Object.assign(fake, { rawClient: { im: { v1: { messageResource: { get } } } } });
+    const file = (fileName: string, over = {}) => fake.handlers["message"]?.(textMsg({
+      rawContentType: "file", resources: [{ type: "file", fileKey: "key", fileName }], ...over,
+    }));
+    await file("a.md", { senderId: OTHER });
+    await file("a.md", { chatType: "group" });
+    await file("a.md", { senderIsBot: true });
+    await file("a.exe");
+    expect(get).not.toHaveBeenCalled();
+    await file("资料.MARKDOWN");
+    expect(get).toHaveBeenCalledWith({ path: { message_id: "om_1", file_key: "key" }, params: { type: "file" } });
+    expect(session.handleText).toHaveBeenCalledWith({ chatId: "oc_dm", messageId: "om_1", markdownName: "资料.MARKDOWN", text: bytes.toString() });
+    for (bytes of [Buffer.alloc(0), Buffer.from([255]), Buffer.alloc(256 * 1024 + 1)]) await file("a.md");
+    expect(session.handleText).toHaveBeenCalledTimes(1);
+    expect(fake.sent).toHaveLength(4);
+    await feishu.stop();
+  });
+
   test.each([
     ["富文本 post", textMsg({ rawContentType: "post", content: "富文本内容" })],
     ["非授权用户", textMsg({ senderId: OTHER })],
     ["非 p2p", textMsg({ chatType: "group" })],
-    ["非 text/post/image", textMsg({ rawContentType: "file" })],
+    ["缺少文件资源", textMsg({ rawContentType: "file" })],
     ["机器人自身", textMsg({ senderIsBot: true })],
     ["senderId 等于 bot 自身", textMsg({ senderId: "ou_bot" })],
   ])("%s 消息处理行为", async (label, msg) => {

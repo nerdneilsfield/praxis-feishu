@@ -1,3 +1,4 @@
+import { FileDeliveryError } from "./contracts.js";
 import { messageSender } from "./history.js";
 import { replyPages } from "./cards.js";
 import type { CardBuilders, FeishuPort, ReplyMeta, ReplyStatus, TurnProgress } from "./contracts.js";
@@ -365,7 +366,7 @@ export function createTurnCards(deps: {
       const deliverChunks: string[] = hasAttachmentPath
         ? [
           ...pages.slice(0, 4),
-          `${pages[4]!}\n\n---\n完整回复较长（共 ${pages.length} 段），已随附完整 Markdown 文件。`,
+          `${pages[4]!}\n\n---\n完整回复较长（共 ${pages.length} 段），完整 Markdown 文件将另行发送。`,
         ]
         : pages.length > MAX_MULTI_CARDS
           ? [finalText]
@@ -546,7 +547,7 @@ export function createTurnCards(deps: {
             logError("reply.attachment.failed", err, { sessionId: turn.sessionId, turnId: turn.turnId });
             await deps.feishu.sendText(
               turn.chatId,
-              "完整回复的 Markdown 附件上传失败，可使用 /outline 分页查看或在 Praxis 客户端查看完整内容。",
+              `完整回复的 Markdown ${err instanceof FileDeliveryError ? err.message : "附件上传失败"}，可使用 /outline 分页查看或在 Praxis 客户端查看完整内容。`,
             ).catch(() => undefined);
           }
         }
