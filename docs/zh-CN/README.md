@@ -35,6 +35,8 @@ tar -xzf praxis-bridge-<版本>-<平台>.tar.gz --strip-components=1 -C "$HOME/.
 
 此版飞书和 Telegram 客户端都要求 **Praxis RPC v2**。在运行 Daemon 的主机上执行 `praxis daemon schema`，检查顶层的 `protocol` 是否为 `2`。旧版 Bridge 0.7.7 只接受 v1。Praxis 的软件版本号与 RPC 版本号独立，单看软件版本无法判断两端是否匹配。
 
+使用 `/overnight` 和 `interval=` 时，先把 Daemon 升级到 [Praxis 0.8.6](https://github.com/nerdneilsfield/praxis/releases/tag/v0.8.6)，再升级 Bridge。`/auto` 和 `/overnight` 都需要 `control` 权限。两次自动回合之间的等待计入总时长预算。
+
 升级前先备份 Bridge 的状态文件。保留版本 5 的会话绑定和事件游标，无需重新绑定。0.3.1 及更早版本的状态文件不能直接加载，先将旧文件移到备份位置，再使用新路径启动。不要删除 Daemon 的会话数据库。
 
 本机连接和 SSH 连接都在初始化时校验协议版本。若收到协议不匹配提示，请核对正在运行的 Daemon 和 Bridge 的实际路径。握手失败时客户端会关闭连接，不会降级。`events/watch` 和 `session/subscribe` 继续使用配置的渠道与用户身份。
@@ -79,7 +81,7 @@ allow = ["read", "message", "control", "decide"]
 | --- | --- |
 | `read` | `events/watch`、`session/subscribe`、`workspace/list`、`workspace/diff`、`sessions/list`、`agents/profiles`、`daemon/status`、`session/show`、`session/history`、`session/historyPage`、`session/context`、`session/usage`、`session/pending`、`session/handoffRead`、`models/list`、`web/search`、`web/fetch`、`web/scrape`、`web/map`、`web/crawl`（按 `job_id` 查状态） |
 | `message` | 普通消息回合、`session/create`、`session/fork`、`session/name`、`session/btw`、`session/handoff`（同时需要 `read`）、`inbox/queue`、`inbox/steer`、`inbox/redirect`、`inbox/dismiss`（`/drop`、`/queue clear`）、`turn/cancel`、`web/crawl`（按 `url` 启动） |
-| `control` | `/agent <profile>`（ACP `session/create`）、`/advisor`（`control/apply`）、`/refine [global]`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/fold`、`/unfold`、`/reload` |
+| `control` | `/agent <profile>`（ACP `session/create`）、`/advisor`（`control/apply`）、`/refine [global]`、`/compact`、`/revert`、`/model`、`/mode`、`/effort`、`/permissions`、`/goal`、`/auto`、`/overnight`、`/fold`、`/unfold`、`/reload` |
 | `decide` | `decision/answer` |
 
 ## 环境变量

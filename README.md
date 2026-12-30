@@ -37,6 +37,8 @@ tar -xzf praxis-bridge-<version>-<target>.tar.gz --strip-components=1 -C "$HOME/
 
 Both Feishu and Telegram require **Praxis RPC v2**. Run `praxis daemon schema` on the daemon host and check that the top-level `protocol` is `2`. Bridge 0.7.7 accepts only v1. Praxis package versions and RPC versions are independent.
 
+For `/overnight` and `interval=`, upgrade the daemon to [Praxis 0.8.6](https://github.com/nerdneilsfield/praxis/releases/tag/v0.8.6) before the bridge. `/auto` and `/overnight` require the `control` permission. The time budget includes the wait between automatic turns.
+
 Back up the bridge state file before upgrading. Version 5 keeps its chat bindings and event cursor. If you use a state file from 0.3.1 or earlier, move it to a backup location and start with a fresh path. Keep the daemon's session database intact.
 
 Local and SSH connections check the protocol during initialization. If the versions differ, check the paths of the running daemon and bridge. The client closes the connection on mismatch. Both `events/watch` and `session/subscribe` use the configured channel and user identity.
@@ -81,7 +83,7 @@ allow = ["read", "message", "control", "decide"]
 | --- | --- |
 | `read` | `events/watch`, `session/subscribe`, `workspace/list`, `workspace/diff`, `sessions/list`, `agents/profiles`, `daemon/status`, `session/show`, `session/history`, `session/historyPage`, `session/context`, `session/usage`, `session/pending`, `session/handoffRead`, `models/list`, `web/search`, `web/fetch`, `web/scrape`, `web/map`, `web/crawl` (status by `job_id`) |
 | `message` | a message turn, `session/create`, `session/fork`, `session/name`, `session/btw`, `session/handoff` (also requires `read`), `inbox/queue`, `inbox/steer`, `inbox/redirect`, `inbox/dismiss` (`/drop`, `/queue clear`), `turn/cancel`, `web/crawl` (start by `url`) |
-| `control` | `/agent <profile>` (ACP `session/create`), `/advisor` (`control/apply`), `/refine [global]`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/fold`, `/unfold`, `/reload` |
+| `control` | `/agent <profile>` (ACP `session/create`), `/advisor` (`control/apply`), `/refine [global]`, `/compact`, `/revert`, `/model`, `/mode`, `/effort`, `/permissions`, `/goal`, `/auto`, `/overnight`, `/fold`, `/unfold`, `/reload` |
 | `decide` | `decision/answer` |
 
 ## Environment
